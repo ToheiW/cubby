@@ -11,6 +11,7 @@ pub const PLAN_WEEK_PROMPT: &str = "plan-week";
 pub const PRINT_BATCH_PROMPT: &str = "print-batch";
 pub const TRIAGE_UNSORTED_NOTES_PROMPT: &str = "triage-unsorted-notes";
 pub const DRAFT_MONTHLY_REPORT_PROMPT: &str = "draft-monthly-report";
+pub const REFRESH_CLASS_PULSE_PROMPT: &str = "refresh-class-pulse";
 
 pub fn list_prompts() -> Vec<PromptDefinition> {
     vec![
@@ -36,7 +37,7 @@ pub fn list_prompts() -> Vec<PromptDefinition> {
         },
         PromptDefinition {
             name: PLAN_WEEK_PROMPT.to_string(),
-            description: "Plan a Timetable Week using existing Lessons, Assets, and Asset Groups in the Vault while respecting Days Off, hidden rows, and noPlanNeeded soft hints, batch-scheduling Slots and the Unscheduled Tray, and concluding with the weekly Prop checklist and missing-file warnings.".to_string(),
+            description: "Plan a Timetable Week using existing Lessons, Assets, and Asset Groups in the Vault while respecting Days Off, hidden rows, and noPlanNeeded soft hints, consulting get_planning_insights (pinned Active Theme, Class Pulse, recent Lesson Reflections and Observations) as lightweight soft guidance, batch-scheduling Slots and the Unscheduled Tray, and concluding with the weekly Prop checklist and missing-file warnings.".to_string(),
             arguments: vec![
                 PromptArgument {
                     name: "week_date".to_string(),
@@ -94,6 +95,16 @@ pub fn list_prompts() -> Vec<PromptDefinition> {
                     required: false,
                 },
             ],
+        },
+        PromptDefinition {
+            name: REFRESH_CLASS_PULSE_PROMPT.to_string(),
+            description: "Refresh a Class's Class Pulse from recent Observations and Lesson Reflections: call get_planning_insights with mode 'refresh', draft 5–8 concise class-level bullets (no individual Student names) while preserving the pinned Active Theme, show the teacher a before/after diff, and only call update_class_teaching_pulse after approval (never overwriting a teacher-edited pulse without explicit confirmation).".to_string(),
+            arguments: vec![PromptArgument {
+                name: "class_id".to_string(),
+                description: "Optional Class ID to refresh (defaults to the active Class)."
+                    .to_string(),
+                required: false,
+            }],
         },
     ]
 }
@@ -220,9 +231,10 @@ pub fn get_prompt(
 4. Respect the week's schedule structure and soft-hint guardrails:\n\
    - Avoid scheduling new activities on Days Off, hidden rows, or Slots marked `noPlanNeeded` unless the teacher explicitly asks (if you intentionally write there, review the returned `warnings`).\n\
    - Use `manage_timetable_week` if the teacher asks to set a week note, mark or clear Days Off, toggle an extra day, tweak week-only rows, or sync with the Schedule Template.\n\
-5. Search existing Lessons, Assets, and Asset Groups in the Vault first using `search_vault` (and `get_lesson` / `get_asset` for details) before creating any new Lessons or Assets.\n\
-6. Schedule items efficiently in a single atomic batch with `schedule_timetable_items` across target Slots and the Unscheduled Tray (using flexible weekday names or ISO 1–7 integers and explicit `week_row_id` values), and use `update_timetable_slot` for any Slot notes, label overrides, time overrides, or `noPlanNeeded` overrides.\n\
-7. Finish by calling `get_timetable_week` with `include_prep_summary: true` (and `get_weekly_prep_checklist` if you want to focus on remaining Prep Steps) and present a concise summary of the planned Timetable Week, the weekly Prep Checklist readiness (remaining Print/Laminate/Cut/custom Prep Steps vs Already Made items), the weekly Prop checklist (`propsByLesson` and `deduplicatedProps`), any `missingAssets` warnings, excluded inactive items, and the Bundle size estimate. If the teacher wants to print the remaining printable Assets, plan first with `plan_timetable_week_print` or `plan_timetable_day_print` and only call `submit_print_batch` after explicit confirmation."
+5. Call `get_planning_insights` (default `mode: \"delta\"`) for the target Class and use it only as lightweight, soft guidance: anchor the week on the pinned Active Theme (`activeTheme` / `themeFocusNote`) unless the teacher's goal says otherwise, and treat the Class Pulse, recent Lesson Reflections, and recent Observations as evolving soft hints, never rigid constraints or bans (toddlers change weekly and single off-days happen)—use them to gently calibrate pacing, prep, and scaffolding rather than refusing activity types. Keep any newly drafted reusable Lessons class-wide and free of individual Student names unless the teacher asks for individual differentiation. If `staleness.isStale` is true or there is no Class Pulse, offer (do not force) the `refresh-class-pulse` workflow.\n\
+6. Search existing Lessons, Assets, and Asset Groups in the Vault first using `search_vault` (and `get_lesson` / `get_asset` for details, including each Lesson's `recentReflections`) before creating any new Lessons or Assets.\n\
+7. Schedule items efficiently in a single atomic batch with `schedule_timetable_items` across target Slots and the Unscheduled Tray (using flexible weekday names or ISO 1–7 integers and explicit `week_row_id` values), and use `update_timetable_slot` for any Slot notes, label overrides, time overrides, or `noPlanNeeded` overrides.\n\
+8. Finish by calling `get_timetable_week` with `include_prep_summary: true` (and `get_weekly_prep_checklist` if you want to focus on remaining Prep Steps) and present a concise summary of the planned Timetable Week, the weekly Prep Checklist readiness (remaining Print/Laminate/Cut/custom Prep Steps vs Already Made items), the weekly Prop checklist (`propsByLesson` and `deduplicatedProps`), any `missingAssets` warnings, excluded inactive items, and the Bundle size estimate. If the teacher wants to print the remaining printable Assets, plan first with `plan_timetable_week_print` or `plan_timetable_day_print` and only call `submit_print_batch` after explicit confirmation."
             );
 
             Ok(GetPromptResult {
@@ -292,6 +304,36 @@ pub fn get_prompt(
 
             Ok(GetPromptResult {
                 description: "Workflow prompt for safely triaging Classroom Unsorted Notes into structured Observations.".to_string(),
+                messages: vec![PromptMessage {
+                    role: "user".to_string(),
+                    content: PromptContent::Text { text },
+                }],
+            })
+        }
+        REFRESH_CLASS_PULSE_PROMPT => {
+            let class_id = optional_string_arg(&arguments, "class_id")?;
+            let class_line = class_id
+                .as_ref()
+                .map(|cid| format!("\nTarget Class ID: {cid}\n"))
+                .unwrap_or_default();
+            let class_arg = class_id
+                .map(|cid| format!(", `class_id: \"{cid}\"`"))
+                .unwrap_or_default();
+
+            let text = format!(
+                "Refresh the Class Pulse for the Vault \"{vault_name}\" following these exact rules:\n\
+{class_line}\n\
+1. Call `get_planning_insights` with `mode: \"refresh\"`{class_arg} to load the current Class Pulse (`classPulse.bodyMarkdown`, `teacherEdited`, `isStale`), the pinned Active Theme (`activeTheme`, `themeFocusNote`), and the capped class-level window of recent Observations and Lesson Reflections. Optionally read `vault://classroom/pulse` for the current snapshot.\n\
+2. Draft 5–8 concise, class-level Markdown bullets (about 150 words) covering: interests and hooks, the attention and pacing sweet spot, emerging skills, and recent teaching takeaways. Never name individual Students; if a theme only applies to one child, generalize it or leave it out.\n\
+3. Treat everything as lightweight, evolving soft hints, not rigid rules: weigh trends over single off-days, drop items that have gone stale (toddler abilities shift every 2–3 weeks), and keep the pinned Active Theme intact (it spans 7–8 weeks and survives routine refreshes).\n\
+4. Show the teacher the current Class Pulse next to your proposed replacement as a clear before/after diff and wait for approval or edits.\n\
+5. If `teacherEdited` is `true`, tell the teacher their wording will be replaced and NEVER pass `overwrite_teacher_edited: true` until they explicitly confirm.\n\
+6. After approval, call `update_class_teaching_pulse` with the final `body_markdown`. Omit `current_theme_id` and `theme_focus_note` so the pinned Active Theme is preserved, unless the teacher asks to change them.\n\
+7. Finish with a one-line summary of what changed."
+            );
+
+            Ok(GetPromptResult {
+                description: "Workflow prompt for refreshing a Class's Class Pulse from recent Observations and Lesson Reflections with teacher approval.".to_string(),
                 messages: vec![PromptMessage {
                     role: "user".to_string(),
                     content: PromptContent::Text { text },
@@ -403,6 +445,7 @@ mod tests {
                 "print-batch",
                 "triage-unsorted-notes",
                 "draft-monthly-report",
+                "refresh-class-pulse",
             ]
         );
         for prompt in prompts {

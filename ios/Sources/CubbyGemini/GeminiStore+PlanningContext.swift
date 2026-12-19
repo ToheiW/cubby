@@ -57,6 +57,7 @@ extension GeminiStore {
             audienceRawValue: draftAudience.rawValue,
             selectedAssetIds: selectedContextAssetIds,
             isContextRemoved: isContextRemoved,
+            includeClassPulse: includeClassPulse,
             activeShortcut: activeShortcut,
             lastSnapshotFingerprint: lastDraftFingerprint,
             updatedAt: Date()
@@ -146,6 +147,51 @@ extension GeminiStore {
         """
     }
 
+    /// Opens a fresh Planning Chat draft pre-populated to refresh the active Class's **Class Pulse**
+    /// using `get_planning_insights(mode: "refresh")` and `update_class_teaching_pulse` (`ADR-0021`).
+    @discardableResult
+    public func openClassPulseRefreshDraft(
+        pulse: MobileClassPulse? = nil,
+        className: String? = nil
+    ) async -> Bool {
+        let prompt = Self.classPulseRefreshPrompt(pulse: pulse, className: className)
+        if hasActiveRequest {
+            activeRequestConflict = makeConflict(for: .classPulseRefresh(prompt: prompt))
+            return false
+        }
+        await transitionToDraftScope(.general)
+        includeClassPulse = true
+        draftText = prompt
+        scheduleScopedDraftSave()
+        return true
+    }
+
+    /// Formats a ready-to-send prompt for refreshing the **Class Pulse** from recent **Observations**
+    /// and **Lesson Reflections** while keeping the pinned **Active Theme** intact.
+    public static func classPulseRefreshPrompt(
+        pulse: MobileClassPulse? = nil,
+        className: String? = nil
+    ) -> String {
+        let target = className.flatMap { $0.isEmpty ? nil : $0 } ?? "my active Class"
+        let themeNote: String
+        if let themeName = pulse?.activeTheme?.name, !themeName.isEmpty {
+            if let focus = pulse?.themeFocusNote?.trimmingCharacters(in: .whitespacesAndNewlines), !focus.isEmpty {
+                themeNote = "Keep the pinned Active Theme (\(themeName) — \(focus)) unchanged."
+            } else {
+                themeNote = "Keep the pinned Active Theme (\(themeName)) unchanged."
+            }
+        } else {
+            themeNote = "Preserve any pinned Active Theme and focus note unless I ask to change them."
+        }
+        return """
+        Please refresh the Class Pulse for \(target):
+        1. Call get_planning_insights with mode "refresh" to review recent planning-eligible Observations and Lesson Reflections.
+        2. Draft 5–8 concise class-level bullets (~150 words) covering interests/hooks, attention & pacing sweet spot, emerging skills, and recent teaching takeaways. Keep it free of individual Student names and treat signals as lightweight soft hints.
+        3. \(themeNote)
+        4. Show me the proposed update first, then call update_class_teaching_pulse once I approve.
+        """
+    }
+
     /// Selects an existing thread only after resolving any active request or paused confirmation.
     @discardableResult
     public func requestSelectThread(_ threadId: String) async -> Bool {
@@ -198,6 +244,10 @@ extension GeminiStore {
         case .classroomTriage(let prompt):
             await transitionToDraftScope(.general)
             draftText = prompt
+        case .classPulseRefresh(let prompt):
+            await transitionToDraftScope(.general)
+            includeClassPulse = true
+            draftText = prompt
         case .contextualNewChat(let lessonId, let slot):
             await transitionToDraftScope(.lesson(lessonId: lessonId, slot: slot))
         case .selectThread(let threadId):
@@ -237,6 +287,7 @@ extension GeminiStore {
             draftAudience = GeminiAudience(rawValue: savedDraft.audienceRawValue) ?? .auto
             selectedContextAssetIds = savedDraft.selectedAssetIds
             isContextRemoved = savedDraft.isContextRemoved
+            includeClassPulse = savedDraft.includeClassPulse
             activeShortcut = savedDraft.activeShortcut
             lastDraftFingerprint = savedDraft.lastSnapshotFingerprint
         } else {
@@ -244,11 +295,14 @@ extension GeminiStore {
             draftAudience = .auto
             selectedContextAssetIds = []
             isContextRemoved = false
+            includeClassPulse = true
             activeShortcut = nil
             lastDraftFingerprint = nil
         }
         pendingAttachments = []
         isRestoringScopedDraft = false
+
+        await refreshAvailableClassPulse()
 
         switch targetScope {
         case .general:
@@ -260,6 +314,29 @@ extension GeminiStore {
                 await refreshPlanningContext()
             }
         }
+    }
+
+    // MARK: - Class Pulse Pill Controls (`ADR-0021`)
+
+    public func refreshAvailableClassPulse() async {
+        guard let view = try? await client.classNotes(classId: nil, todayOverride: nil) else {
+            availableClassPulse = nil
+            return
+        }
+        availableClassPulse = PlanningClassPulseSnapshot.from(
+            pulse: view.classPulse,
+            className: view.selectedClass?.name
+        )
+    }
+
+    public func toggleIncludeClassPulse() {
+        includeClassPulse.toggle()
+        scheduleScopedDraftSave()
+    }
+
+    public func setIncludeClassPulse(_ enabled: Bool) {
+        includeClassPulse = enabled
+        scheduleScopedDraftSave()
     }
 
     // MARK: - Planning Context Card Controls (Local Only, Zero Network Traffic)
@@ -304,6 +381,7 @@ extension GeminiStore {
             return
         }
         await ensureVaultIdLoaded()
+        await refreshAvailableClassPulse()
 
         let result = await PlanningContextAssembler.assemble(
             client: client,
@@ -311,7 +389,8 @@ extension GeminiStore {
             lessonId: lessonId,
             slotOrigin: slotOrigin,
             selectedAssetIds: selectedContextAssetIds,
-            previousFingerprint: lastDraftFingerprint
+            previousFingerprint: lastDraftFingerprint,
+            activeClassId: availableClassPulse?.classId
         )
 
         selectedContextAssetIds = result.validSelectedAssetIds

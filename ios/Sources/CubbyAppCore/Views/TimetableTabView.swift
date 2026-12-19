@@ -419,6 +419,13 @@ public struct TimetableTabView: View {
                         environment: environment,
                         open: { item in
                             handlePlacedItemPrimaryTap(item, slot: period.slot, today: today)
+                        },
+                        onReflect: { item in
+                            environment.presentReflectionComposer(
+                                lessonId: item.targetId,
+                                lessonTitle: item.title,
+                                taughtOn: today.date
+                            )
                         }
                     )
                 }
@@ -850,6 +857,34 @@ public struct TimetableTabView: View {
                     accent: dayAccent,
                     accentEmphasis: dayAccentEmphasis
                 )
+            }
+
+            if item.itemKind == .lesson {
+                HStack {
+                    Button {
+                        CubbyTheme.triggerLightImpactHaptic()
+                        environment.presentReflectionComposer(
+                            lessonId: item.targetId,
+                            lessonTitle: item.title,
+                            taughtOn: today.date
+                        )
+                    } label: {
+                        Label("Reflect", systemImage: "square.and.pencil")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(
+                                CubbyTheme.tertiaryGroupedBackground,
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Reflect on \(item.title)")
+                    .accessibilityIdentifier("cubby.timetable.reflect.\(item.targetId)")
+
+                    Spacer(minLength: 0)
+                }
             }
         }
     }

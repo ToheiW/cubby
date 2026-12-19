@@ -155,6 +155,7 @@ pub(crate) fn map_lesson_summary(vault: &Vault, lesson: LessonSummary) -> Mobile
         cover_local_file_path,
         theme_ids: lesson.theme_ids,
         tags: lesson.tags.into_iter().map(map_tag).collect(),
+        reflection_count: u32::try_from(lesson.reflection_count.max(0)).unwrap_or(u32::MAX),
         created_at: lesson.created_at,
         updated_at: lesson.updated_at,
     }

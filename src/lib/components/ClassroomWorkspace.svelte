@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { ArchiveRestore, Plus } from 'lucide-svelte';
   import { useClassroomStore } from '$lib/context/appContext';
+  import ClassPulseDrawer from './ClassPulseDrawer.svelte';
   import ClassroomDailyLogView from './ClassroomDailyLogView.svelte';
   import ClassroomHeader from './ClassroomHeader.svelte';
   import ClassroomPhotoActivitiesView from './ClassroomPhotoActivitiesView.svelte';
@@ -19,6 +21,31 @@
 
   const classroom = useClassroomStore();
 
+  let classPulseOpen = $state(false);
+  let classPulseTriggerEl: HTMLElement | null = null;
+
+  function openClassPulse(triggerEl: HTMLElement | null) {
+    classPulseTriggerEl = triggerEl;
+    classPulseOpen = true;
+  }
+
+  function closeClassPulse() {
+    classPulseOpen = false;
+    const trigger = classPulseTriggerEl;
+    classPulseTriggerEl = null;
+    void tick().then(() => {
+      if (trigger && trigger.isConnected) {
+        trigger.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  $effect(() => {
+    if (!classroom.activeClass && classPulseOpen) {
+      classPulseOpen = false;
+    }
+  });
+
   $effect(() => {
     if (!classroom.hasLoaded && !classroom.isLoading) {
       void classroom.loadWorkspace();
@@ -30,7 +57,10 @@
   data-testid="classroom-workspace"
   class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#f5f6f8]"
 >
-  <ClassroomHeader />
+  <ClassroomHeader
+    {classPulseOpen}
+    onOpenClassPulse={openClassPulse}
+  />
 
   {#if classroom.errorMessage}
     <div
@@ -133,5 +163,9 @@
 
   {#if classroom.semesterReports.pendingFourthPhoto}
     <FourthPhotoConfirmModal />
+  {/if}
+
+  {#if classPulseOpen && classroom.activeClass}
+    <ClassPulseDrawer onClose={closeClassPulse} />
   {/if}
 </div>

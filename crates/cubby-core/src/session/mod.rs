@@ -270,6 +270,18 @@ impl VaultSession {
             VaultQuery::ListObservations { filter } => self
                 .with_vault(|vault| vault.list_observations(&filter))
                 .map(|data| VaultQueryReply::ListObservations { data }),
+            VaultQuery::ListLessonReflections { filter } => self
+                .with_vault(|vault| vault.list_lesson_reflections(&filter))
+                .map(|data| VaultQueryReply::ListLessonReflections { data }),
+            VaultQuery::GetLessonRecentReflections { input } => self
+                .with_vault(|vault| vault.get_lesson_recent_reflections(input))
+                .map(|data| VaultQueryReply::GetLessonRecentReflections { data }),
+            VaultQuery::GetClassPulse { class_id } => self
+                .with_vault(|vault| vault.get_class_pulse(&class_id))
+                .map(|data| VaultQueryReply::GetClassPulse { data }),
+            VaultQuery::GetPlanningInsights { input } => self
+                .with_vault(|vault| vault.get_planning_insights(input))
+                .map(|data| VaultQueryReply::GetPlanningInsights { data }),
             VaultQuery::GetOpenCoverageRadar { input } => self
                 .with_vault(|vault| vault.get_open_coverage_radar(input))
                 .map(|data| VaultQueryReply::GetOpenCoverageRadar { data }),
@@ -718,6 +730,18 @@ impl VaultSession {
             VaultMutation::DeleteObservation { observation_id } => self
                 .with_vault_mut(|vault| vault.delete_observation(&observation_id))
                 .map(|data| VaultMutationReply::DeleteObservation { data }),
+            VaultMutation::CreateLessonReflection { input } => self
+                .with_vault_mut(|vault| vault.create_lesson_reflection(input))
+                .map(|data| VaultMutationReply::CreateLessonReflection { data }),
+            VaultMutation::UpdateLessonReflection { input } => self
+                .with_vault_mut(|vault| vault.update_lesson_reflection(input))
+                .map(|data| VaultMutationReply::UpdateLessonReflection { data }),
+            VaultMutation::DeleteLessonReflection { reflection_id } => self
+                .with_vault_mut(|vault| vault.delete_lesson_reflection(&reflection_id))
+                .map(|data| VaultMutationReply::DeleteLessonReflection { data }),
+            VaultMutation::UpsertClassPulse { input } => self
+                .with_vault_mut(|vault| vault.upsert_class_pulse(input))
+                .map(|data| VaultMutationReply::UpsertClassPulse { data }),
             VaultMutation::CreateUnsortedNote { input } => self
                 .with_vault_mut(|vault| vault.create_unsorted_note(input))
                 .map(|data| VaultMutationReply::CreateUnsortedNote { data }),
@@ -3609,6 +3633,7 @@ mod tests {
                 input: CreateLearningDomainInput {
                     name: "Phonics".to_string(),
                     color_token: Some("indigo".to_string()),
+                    include_in_planning: None,
                 },
             }))
             .expect("create domain")
@@ -3622,6 +3647,7 @@ mod tests {
                     id: phonics.id.clone(),
                     name: Some("Phonics & Reading".to_string()),
                     color_token: Some("sky".to_string()),
+                    include_in_planning: Some(false),
                 },
             }))
             .expect("update domain")
@@ -3630,6 +3656,7 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         };
         assert_eq!(phonics.name, "Phonics & Reading");
+        assert!(!phonics.include_in_planning);
 
         let custom_sec = match session
             .execute(VaultRequest::Mutate(VaultMutation::CreateReportSection {

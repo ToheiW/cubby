@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BookOpen, Check, PackagePlus } from 'lucide-svelte';
+  import { BookOpen, Check, MessageSquareText, PackagePlus } from 'lucide-svelte';
   import type { LessonSummary, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -92,24 +92,36 @@
             {lesson.title}
           </h3>
 
-          <!-- Theme badges -->
-          <div class="flex flex-wrap items-center gap-1.5">
-            {#if assignedThemes.length === 0}
-              <span
-                class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500"
-              >
-                No Theme
-              </span>
-            {:else}
-              {#each assignedThemes as theme (theme.id)}
-                {@const colorOption = getThemeColorOption(theme.color)}
+          <!-- Theme badges + subtle reflection count -->
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {#if assignedThemes.length === 0}
                 <span
-                  class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+                  class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500"
                 >
-                  <ThemeIcon icon={theme.icon} class="h-3 w-3 shrink-0" />
-                  <span class="max-w-[120px] truncate">{theme.name}</span>
+                  No Theme
                 </span>
-              {/each}
+              {:else}
+                {#each assignedThemes as theme (theme.id)}
+                  {@const colorOption = getThemeColorOption(theme.color)}
+                  <span
+                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium {colorOption.badgeBgClass} {colorOption.badgeTextClass}"
+                  >
+                    <ThemeIcon icon={theme.icon} class="h-3 w-3 shrink-0" />
+                    <span class="max-w-[120px] truncate">{theme.name}</span>
+                  </span>
+                {/each}
+              {/if}
+            </div>
+            {#if lesson.reflectionCount > 0}
+              <span
+                data-testid="lesson-reflection-count"
+                title="{lesson.reflectionCount} {lesson.reflectionCount === 1 ? 'reflection' : 'reflections'}"
+                class="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-slate-600"
+              >
+                <MessageSquareText class="h-3 w-3 text-slate-400" aria-hidden="true" />
+                <span>{lesson.reflectionCount}</span>
+              </span>
             {/if}
           </div>
         </div>

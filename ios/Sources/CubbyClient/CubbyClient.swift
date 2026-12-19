@@ -438,6 +438,83 @@ public struct CubbyClient: Sendable {
         try await engine.dismissUnsortedNote(noteId: noteId)
     }
 
+    // MARK: - Lesson Reflections, Class Pulse & Planning Insights (`ADR-0021`)
+
+    /// Lists Lesson Reflections newest first by Lesson and/or Class (at least one is required).
+    public func lessonReflections(
+        lessonId: String? = nil,
+        classId: String? = nil,
+        taughtOnFrom: String? = nil,
+        limit: UInt32? = nil
+    ) async throws -> [MobileLessonReflection] {
+        try await engine.listLessonReflections(
+            lessonId: lessonId,
+            classId: classId,
+            taughtOnFrom: taughtOnFrom,
+            limit: limit
+        )
+    }
+
+    /// Latest Lesson Reflections (default 2) plus the total count for one Lesson, annotated with
+    /// relative age and cohort relation to `activeClassId` (defaults to the first active Class).
+    public func lessonRecentReflections(
+        lessonId: String,
+        activeClassId: String? = nil,
+        limit: UInt32? = nil,
+        asOfDate: String? = nil
+    ) async throws -> MobileLessonRecentReflections {
+        try await engine.getLessonRecentReflections(
+            lessonId: lessonId,
+            activeClassId: activeClassId,
+            limit: limit,
+            asOfDate: asOfDate
+        )
+    }
+
+    public func createLessonReflection(
+        _ input: CreateMobileLessonReflectionInput
+    ) async throws -> MobileLessonReflection {
+        try await engine.createLessonReflection(input: input)
+    }
+
+    public func updateLessonReflection(
+        _ input: UpdateMobileLessonReflectionInput
+    ) async throws -> MobileLessonReflection {
+        try await engine.updateLessonReflection(input: input)
+    }
+
+    public func deleteLessonReflection(reflectionId: String) async throws {
+        try await engine.deleteLessonReflection(reflectionId: reflectionId)
+    }
+
+    /// Class Pulse for `classId` (or the first active Class when `nil`); `nil` when none exists.
+    public func classPulse(classId: String? = nil) async throws -> MobileClassPulse? {
+        try await engine.getClassPulse(classId: classId)
+    }
+
+    public func upsertClassPulse(
+        _ input: UpsertMobileClassPulseInput
+    ) async throws -> MobileClassPulse {
+        try await engine.upsertClassPulse(input: input)
+    }
+
+    public func planningInsights(
+        _ input: MobilePlanningInsightsInput
+    ) async throws -> MobilePlanningInsights {
+        try await engine.getPlanningInsights(input: input)
+    }
+
+    /// Toggles whether Observations tagged with a Learning Domain feed AI planning.
+    public func setLearningDomainIncludeInPlanning(
+        domainId: String,
+        includeInPlanning: Bool
+    ) async throws -> MobileLearningDomain {
+        try await engine.setLearningDomainIncludeInPlanning(
+            domainId: domainId,
+            includeInPlanning: includeInPlanning
+        )
+    }
+
     // MARK: - Classroom Photo Coverage (`Class → Photos`, Phase 3 Ticket 04)
 
     public func classPhotos(

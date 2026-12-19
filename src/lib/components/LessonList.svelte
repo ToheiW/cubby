@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BookOpen, Check, ChevronRight, PackagePlus } from 'lucide-svelte';
+  import { BookOpen, Check, ChevronRight, MessageSquareText, PackagePlus } from 'lucide-svelte';
   import type { LessonSummary, Theme } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import AssetThumbnail from './AssetThumbnail.svelte';
@@ -123,6 +123,17 @@
       </div>
 
       <!-- Quick one-click Bundle toggle (sibling at z-10) -->
+      {#if lesson.reflectionCount > 0}
+        <span
+          data-testid="lesson-reflection-count"
+          title="{lesson.reflectionCount} {lesson.reflectionCount === 1 ? 'reflection' : 'reflections'}"
+          class="hidden shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-600 sm:inline-flex"
+        >
+          <MessageSquareText class="h-3 w-3 text-slate-400" aria-hidden="true" />
+          <span>{lesson.reflectionCount}</span>
+        </span>
+      {/if}
+
       <button
         type="button"
         aria-label={inBundle

@@ -73,6 +73,10 @@ public final class ClassStore {
     public var onVaultDidMutate: (@MainActor () -> Void)?
     /// Clean hook point for Ticket 08's `✨ Triage with Gemini` handoff from the Unsorted Notes sheet.
     public var onRequestTriageWithGemini: (@MainActor ([MobileUnsortedNote]) -> Void)?
+    /// Hook point for `Refresh with Gemini` inside the Class Pulse editor sheet (`ADR-0021`).
+    public var onRequestRefreshClassPulseWithGemini: (@MainActor (MobileClassPulse?, String?) -> Void)?
+
+    public private(set) var availableThemes: [MobileTheme] = []
 
     private var client: CubbyClient
     private let defaultTodayOverride: String?
@@ -153,6 +157,10 @@ public final class ClassStore {
 
     public var domains: [MobileLearningDomain] {
         notesView?.domains ?? []
+    }
+
+    public var classPulse: MobileClassPulse? {
+        notesView?.classPulse
     }
 
     public var hasBlockingAmbiguities: Bool {
@@ -584,6 +592,51 @@ public final class ClassStore {
         let notes = unsortedNotes
         guard !notes.isEmpty else { return }
         onRequestTriageWithGemini?(notes)
+    }
+
+    // MARK: - Class Pulse (`ADR-0021`)
+
+    public func loadThemesForPulseEditor() async {
+        do {
+            let library = try await client.library()
+            availableThemes = library.themes
+        } catch {
+            CubbyLog.ui.error(
+                "ClassStore failed loading Themes for Class Pulse editor: \(error.localizedDescription, privacy: .private)"
+            )
+        }
+    }
+
+    @discardableResult
+    public func saveClassPulse(
+        bodyMarkdown: String,
+        currentThemeId: String?,
+        themeFocusNote: String?
+    ) async throws -> MobileClassPulse {
+        guard let classId = selectedClass?.id else {
+            throw CubbyFfiError.Validation(message: "No active Class is selected.")
+        }
+        let trimmedFocus = themeFocusNote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let saved = try await client.upsertClassPulse(
+            UpsertMobileClassPulseInput(
+                classId: classId,
+                bodyMarkdown: bodyMarkdown,
+                currentThemeId: currentThemeId,
+                clearCurrentTheme: currentThemeId == nil,
+                themeFocusNote: trimmedFocus.isEmpty ? nil : trimmedFocus,
+                clearThemeFocusNote: trimmedFocus.isEmpty,
+                source: .teacher,
+                overwriteTeacherEdited: true
+            )
+        )
+        await refresh()
+        onVaultDidMutate?()
+        return saved
+    }
+
+    /// Invokes the Gemini handoff hook to refresh the active Class's **Class Pulse**.
+    public func requestRefreshClassPulseWithGemini() {
+        onRequestRefreshClassPulseWithGemini?(classPulse, selectedClass?.name)
     }
 
     // MARK: - Student Detail Timeline

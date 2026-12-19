@@ -73,6 +73,21 @@ public struct CubbyRootView: View {
             PrintBatchSheetHost(target: target, environment: environment)
                 .id(target.id)
         }
+        .sheet(item: $environment.presentedReflectionDraft) { target in
+            if let client = environment.client {
+                LessonReflectionComposerSheet(
+                    target: target,
+                    client: client,
+                    availableClasses: environment.classStore?.activeClasses ?? [],
+                    onSaved: { _ in
+                        environment.scheduleLiveRefresh()
+                    },
+                    onDeleted: { _ in
+                        environment.scheduleLiveRefresh()
+                    }
+                )
+            }
+        }
         .sheet(
             item: Binding(
                 get: { environment.activeQRPairingMode.map(RootQRSheetItem.init) },

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::quick_capture::QuickCaptureStudent;
+use crate::vault::class_pulse::ClassPulse;
 use crate::vault::fieldnotes::{
     seed_starter_report_sections_in_tx, LearningDomain, ListMonthlyReportsFilter,
     ListObservationsFilter, MonthlyReport, Observation, ReportSection,
@@ -296,6 +297,8 @@ pub struct ClassroomWorkspace {
     pub learning_domains: Vec<LearningDomain>,
     pub report_sections: Vec<ReportSection>,
     pub unsorted_notes_count: usize,
+    /// The active **Class**'s **Class Pulse** (`ADR-0021`), if one exists.
+    pub class_pulse: Option<ClassPulse>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -675,6 +678,7 @@ impl Vault {
                 learning_domains,
                 report_sections: Vec::new(),
                 unsorted_notes_count: 0,
+                class_pulse: None,
             });
         };
 
@@ -706,6 +710,7 @@ impl Vault {
             params![active.id],
             |row| row.get(0),
         )?;
+        let class_pulse = self.get_class_pulse_at(&active.id, chrono::Utc::now())?;
 
         Ok(ClassroomWorkspace {
             classes,
@@ -716,6 +721,7 @@ impl Vault {
             learning_domains,
             report_sections,
             unsorted_notes_count: unsorted_count.max(0) as usize,
+            class_pulse,
         })
     }
 

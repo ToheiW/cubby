@@ -356,6 +356,36 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
     });
   });
 
+  it('retains rapid Theme selections while the first save is pending', async () => {
+    const user = userEvent.setup();
+    const ctx = await renderWithThemesAndLessons();
+    const looseId = ctx.lessons.loose.id;
+    await user.click(await screen.findByText('Loose Draft Idea'));
+    await user.click(await screen.findByRole('button', { name: /add theme/i }));
+
+    const mutate = ctx.vault.mutate;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    ctx.vault.mutate = async request => {
+      if (request.op === 'setLessonThemes') {
+        await pending;
+      }
+      return mutate(request);
+    };
+    try {
+      await user.click(screen.getByRole('menuitemcheckbox', { name: /the senses/i }));
+      await user.click(screen.getByRole('menuitemcheckbox', { name: /music/i }));
+    } finally {
+      release();
+    }
+    await waitFor(async () => {
+      const { activeLesson } = await ctx.vault.query({
+        op: 'getVaultSnapshot', input: { activeLessonId: looseId },
+      });
+      expect(activeLesson?.themeIds).toEqual([ctx.themes.senses.id, ctx.themes.music.id]);
+    });
+  });
+
   it('auto-saves inline title edits after a short debounce, shows save errors, and edits M:N Themes', async () => {
     const user = userEvent.setup();
     const ctx = await renderWithThemesAndLessons();

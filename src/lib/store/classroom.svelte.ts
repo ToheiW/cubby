@@ -6,6 +6,7 @@ import { SemesterPhotoReportsStore } from '$lib/store/semesterPhotoReports.svelt
 import { formatError, reconcileListByKey, structuralEqual } from '$lib/store/storeUtils';
 import type {
   Class,
+  ClassPulse,
   ClassroomReportsSubTab,
   ClassroomTab,
   CollationGroup,
@@ -52,6 +53,7 @@ import type {
   UpdateObservationInput,
   UpdateReportSectionInput,
   UpdateStudentInput,
+  UpsertClassPulseInput,
 } from '$lib/types';
 
 export interface ClassroomStoreDeps {
@@ -106,6 +108,7 @@ export class ClassroomStore {
   reportSections = $state<ReportSection[]>([]);
   unsortedNotesCount = $state<number>(0);
   sidebarUnsortedNotesCount = $state<number>(0);
+  classPulse = $state<ClassPulse | null>(null);
 
   showArchivedStudents = $state<boolean>(false);
   studentSearchQuery = $state<string>('');
@@ -628,6 +631,9 @@ export class ClassroomStore {
         (s) => s.id
       );
       this.unsortedNotesCount = workspace.unsortedNotesCount;
+      if (!structuralEqual(this.classPulse, workspace.classPulse)) {
+        this.classPulse = workspace.classPulse;
+      }
       this.hasLoaded = true;
 
       this.preferredClassId = resolvedActiveId;
@@ -1386,6 +1392,52 @@ export class ClassroomStore {
     );
   }
 
+  async getClassPulse(classId?: string): Promise<ClassPulse | null> {
+    this.ensureVaultBound();
+    const targetClassId = classId ?? this.activeClass?.id ?? null;
+    if (!targetClassId) {
+      return null;
+    }
+    const generation = this.deps.getVaultGeneration();
+    try {
+      const pulse = await this.deps.vault.query({
+        op: 'getClassPulse',
+        classId: targetClassId,
+      });
+      if (
+        generation === this.deps.getVaultGeneration() &&
+        this.activeClass?.id === targetClassId &&
+        !structuralEqual(this.classPulse, pulse)
+      ) {
+        this.classPulse = pulse;
+      }
+      return pulse;
+    } catch (err) {
+      if (generation === this.deps.getVaultGeneration()) {
+        this.errorMessage = formatError(err);
+      }
+      return null;
+    }
+  }
+
+  async upsertClassPulse(input: UpsertClassPulseInput): Promise<ClassPulse | null> {
+    const generation = this.deps.getVaultGeneration();
+    const updated = await this.runMutation(() =>
+      this.deps.vault.mutate({
+        op: 'upsertClassPulse',
+        input,
+      })
+    );
+    if (
+      updated &&
+      generation === this.deps.getVaultGeneration() &&
+      this.activeClass?.id === input.classId
+    ) {
+      this.classPulse = updated;
+    }
+    return updated;
+  }
+
   async deleteLearningDomain(domainId: string): Promise<boolean> {
     const result = await this.runMutation(async () => {
       await this.deps.vault.mutate({
@@ -1887,6 +1939,7 @@ export class ClassroomStore {
     this.reportSections = [];
     this.unsortedNotesCount = 0;
     this.sidebarUnsortedNotesCount = 0;
+    this.classPulse = null;
     this.showArchivedStudents = false;
     this.studentSearchQuery = '';
     this.inspectedStudentId = null;

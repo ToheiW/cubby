@@ -65,6 +65,11 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("migrations/0011_classroom_photo_pruning.sql"),
         disable_foreign_keys: false,
     },
+    Migration {
+        version: 12,
+        sql: include_str!("migrations/0012_lesson_reflections_and_class_pulse.sql"),
+        disable_foreign_keys: false,
+    },
 ];
 
 fn verify_foreign_keys(conn: &Connection) -> Result<(), VaultError> {

@@ -263,7 +263,7 @@ public struct GeminiTabView: View {
             handlesConflict: { conflict in
                 guard !isSheetPresentation else { return false }
                 switch conflict.pendingDestination {
-                case .generalNewChat, .classroomTriage, .selectThread:
+                case .generalNewChat, .classroomTriage, .classPulseRefresh, .selectThread:
                     return true
                 case .contextualNewChat:
                     return false
@@ -955,13 +955,17 @@ public struct GeminiTabView: View {
     // MARK: - Composer Bar
 
     private var shouldShowPlanningContextCard: Bool {
+        let hasClassPulsePill = store.activeThreadId == nil && store.availableClassPulse != nil
         if case .lesson = store.currentScope {
             return (store.planningContext != nil && !store.isContextRemoved)
                 || store.isContextRemoved
+                || hasClassPulsePill
                 || store.contextUpdateNotice != nil
                 || store.unavailableSourceNotice != nil
         }
-        return store.contextUpdateNotice != nil || store.unavailableSourceNotice != nil
+        return hasClassPulsePill
+            || store.contextUpdateNotice != nil
+            || store.unavailableSourceNotice != nil
     }
 
     private var composerBar: some View {
@@ -1589,6 +1593,24 @@ private struct GeminiMessageRow: View {
                 .padding(.vertical, 4)
                 .background(CubbyGeminiTheme.secondaryBackground, in: Capsule())
                 .accessibilityIdentifier("cubby.gemini.sentContextBadge")
+            }
+
+            if let sentPulse = message.sentClassPulse {
+                HStack(spacing: 4) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.caption2)
+                        .foregroundStyle(CubbyGeminiTheme.accent)
+                    Text(
+                        sentPulse.activeThemeName.map { "Class Pulse · \($0)" } ?? "Class Pulse"
+                    )
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(CubbyGeminiTheme.secondaryBackground, in: Capsule())
+                .accessibilityIdentifier("cubby.gemini.sentClassPulseBadge")
             }
 
             if !message.attachments.isEmpty {

@@ -24,6 +24,8 @@ pub struct LessonSummary {
     pub cover_asset: Option<Asset>,
     pub theme_ids: Vec<String>,
     pub tags: Vec<Tag>,
+    /// Number of **Lesson Reflections** on this Lesson (for cheap badges; `ADR-0021`).
+    pub reflection_count: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -517,6 +519,7 @@ impl Vault {
         let mut props_by_lesson = self.list_lessons_props_batch(&surviving_ids)?;
         let mut assets_by_lesson = self.list_lessons_assets_batch(&surviving_ids)?;
         let mut groups_by_lesson = self.list_lessons_asset_groups_batch(&surviving_ids)?;
+        let reflection_counts = self.count_lesson_reflections_batch(&surviving_ids)?;
 
         let mut details = Vec::with_capacity(ordered_bases.len());
         for base in ordered_bases {
@@ -527,6 +530,7 @@ impl Vault {
             let asset_groups = groups_by_lesson.remove(&base.id).unwrap_or_default();
             let cover_asset =
                 pick_cover_asset(&assets, &asset_groups, base.cover_asset_id.as_deref());
+            let reflection_count = reflection_counts.get(&base.id).copied().unwrap_or(0);
 
             details.push(LessonDetail {
                 summary: LessonSummary {
@@ -537,6 +541,7 @@ impl Vault {
                     cover_asset,
                     theme_ids,
                     tags,
+                    reflection_count,
                     created_at: base.created_at,
                     updated_at: base.updated_at,
                 },
@@ -709,12 +714,14 @@ impl Vault {
         }
 
         let cover_assets_by_id = self.get_assets_by_ids(&unique_cover_asset_ids)?;
+        let reflection_counts = self.count_lesson_reflections_batch(&lesson_ids)?;
 
         let mut summaries = Vec::with_capacity(base_rows.len());
         for (base, chosen_cover_id) in base_rows.into_iter().zip(chosen_cover_ids) {
             let theme_ids = theme_ids_by_lesson.remove(&base.id).unwrap_or_default();
             let tags = tags_by_lesson.remove(&base.id).unwrap_or_default();
             let cover_asset = chosen_cover_id.and_then(|cid| cover_assets_by_id.get(&cid).cloned());
+            let reflection_count = reflection_counts.get(&base.id).copied().unwrap_or(0);
 
             summaries.push(LessonSummary {
                 id: base.id,
@@ -724,6 +731,7 @@ impl Vault {
                 cover_asset,
                 theme_ids,
                 tags,
+                reflection_count,
                 created_at: base.created_at,
                 updated_at: base.updated_at,
             });

@@ -19,6 +19,7 @@
   import DeleteLessonDialog from './DeleteLessonDialog.svelte';
   import LessonAssetsZone from './LessonAssetsZone.svelte';
   import LessonPropsList from './LessonPropsList.svelte';
+  import LessonReflectionsSection from './LessonReflectionsSection.svelte';
   import NotesEditor from './NotesEditor.svelte';
   import TagPicker from './TagPicker.svelte';
   import ThemePicker from './ThemePicker.svelte';
@@ -179,7 +180,7 @@
     <div class="mt-4 space-y-3 border-b border-slate-100 pb-5">
       <ThemePicker
         themes={vaultStore.themes}
-        selectedThemeIds={lesson.themeIds}
+        selectedThemeIds={lessonEditor.selectedThemeIds(lesson)}
         resetKey={lesson.id}
         onChange={async (nextThemeIds) => {
           await lessonEditor.setThemes(lesson.id, nextThemeIds);
@@ -254,6 +255,9 @@
         </div>
         <LessonAssetsZone {lesson} />
       </section>
+
+      <!-- Lesson Reflections (ADR-0021: dated post-teaching notes, excluded from Bundles & search) -->
+      <LessonReflectionsSection lessonId={lesson.id} reflectionCount={lesson.reflectionCount} />
     </div>
   </div>
 </div>

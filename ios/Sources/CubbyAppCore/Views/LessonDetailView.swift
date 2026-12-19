@@ -14,6 +14,7 @@ public struct LessonDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store: LessonDetailStore
     @State private var editing = false
+    @State private var reflectionTarget: LessonReflectionDraftTarget?
     @AppStorage("lesson.readingSize") private var readingSize = LessonReadingSize.large
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
@@ -34,6 +35,7 @@ public struct LessonDetailView: View {
             initialValue: LessonDetailStore(
                 lessonId: lessonId,
                 slotContext: slotContext,
+                activeClassId: environment.classStore?.selectedClass?.id,
                 client: client,
                 onVaultDidMutate: {
                     environment.scheduleLiveRefresh()
@@ -56,6 +58,8 @@ public struct LessonDetailView: View {
                             linkedAssetsSection(detail: detail)
                         case .notes:
                             notesSection(detail: detail)
+                        case .reflections:
+                            reflectionsSection(detail: detail)
                         }
                     }
                 }
@@ -112,6 +116,31 @@ public struct LessonDetailView: View {
         }
         .sheet(isPresented: $editing, onDismiss: store.discardEdits) {
             LessonNotesEditor(store: store)
+        }
+        .sheet(item: $reflectionTarget) { target in
+            if let activeClient = environment.client {
+                LessonReflectionComposerSheet(
+                    target: target,
+                    client: activeClient,
+                    availableClasses: environment.classStore?.activeClasses ?? [],
+                    onSaved: { _ in
+                        Task {
+                            await store.loadReflections(
+                                activeClassId: environment.classStore?.selectedClass?.id
+                            )
+                            environment.scheduleLiveRefresh()
+                        }
+                    },
+                    onDeleted: { _ in
+                        Task {
+                            await store.loadReflections(
+                                activeClassId: environment.classStore?.selectedClass?.id
+                            )
+                            environment.scheduleLiveRefresh()
+                        }
+                    }
+                )
+            }
         }
         .sheet(
             isPresented: Binding(
@@ -375,6 +404,73 @@ public struct LessonDetailView: View {
             if !detail.themes.isEmpty {
                 Text("Themes: \(detail.themes.map(\.name).joined(separator: ", "))")
             }
+        }
+    }
+
+    // MARK: - Section 4: Lesson Reflections (`ADR-0021`)
+
+    private func reflectionsSection(detail: MobileLessonDetail) -> some View {
+        Section {
+            if store.reflections.isEmpty {
+                Button {
+                    reflectionTarget = LessonReflectionDraftTarget(
+                        lessonId: detail.summary.id,
+                        lessonTitle: detail.summary.title,
+                        defaultTaughtOn: store.slotContext?.date,
+                        defaultClassId: environment.classStore?.selectedClass?.id
+                    )
+                } label: {
+                    Label("Add reflection", systemImage: "square.and.pencil")
+                        .font(.subheadline)
+                }
+                .accessibilityIdentifier("cubby.lessonDetail.addReflectionEmpty")
+            } else {
+                ForEach(store.reflections) { reflection in
+                    LessonReflectionRow(reflection: reflection) {
+                        reflectionTarget = LessonReflectionDraftTarget(
+                            lessonId: detail.summary.id,
+                            lessonTitle: detail.summary.title,
+                            defaultTaughtOn: reflection.taughtOn,
+                            defaultClassId: reflection.classId ?? environment.classStore?.selectedClass?.id,
+                            editingReflection: reflection
+                        )
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            Task {
+                                try? await store.deleteReflection(id: reflection.id)
+                            }
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+
+            if let reflectionError = store.reflectionError {
+                Text(reflectionError)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+        } header: {
+            HStack {
+                Text(store.reflections.isEmpty ? "Reflections" : "Reflections (\(store.reflections.count))")
+                Spacer()
+                Button("Add") {
+                    reflectionTarget = LessonReflectionDraftTarget(
+                        lessonId: detail.summary.id,
+                        lessonTitle: detail.summary.title,
+                        defaultTaughtOn: store.slotContext?.date,
+                        defaultClassId: environment.classStore?.selectedClass?.id
+                    )
+                }
+                .textCase(nil)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Add Lesson Reflection")
+                .accessibilityIdentifier("cubby.lessonDetail.addReflection")
+            }
+        } footer: {
+            Text("Dated post-teaching notes stay internal (excluded from exported Bundles) and softly guide AI planning.")
         }
     }
 }

@@ -1,6 +1,18 @@
+import { SvelteMap } from 'svelte/reactivity';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { formatError, reorderByIds } from '$lib/store/storeUtils';
-import type { AssetLibraryItemIds, LessonDetail, PropItem, UpdateLessonInput } from '$lib/types';
+import type {
+  AssetLibraryItemIds,
+  CreateLessonReflectionInput,
+  LessonDetail,
+  LessonRecentReflections,
+  LessonRecentReflectionsInput,
+  LessonReflection,
+  ListLessonReflectionsFilter,
+  PropItem,
+  UpdateLessonInput,
+  UpdateLessonReflectionInput,
+} from '$lib/types';
 
 interface LessonEditorDeps {
   vault: VaultClient;
@@ -16,6 +28,11 @@ export class LessonEditor {
   saveError = $state<string | null>(null);
   private lastFailedSave: (() => Promise<unknown>) | null = null;
   isSaving = $state(false);
+  private readonly themeWrites = new SvelteMap<string, {
+    generation: number;
+    ids: string[];
+    saved: Promise<LessonDetail | null>;
+  }>();
   private requestedId: string | null = null;
 
   constructor(private readonly deps: LessonEditorDeps) {}
@@ -130,17 +147,34 @@ export class LessonEditor {
     );
   }
 
-  setThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail | null> {
-    return this.runSave(
-      lessonId,
-      () =>
-        this.deps.vault.mutate({
-          op: 'setLessonThemes',
-          lessonId,
-          themeIds,
-        }),
-      null
-    );
+  selectedThemeIds(lesson: LessonDetail): string[] {
+    const pending = this.themeWrites.get(lesson.id);
+    return pending?.generation === this.deps.getVaultGeneration() ? pending.ids : lesson.themeIds;
+  }
+
+  // Each write replaces the entire selection. Compose rapid clicks against
+  // the newest intent and persist them in order, even across snapshot refreshes.
+  async setThemes(lessonId: string, themeIds: string[]): Promise<LessonDetail | null> {
+    const generation = this.deps.getVaultGeneration();
+    const previous = this.themeWrites.get(lessonId);
+    const save = () => {
+      if (generation !== this.deps.getVaultGeneration()) return null;
+      return this.runSave(
+        lessonId,
+        () => this.deps.vault.mutate({ op: 'setLessonThemes', lessonId, themeIds }),
+        null
+      );
+    };
+    const saved = previous?.generation === generation
+      ? previous.saved.then(save)
+      : Promise.resolve(save());
+    const write = { generation, ids: themeIds, saved };
+    this.themeWrites.set(lessonId, write);
+    try {
+      return await saved;
+    } finally {
+      if (this.themeWrites.get(lessonId) === write) this.themeWrites.delete(lessonId);
+    }
   }
 
   attachTag(lessonId: string, name: string): Promise<LessonDetail | null> {
@@ -336,5 +370,63 @@ export class LessonEditor {
       await this.deps.vault.mutate({ op: 'unlinkAssetGroupFromLesson', lessonId, groupId });
       return true;
     }, false);
+  }
+
+  async listReflections(filter: ListLessonReflectionsFilter): Promise<LessonReflection[]> {
+    if (!this.deps.hasActiveVault()) {
+      return [];
+    }
+    return this.deps.vault.query({
+      op: 'listLessonReflections',
+      filter,
+    });
+  }
+
+  async getRecentReflections(
+    input: LessonRecentReflectionsInput
+  ): Promise<LessonRecentReflections | null> {
+    if (!this.deps.hasActiveVault()) {
+      return null;
+    }
+    return this.deps.vault.query({
+      op: 'getLessonRecentReflections',
+      input,
+    });
+  }
+
+  async createReflection(input: CreateLessonReflectionInput): Promise<LessonReflection | null> {
+    const generation = this.deps.getVaultGeneration();
+    const created = await this.deps.vault.mutate({
+      op: 'createLessonReflection',
+      input,
+    });
+    if (generation === this.deps.getVaultGeneration()) {
+      await this.deps.syncSnapshot();
+    }
+    return created;
+  }
+
+  async updateReflection(input: UpdateLessonReflectionInput): Promise<LessonReflection | null> {
+    const generation = this.deps.getVaultGeneration();
+    const updated = await this.deps.vault.mutate({
+      op: 'updateLessonReflection',
+      input,
+    });
+    if (generation === this.deps.getVaultGeneration()) {
+      await this.deps.syncSnapshot();
+    }
+    return updated;
+  }
+
+  async deleteReflection(reflectionId: string): Promise<boolean> {
+    const generation = this.deps.getVaultGeneration();
+    await this.deps.vault.mutate({
+      op: 'deleteLessonReflection',
+      reflectionId,
+    });
+    if (generation === this.deps.getVaultGeneration()) {
+      await this.deps.syncSnapshot();
+    }
+    return true;
   }
 }

@@ -6,8 +6,9 @@ use serde_json::{json, Value};
 
 use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition};
 use crate::vault::{
-    Asset, AssetFilterKind, AssetGroup, AssetKind, InboxItem, LessonSummary, ListAssetsInput,
-    ListLessonsInput, NavSelection, PropItem, Tag, Theme, Vault, VaultError,
+    Asset, AssetFilterKind, AssetGroup, AssetKind, InboxItem, LessonRecentReflectionsInput,
+    LessonReflectionSummary, LessonSummary, ListAssetsInput, ListLessonsInput, NavSelection,
+    PropItem, Tag, Theme, Vault, VaultError,
 };
 
 const DEFAULT_SEARCH_LIMIT: usize = 25;
@@ -643,7 +644,7 @@ fn handle_search_vault(vault: &Vault, arguments: Value) -> ToolCallResult {
 fn get_lesson_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "get_lesson".to_string(),
-        description: "Return full detail for a single Lesson by ID, including title, Markdown aims, Props checklist, Themes, Tags, linked standalone Assets (with absolute disk paths for file-backed Assets), and linked Asset Groups (with member Assets).".to_string(),
+        description: "Return full detail for a single Lesson by ID, including title, Markdown aims, Props checklist, Themes, Tags, linked standalone Assets (with absolute disk paths for file-backed Assets), linked Asset Groups (with member Assets), the latest 2 Lesson Reflections (recentReflections, each with relativeAge, className, and cohortRelation) and the total reflectionCount. Reflections are soft hints, not rules.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -678,6 +679,8 @@ struct LessonDetailResponse {
     props: Vec<PropItem>,
     assets: Vec<McpAssetView>,
     asset_groups: Vec<McpAssetGroupView>,
+    recent_reflections: Vec<LessonReflectionSummary>,
+    reflection_count: i64,
     created_at: String,
     updated_at: String,
 }
@@ -715,6 +718,14 @@ fn handle_get_lesson(vault: &Vault, arguments: Value) -> ToolCallResult {
         .map(|group| McpAssetGroupView::from_group(vault, &theme_map, group))
         .collect();
 
+    let reflections = match vault.get_lesson_recent_reflections(LessonRecentReflectionsInput {
+        lesson_id: lesson_id.to_string(),
+        ..Default::default()
+    }) {
+        Ok(reflections) => reflections,
+        Err(err) => return ToolCallResult::error(err.to_string()),
+    };
+
     ToolCallResult::json(&LessonDetailResponse {
         id: detail.summary.id,
         title: detail.summary.title,
@@ -726,6 +737,8 @@ fn handle_get_lesson(vault: &Vault, arguments: Value) -> ToolCallResult {
         props: detail.props,
         assets,
         asset_groups,
+        recent_reflections: reflections.recent_reflections,
+        reflection_count: reflections.total_reflection_count,
         created_at: detail.summary.created_at,
         updated_at: detail.summary.updated_at,
     })

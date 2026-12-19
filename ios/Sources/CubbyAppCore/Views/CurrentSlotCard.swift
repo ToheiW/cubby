@@ -6,6 +6,7 @@ struct CurrentSlotCard: View {
     let minute: Int
     let environment: CubbyAppEnvironment
     let open: (MobileTimetablePlacedItem) -> Void
+    var onReflect: ((MobileTimetablePlacedItem) -> Void)? = nil
 
     private let cardSurface = CubbyTheme.accentDeepCard
     private let highlight = CubbyTheme.accentSoftHighlight
@@ -108,6 +109,23 @@ struct CurrentSlotCard: View {
                         showsNotesButton: item.itemKind == .lesson,
                         openNotes: { open(item) }
                     )
+
+                    if item.itemKind == .lesson, let onReflect {
+                        Button {
+                            CubbyTheme.triggerLightImpactHaptic()
+                            onReflect(item)
+                        } label: {
+                            Label("Reflect", systemImage: "square.and.pencil")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(highlight)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 32)
+                                .background(Color.white.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Reflect on \(item.title)")
+                        .accessibilityIdentifier("cubby.timetable.reflect.\(item.targetId)")
+                    }
                 }
             }
         }

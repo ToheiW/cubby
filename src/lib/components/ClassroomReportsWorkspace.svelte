@@ -13,7 +13,7 @@
 
   let tabRefs: Partial<Record<ClassroomReportsSubTab, HTMLButtonElement | null>> = {};
 
-  function handleSubTabKeydown(event: KeyboardEvent) {
+  async function handleSubTabKeydown(event: KeyboardEvent) {
     const currentIndex = SUB_TABS.findIndex((t) => t.id === classroom.reportsSubTab);
     if (currentIndex === -1) {
       return;
@@ -31,8 +31,8 @@
     if (nextIndex !== null) {
       event.preventDefault();
       const nextSubTab = SUB_TABS[nextIndex].id;
-      classroom.setReportsSubTab(nextSubTab);
-      tabRefs[nextSubTab]?.focus();
+      await classroom.setReportsSubTab(nextSubTab);
+      tabRefs[classroom.reportsSubTab]?.focus();
     }
   }
 </script>

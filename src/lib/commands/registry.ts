@@ -266,6 +266,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
         coverAsset: lesson.coverAsset,
         themeIds: [...lesson.themeIds],
         tags: lesson.tags,
+        reflectionCount: lesson.reflectionCount,
         createdAt: lesson.createdAt,
         updatedAt: lesson.updatedAt,
       });

@@ -548,7 +548,7 @@ extension GeminiPDFTests {
         #expect(transport.recordedRequests.count == 2)
         let round0ToolNames = Set(transport.recordedRequests[0].tools.map(\.name))
         let round1ToolNames = Set(transport.recordedRequests[1].tools.map(\.name))
-        #expect(round0ToolNames.count <= 9)
+        #expect(round0ToolNames.count <= 10)
         #expect(round0ToolNames.contains(GeminiMCPHost.enableToolGroupToolName))
         #expect(!round0ToolNames.contains("get_classroom_roster"))
         #expect(round1ToolNames.contains("get_classroom_roster"))

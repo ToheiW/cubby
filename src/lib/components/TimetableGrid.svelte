@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { Eye, EyeOff, Plus } from 'lucide-svelte';
   import { useTimetableStore, useVaultStore } from '$lib/context/appContext';
   import type {
+    LessonSummary,
     PrepChecklistPlacedItemSummary,
     TimetableItemKind,
     TimetableItemTarget,
@@ -12,6 +14,7 @@
     Theme,
   } from '$lib/types';
   import { formatTimeRange, getWeekdayMeta } from '$lib/utils/timetableDate';
+  import LessonReflectionModal from './LessonReflectionModal.svelte';
   import type { TimetableSlotOption } from './TimetableItemChip.svelte';
   import TimetableSlotCard from './TimetableSlotCard.svelte';
   import TimetableUnscheduledTray from './TimetableUnscheduledTray.svelte';
@@ -58,6 +61,21 @@
   const timetable = useTimetableStore();
   const openPickerKey = $derived(popovers.active?.kind === 'picker' ? popovers.active.slotKey : null);
   const openSlotOverrideKey = $derived(popovers.active?.kind === 'override' ? popovers.active.slotKey : null);
+  let reflectTarget = $state<{
+    lesson: LessonSummary;
+    taughtOn: string;
+    triggerEl: HTMLElement | null;
+  } | null>(null);
+
+  function closeReflectModal() {
+    const trigger = reflectTarget?.triggerEl ?? null;
+    reflectTarget = null;
+    void tick().then(() => {
+      if (trigger && trigger.isConnected) {
+        trigger.focus({ preventScroll: true });
+      }
+    });
+  }
   function findSlotForDay(slots: TimetableSlot[], weekday: number): TimetableSlot | null {
     return slots.find((slot) => slot.weekday === weekday) ?? null;
   }
@@ -277,6 +295,10 @@
               handleRemoveSlotItem(row.id, day.weekday, slot, placementId)}
             onMoveItem={handleMovePlacement}
             onInspectItem={handleInspectItem}
+            onReflectLesson={(lesson, taughtOn, triggerEl) => {
+              popovers.close();
+              reflectTarget = { lesson, taughtOn, triggerEl };
+            }}
             onSaveNote={(note) => timetable.setSlotFreeformNote(row.id, day.weekday, note)}
             onSaveOverrides={async (overrides) => {
               return timetable.updateSlotOverrides(row.id, day.weekday, overrides);
@@ -386,3 +408,15 @@
   onInspectItem={handleInspectItem}
   queryLibraryItems={(input) => timetable.queryLibraryItems(input)}
 />
+
+{#if reflectTarget}
+  <LessonReflectionModal
+    lesson={reflectTarget.lesson}
+    taughtOn={reflectTarget.taughtOn}
+    onSaved={(lessonTitle) => {
+      announce(`Saved Lesson Reflection for ${lessonTitle}`);
+      closeReflectModal();
+    }}
+    onClose={closeReflectModal}
+  />
+{/if}

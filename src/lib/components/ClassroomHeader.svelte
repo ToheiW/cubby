@@ -1,7 +1,14 @@
 <script lang="ts">
-  import { GraduationCap } from 'lucide-svelte';
+  import { Activity, GraduationCap } from 'lucide-svelte';
   import { useClassroomStore } from '$lib/context/appContext';
   import type { ClassroomTab } from '$lib/types';
+
+  interface Props {
+    classPulseOpen?: boolean;
+    onOpenClassPulse?: (triggerEl: HTMLElement | null) => void;
+  }
+
+  let { classPulseOpen = false, onOpenClassPulse }: Props = $props();
 
   const classroom = useClassroomStore();
 
@@ -14,7 +21,7 @@
 
   let tabRefs: Partial<Record<ClassroomTab, HTMLButtonElement | null>> = {};
 
-  function handleTabKeydown(event: KeyboardEvent) {
+  async function handleTabKeydown(event: KeyboardEvent) {
     const currentIndex = TABS.findIndex((t) => t.id === classroom.activeTab);
     if (currentIndex === -1) {
       return;
@@ -32,8 +39,8 @@
     if (nextIndex !== null) {
       event.preventDefault();
       const nextTab = TABS[nextIndex].id;
-      classroom.setActiveTab(nextTab);
-      tabRefs[nextTab]?.focus();
+      await classroom.setActiveTab(nextTab);
+      tabRefs[classroom.activeTab]?.focus();
     }
   }
 </script>
@@ -87,4 +94,28 @@
       </div>
     {/if}
   </div>
+
+  {#if classroom.activeClass && onOpenClassPulse}
+    <button
+      type="button"
+      data-testid="class-pulse-btn"
+      aria-haspopup="dialog"
+      aria-expanded={classPulseOpen}
+      onclick={(event) => onOpenClassPulse(event.currentTarget)}
+      class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 {classroom.classPulse?.isStale
+        ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+        : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800'}"
+    >
+      <Activity class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span>Class Pulse</span>
+      {#if classroom.classPulse?.isStale}
+        <span
+          data-testid="class-pulse-stale-dot"
+          class="h-1.5 w-1.5 rounded-full bg-amber-500"
+          aria-hidden="true"
+        ></span>
+        <span class="sr-only">(needs refresh)</span>
+      {/if}
+    </button>
+  {/if}
 </header>

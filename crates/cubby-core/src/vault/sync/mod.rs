@@ -51,7 +51,7 @@ pub use protocol::{
     QR_PAIRING_SCHEMA_VERSION, SYNC_PROTOCOL_VERSION,
 };
 
-/// Authoritative list of all 52 domain tables captured by SQLite sync triggers (`ADR-0015`,
+/// Authoritative list of all 54 domain tables captured by SQLite sync triggers (`ADR-0015`,
 /// `ADR-0019`), ordered in parent-before-child foreign-key order for downstream sync reconciliation.
 pub const SYNC_DOMAIN_TABLES: &[&str] = &[
     "themes",
@@ -107,6 +107,9 @@ pub const SYNC_DOMAIN_TABLES: &[&str] = &[
     "photo_report_selections",
     "photo_report_done",
     "photo_report_notices",
+    // Lesson Reflections & Class Pulse (migration 0012)
+    "lesson_reflections",
+    "class_pulses",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

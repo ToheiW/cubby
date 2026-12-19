@@ -9,6 +9,7 @@ pub mod face_cache;
 pub mod models;
 mod mutations;
 pub mod photo_coverage;
+pub mod planning;
 pub mod printing;
 mod read_models;
 pub mod sync_client;
@@ -29,6 +30,7 @@ pub use error::CubbyFfiError;
 pub use face_cache::*;
 pub use models::*;
 pub use photo_coverage::*;
+pub use planning::*;
 pub use printing::*;
 pub use sync_client::{PeerSyncClient, SyncCancellationToken, SyncProgressCallback};
 

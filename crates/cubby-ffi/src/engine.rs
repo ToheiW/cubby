@@ -14,7 +14,8 @@ use serde_json::{json, Value};
 
 use crate::classroom::{
     self, CaptureMobileQuickNoteInput, ClassNotesView, CreateMobileClassInput,
-    CreateMobileObservationInput, MobileAutocompleteState, MobileClassSummary, MobileObservation,
+    CreateMobileObservationInput, MobileAutocompleteState, MobileClassSummary,
+    MobileLearningDomain, MobileObservation,
     MobileQuickCaptureOutcome, MobileQuickCaptureParseResult, MobileUnsortedNote,
     PromoteMobileUnsortedNoteInput, StudentTimelineView, UpdateMobileObservationInput,
 };
@@ -44,6 +45,11 @@ use crate::photo_coverage::{
     MobileDeselectPhotoForReportResult, MobileMoveClassroomPhotosResult,
     MobilePhotoActivitySummary, MobileSelectPhotoForReportOutcome, MobileSemester,
     MobileSyncTagCountsResult, PhotoActivityDetailView, UpdateMobilePhotoActivityInput,
+};
+use crate::planning::{
+    self, CreateMobileLessonReflectionInput, MobileClassPulse, MobileLessonRecentReflections,
+    MobileLessonReflection, MobilePlanningInsights, MobilePlanningInsightsInput,
+    UpdateMobileLessonReflectionInput, UpsertMobileClassPulseInput,
 };
 use crate::printing::{
     self, FfiDirectJobSubmission, FfiMobilePrintBackend, FfiPrintBatchTarget, FfiPrintProfile,
@@ -679,6 +685,118 @@ impl CubbyMobileEngine {
     pub async fn dismiss_unsorted_note(&self, note_id: String) -> Result<(), CubbyFfiError> {
         self.run_blocking(move |server| {
             classroom::dismiss_unsorted_note(server.vault_mut(), note_id)
+        })
+        .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Lesson Reflections, Class Pulse & Planning Insights (`ADR-0021`)
+    // -----------------------------------------------------------------------
+
+    /// Lists **Lesson Reflections** newest first by **Lesson** and/or **Class** (at least one required).
+    pub async fn list_lesson_reflections(
+        &self,
+        lesson_id: Option<String>,
+        class_id: Option<String>,
+        taught_on_from: Option<String>,
+        limit: Option<u32>,
+    ) -> Result<Vec<MobileLessonReflection>, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            planning::list_lesson_reflections(
+                server.vault(),
+                lesson_id,
+                class_id,
+                taught_on_from,
+                limit,
+            )
+        })
+        .await
+    }
+
+    /// Latest reflections (default 2) plus the total count for one **Lesson**, annotated with
+    /// relative age and cohort relation to `active_class_id` (defaults to the first active **Class**).
+    pub async fn get_lesson_recent_reflections(
+        &self,
+        lesson_id: String,
+        active_class_id: Option<String>,
+        limit: Option<u32>,
+        as_of_date: Option<String>,
+    ) -> Result<MobileLessonRecentReflections, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            planning::get_lesson_recent_reflections(
+                server.vault(),
+                lesson_id,
+                active_class_id,
+                limit,
+                as_of_date,
+            )
+        })
+        .await
+    }
+
+    pub async fn create_lesson_reflection(
+        &self,
+        input: CreateMobileLessonReflectionInput,
+    ) -> Result<MobileLessonReflection, CubbyFfiError> {
+        self.run_blocking(move |server| planning::create_lesson_reflection(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn update_lesson_reflection(
+        &self,
+        input: UpdateMobileLessonReflectionInput,
+    ) -> Result<MobileLessonReflection, CubbyFfiError> {
+        self.run_blocking(move |server| planning::update_lesson_reflection(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn delete_lesson_reflection(
+        &self,
+        reflection_id: String,
+    ) -> Result<(), CubbyFfiError> {
+        self.run_blocking(move |server| {
+            planning::delete_lesson_reflection(server.vault_mut(), reflection_id)
+        })
+        .await
+    }
+
+    /// **Class Pulse** for `class_id` (or the first active **Class** when `None`).
+    pub async fn get_class_pulse(
+        &self,
+        class_id: Option<String>,
+    ) -> Result<Option<MobileClassPulse>, CubbyFfiError> {
+        self.run_blocking(move |server| planning::get_class_pulse(server.vault(), class_id))
+            .await
+    }
+
+    pub async fn upsert_class_pulse(
+        &self,
+        input: UpsertMobileClassPulseInput,
+    ) -> Result<MobileClassPulse, CubbyFfiError> {
+        self.run_blocking(move |server| planning::upsert_class_pulse(server.vault_mut(), input))
+            .await
+    }
+
+    pub async fn get_planning_insights(
+        &self,
+        input: MobilePlanningInsightsInput,
+    ) -> Result<MobilePlanningInsights, CubbyFfiError> {
+        self.run_blocking(move |server| planning::get_planning_insights(server.vault(), input))
+            .await
+    }
+
+    /// Toggles whether **Observations** tagged with a **Learning Domain** feed AI planning.
+    pub async fn set_learning_domain_include_in_planning(
+        &self,
+        domain_id: String,
+        include_in_planning: bool,
+    ) -> Result<MobileLearningDomain, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            planning::set_learning_domain_include_in_planning(
+                server.vault_mut(),
+                domain_id,
+                include_in_planning,
+            )
         })
         .await
     }

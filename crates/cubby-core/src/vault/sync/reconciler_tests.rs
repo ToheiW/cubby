@@ -2917,12 +2917,14 @@ fn fieldnotes_domain_ops_converge_across_two_vaults_with_markdown_merges_and_dom
         .create_learning_domain(CreateLearningDomainInput {
             name: "Fine Motor".to_string(),
             color_token: Some("teal".to_string()),
+            include_in_planning: None,
         })
         .expect("mac create Fine Motor");
     let ios_fm = ios
         .create_learning_domain(CreateLearningDomainInput {
             name: "fine motor".to_string(),
             color_token: Some("cyan".to_string()),
+            include_in_planning: None,
         })
         .expect("ios create fine motor");
     let expected_winner_id = if mac_fm.id < ios_fm.id {
@@ -3931,5 +3933,211 @@ fn two_vault_sync_propagates_pruned_classroom_photo_removes_local_file_and_purge
         let cache = mac2_cache.lock().expect("lock mac2 cache");
         assert!(cache.list_cached_photo_faces(&photo.id).unwrap().is_empty());
         assert!(cache.get_cached_photo_state(&photo.id).unwrap().is_none());
+    }
+}
+
+#[test]
+fn lesson_reflections_and_class_pulses_sync_merge_cascade_and_set_null_across_two_vaults() {
+    use crate::vault::{
+        ClassPulseEditSource, CreateLessonReflectionInput, LessonReflectionSignal,
+        UpdateLearningDomainInput, UpsertClassPulseInput,
+    };
+
+    let dir = TempDir::new().expect("temp dir");
+    let mut mac = Vault::create(&dir.path().join("Mac")).expect("mac");
+    mac.conn
+        .execute_batch(
+            "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+             VALUES ('cls-1', 'K2 Bears', '2026-27', 3, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
+             VALUES ('ls-1', 'Bug Hunt', '', NULL, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');
+             INSERT INTO themes (id, name, icon, color, sort_order, created_at, updated_at)
+             VALUES ('th-1', 'Insects', 'bug', 'emerald', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');",
+        )
+        .expect("seed baseline");
+    let (mut ios, _) = bootstrap_ios_from_mac(&mut mac, &dir.path().join("Ios"), dir.path());
+
+    // iPhone captures reflections (one linked, one unlinked); Mac writes the Class Pulse and
+    // excludes a domain from planning.
+    let linked = ios
+        .create_lesson_reflection(CreateLessonReflectionInput {
+            lesson_id: "ls-1".to_string(),
+            class_id: Some("cls-1".to_string()),
+            taught_on: Some("2026-03-02".to_string()),
+            signals: vec![LessonReflectionSignal::TooLong],
+            notes: Some("Initial note".to_string()),
+        })
+        .expect("ios linked reflection");
+    let unlinked = ios
+        .create_lesson_reflection(CreateLessonReflectionInput {
+            lesson_id: "ls-1".to_string(),
+            taught_on: Some("2025-03-02".to_string()),
+            notes: Some("Last year's cohort".to_string()),
+            ..Default::default()
+        })
+        .expect("ios unlinked reflection");
+    mac.upsert_class_pulse(UpsertClassPulseInput {
+        class_id: "cls-1".to_string(),
+        body_markdown: Some("- Initial pulse".to_string()),
+        current_theme_id: Some("th-1".to_string()),
+        theme_focus_note: Some("Week 3 of 8".to_string()),
+        source: ClassPulseEditSource::AiRefresh,
+        ..Default::default()
+    })
+    .expect("mac pulse");
+    let social = "5805aa54-5897-5ae9-8eb3-113501d1e441";
+    mac.update_learning_domain(UpdateLearningDomainInput {
+        id: social.to_string(),
+        include_in_planning: Some(false),
+        ..Default::default()
+    })
+    .expect("mac exclude social");
+
+    sync_pair(&mut mac, &mut ios);
+    for (label, vault) in [("mac", &mac), ("ios", &ios)] {
+        let reflection = vault.get_lesson_reflection(&linked.id).expect("linked synced");
+        assert_eq!(reflection.signals, vec![LessonReflectionSignal::TooLong], "{label}");
+        assert!(vault.get_lesson_reflection(&unlinked.id).is_ok(), "{label} unlinked");
+        let pulse = vault.get_class_pulse("cls-1").unwrap().expect("pulse synced");
+        assert_eq!(pulse.body_markdown, "- Initial pulse", "{label}");
+        assert_eq!(pulse.current_theme_id.as_deref(), Some("th-1"), "{label}");
+        assert_eq!(pulse.theme_focus_note.as_deref(), Some("Week 3 of 8"), "{label}");
+        assert!(!vault.get_learning_domain(social).unwrap().include_in_planning, "{label}");
+        assert_eq!(vault.get_lesson("ls-1").unwrap().summary.reflection_count, 2, "{label}");
+    }
+
+    // Concurrent offline edits: reflection notes and pulse body both conflict-merge; scalar
+    // fields (teacher_edited, signals) resolve by LWW with iPhone strictly ahead.
+    mac.conn
+        .execute_batch(&format!(
+            "UPDATE lesson_reflections SET notes = 'MacBook: shorter intro', updated_at = '2026-03-03T09:00:00Z' WHERE id = '{}';
+             UPDATE class_pulses SET body_markdown = '- MacBook bullet', teacher_edited = 1, updated_at = '2026-03-03T09:00:00Z' WHERE class_id = 'cls-1';",
+            linked.id
+        ))
+        .expect("mac concurrent edits");
+    let mac_hlc = crate::vault::sync::HlcTimestamp::parse(&mac.sync_meta().unwrap().last_hlc).unwrap();
+    let ahead_ios = crate::vault::sync::HlcTimestamp::new(
+        mac_hlc.wall_ms + 5_000,
+        0,
+        &ios.sync_meta().unwrap().device_id,
+    )
+    .unwrap();
+    ios.conn
+        .execute(
+            "UPDATE sync_meta SET last_hlc = ?1 WHERE id = 1",
+            params![ahead_ios.to_string()],
+        )
+        .expect("advance ios hlc");
+    ios.conn
+        .execute_batch(&format!(
+            "UPDATE lesson_reflections SET notes = 'iPhone: add a song', signals_json = '[\"worked_well\"]', updated_at = '2026-03-03T09:05:00Z' WHERE id = '{}';
+             UPDATE class_pulses SET body_markdown = '- iPhone bullet', updated_at = '2026-03-03T09:05:00Z' WHERE class_id = 'cls-1';",
+            linked.id
+        ))
+        .expect("ios concurrent edits");
+
+    let stats = sync_pair(&mut mac, &mut ios);
+    assert_eq!(stats.mac_apply.note_conflicts_merged, 2, "mac: {:?}", stats.mac_apply);
+    assert_eq!(stats.ios_apply.note_conflicts_merged, 2, "ios: {:?}", stats.ios_apply);
+    let quiet = sync_pair(&mut mac, &mut ios);
+    assert_eq!(quiet.mac_ops_sent, 0);
+    assert_eq!(quiet.ios_ops_sent, 0);
+
+    let mac_reflection = mac.get_lesson_reflection(&linked.id).unwrap();
+    let ios_reflection = ios.get_lesson_reflection(&linked.id).unwrap();
+    assert_eq!(mac_reflection, ios_reflection, "reflection converges byte-for-byte");
+    assert!(mac_reflection.notes.contains("MacBook: shorter intro"));
+    assert!(mac_reflection.notes.contains("iPhone: add a song"));
+    assert!(mac_reflection.notes.contains("--- Sync Conflict ("));
+    assert_eq!(mac_reflection.signals, vec![LessonReflectionSignal::WorkedWell]);
+
+    let mac_pulse = mac.get_class_pulse("cls-1").unwrap().unwrap();
+    let ios_pulse = ios.get_class_pulse("cls-1").unwrap().unwrap();
+    assert_eq!(mac_pulse.body_markdown, ios_pulse.body_markdown);
+    assert_eq!(mac_pulse.teacher_edited, ios_pulse.teacher_edited);
+    assert!(mac_pulse.body_markdown.contains("- MacBook bullet"));
+    assert!(mac_pulse.body_markdown.contains("- iPhone bullet"));
+
+    // Deleting the pinned Theme on Mac clears current_theme_id on both peers (ON DELETE SET NULL).
+    mac.delete_theme("th-1").expect("delete theme");
+    sync_pair(&mut mac, &mut ios);
+    for (label, vault) in [("mac", &mac), ("ios", &ios)] {
+        let pulse = vault.get_class_pulse("cls-1").unwrap().expect("pulse survives");
+        assert_eq!(pulse.current_theme_id, None, "{label} theme cleared");
+        assert_eq!(pulse.theme_focus_note.as_deref(), Some("Week 3 of 8"), "{label}");
+        assert_foreign_keys_clean(vault);
+    }
+
+    // An incoming pulse pointing at a theme that never existed locally scrubs to NULL.
+    let mac_clock = crate::vault::sync::HlcTimestamp::parse(&mac.sync_meta().unwrap().last_hlc).unwrap();
+    let dangling_hlc = crate::vault::sync::HlcTimestamp::new(mac_clock.wall_ms + 1_000, 0, "peer")
+        .unwrap()
+        .to_string();
+    let dangling_op = crate::vault::sync::SyncOutboxEntry {
+        seq: 9999,
+        table_name: "class_pulses".to_string(),
+        pk_json: r#"{"class_id":"cls-1"}"#.to_string(),
+        op: "update".to_string(),
+        row_json: Some(
+            r#"{"class_id":"cls-1","current_theme_id":"th-never","theme_focus_note":null,"body_markdown":"- Remote","teacher_edited":0,"last_refreshed_at":null,"created_at":"2026-03-01T00:00:00Z","updated_at":"2026-03-09T00:00:00Z"}"#
+                .to_string(),
+        ),
+        hlc: dangling_hlc,
+    };
+    mac.apply_remote_ops(
+        &RemoteApplyContext {
+            peer_device_id: "peer".to_string(),
+            peer_device_name: "iPhone".to_string(),
+            local_device_name: "MacBook".to_string(),
+            // Treat every local edit as already pushed so this is a plain LWW upsert.
+            local_pushed_seq_watermark: Some(i64::MAX),
+        },
+        &[dangling_op],
+    )
+    .expect("dangling class_pulses.current_theme_id must scrub cleanly");
+    let mac_pulse = mac.get_class_pulse("cls-1").unwrap().unwrap();
+    assert_eq!(mac_pulse.current_theme_id, None);
+    assert_eq!(mac_pulse.body_markdown, "- Remote");
+    assert_foreign_keys_clean(&mac);
+
+    // Deleting the Class on iPhone cascades its pulse and linked reflection on both peers,
+    // while the unlinked reflection survives until its Lesson is deleted.
+    let ios_now = crate::vault::sync::HlcTimestamp::parse(&ios.sync_meta().unwrap().last_hlc).unwrap();
+    let mac_now = crate::vault::sync::HlcTimestamp::parse(&mac.sync_meta().unwrap().last_hlc).unwrap();
+    let ahead = crate::vault::sync::HlcTimestamp::new(
+        ios_now.wall_ms.max(mac_now.wall_ms) + 5_000,
+        0,
+        &ios.sync_meta().unwrap().device_id,
+    )
+    .unwrap();
+    ios.conn
+        .execute(
+            "UPDATE sync_meta SET last_hlc = ?1 WHERE id = 1",
+            params![ahead.to_string()],
+        )
+        .expect("advance ios hlc");
+    ios.delete_class("cls-1").expect("delete class");
+    sync_pair(&mut mac, &mut ios);
+    for (label, vault) in [("mac", &mac), ("ios", &ios)] {
+        assert!(vault.get_class("cls-1").is_err(), "{label} class gone");
+        let pulses: i64 = vault
+            .conn
+            .query_row("SELECT COUNT(*) FROM class_pulses", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pulses, 0, "{label} pulse cascaded");
+        assert!(vault.get_lesson_reflection(&linked.id).is_err(), "{label} linked cascaded");
+        assert!(vault.get_lesson_reflection(&unlinked.id).is_ok(), "{label} unlinked kept");
+        assert_foreign_keys_clean(vault);
+    }
+
+    mac.delete_lesson("ls-1").expect("delete lesson");
+    sync_pair(&mut mac, &mut ios);
+    for (label, vault) in [("mac", &mac), ("ios", &ios)] {
+        let remaining: i64 = vault
+            .conn
+            .query_row("SELECT COUNT(*) FROM lesson_reflections", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0, "{label} reflections cascaded with lesson");
+        assert_foreign_keys_clean(vault);
     }
 }

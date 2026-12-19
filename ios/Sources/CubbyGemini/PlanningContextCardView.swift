@@ -8,6 +8,7 @@ import SwiftUI
 public struct PlanningContextCardView: View {
     @Bindable var store: GeminiStore
     @State private var isInspectorPresented = false
+    @State private var isClassPulseSheetPresented = false
     @State private var expandedGroupIds: Set<String> = []
 
     public init(store: GeminiStore) {
@@ -67,7 +68,161 @@ public struct PlanningContextCardView: View {
                 )
                 .accessibilityIdentifier("cubby.gemini.contextCard.removedBar")
             }
+
+            if store.activeThreadId == nil, let pulse = store.availableClassPulse {
+                classPulseTogglePill(pulse: pulse)
+                    .sheet(isPresented: $isClassPulseSheetPresented) {
+                        classPulseQuickViewSheet(pulse: pulse)
+                    }
+            }
         }
+    }
+
+    // MARK: - 1-Tap Class Pulse Toggle Pill (`ADR-0021`)
+
+    private func classPulseTogglePill(pulse: PlanningClassPulseSnapshot) -> some View {
+        let isOn = store.includeClassPulse
+        return HStack(spacing: 8) {
+            Button {
+                CubbyGeminiTheme.triggerSelectionHaptic()
+                store.toggleIncludeClassPulse()
+            } label: {
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isOn ? CubbyGeminiTheme.accent : Color.secondary)
+                    .frame(minWidth: 32, minHeight: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isOn ? "Exclude Class Pulse" : "Include Class Pulse")
+            .accessibilityIdentifier("cubby.gemini.classPulse.toggle")
+
+            Button {
+                CubbyGeminiTheme.triggerSelectionHaptic()
+                isClassPulseSheetPresented = true
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Class Pulse")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isOn ? .primary : .secondary)
+
+                    if let themeName = pulse.activeThemeName, !themeName.isEmpty {
+                        Text("· \(themeName)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else if pulse.isStale {
+                        Text("· Stale")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.orange)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text(isOn ? "On" : "Off")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(isOn ? CubbyGeminiTheme.accent : .secondary)
+                }
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Inspect Class Pulse")
+            .accessibilityIdentifier("cubby.gemini.classPulse.inspect")
+        }
+        .padding(.horizontal, 10)
+        .background(
+            isOn ? CubbyGeminiTheme.accent.opacity(0.08) : CubbyGeminiTheme.secondaryBackground,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(
+                    isOn ? CubbyGeminiTheme.accent.opacity(0.24) : Color.secondary.opacity(0.18),
+                    lineWidth: 1
+                )
+        )
+        .accessibilityIdentifier("cubby.gemini.classPulse.pill")
+    }
+
+    private func classPulseQuickViewSheet(pulse: PlanningClassPulseSnapshot) -> some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle(
+                        "Include in this Planning Chat",
+                        isOn: Binding(
+                            get: { store.includeClassPulse },
+                            set: { store.setIncludeClassPulse($0) }
+                        )
+                    )
+                    .tint(CubbyGeminiTheme.accent)
+                } footer: {
+                    Text("Attached as soft planning hints. Turn off for unrelated chats.")
+                }
+
+                if (pulse.activeThemeName?.isEmpty == false) || (pulse.themeFocusNote?.isEmpty == false) {
+                    Section("Active Theme") {
+                        if let themeName = pulse.activeThemeName, !themeName.isEmpty {
+                            Text(themeName)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        if let focus = pulse.themeFocusNote, !focus.isEmpty {
+                            Text(focus)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Section {
+                    let body = pulse.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if body.isEmpty {
+                        Text("No Class Pulse notes yet.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(body)
+                            .font(.subheadline)
+                            .textSelection(.enabled)
+                    }
+                } header: {
+                    HStack {
+                        Text("Class Pulse")
+                        Spacer()
+                        Text(pulse.ageLabel)
+                            .font(.caption)
+                            .textCase(nil)
+                            .foregroundStyle(pulse.isStale ? .orange : .secondary)
+                    }
+                }
+
+                if let onEditClassPulse = store.onEditClassPulse {
+                    Section {
+                        Button {
+                            isClassPulseSheetPresented = false
+                            onEditClassPulse()
+                        } label: {
+                            Label("Edit Class Pulse", systemImage: "square.and.pencil")
+                                .frame(maxWidth: .infinity, alignment: .center)
+                        }
+                        .accessibilityIdentifier("cubby.gemini.classPulse.editButton")
+                    }
+                }
+            }
+            .navigationTitle("Class Pulse")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { isClassPulseSheetPresented = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .tint(CubbyGeminiTheme.accent)
     }
 
     // MARK: - Compact Pill (Single Row Above Composer)
@@ -196,6 +351,38 @@ public struct PlanningContextCardView: View {
                                 .font(.subheadline)
                                 .foregroundStyle(.primary)
                         }
+                    }
+                }
+
+                if !snapshot.lessonRecentReflections.isEmpty {
+                    Section {
+                        ForEach(snapshot.lessonRecentReflections) { reflection in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(reflection.relativeAge)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("· \(reflection.cohortBadge)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !reflection.signals.isEmpty {
+                                    Text(reflection.signals.joined(separator: " · "))
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(CubbyGeminiTheme.accent)
+                                }
+                                if !reflection.notes.isEmpty {
+                                    Text(reflection.notes)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.primary)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    } header: {
+                        Text("Recent Reflections")
+                    } footer: {
+                        Text("Included as lightweight soft hints.")
                     }
                 }
 

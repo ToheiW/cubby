@@ -394,7 +394,7 @@ struct TimetableAndLessonDetailTests {
 
     @Test func `LessonDetailStore orders Props and Assets above editable notes and persists note edits`() async throws {
         // Explicit contract: Props and Assets ALWAYS precede editable Notes.
-        #expect(LessonDetailStore.sectionOrder == [.props, .assets, .notes])
+        #expect(LessonDetailStore.sectionOrder == [.props, .assets, .notes, .reflections])
 
         let tempDir = try OperateTestTempDir(prefix: "cubby-lesson-detail")
         defer { tempDir.cleanup() }

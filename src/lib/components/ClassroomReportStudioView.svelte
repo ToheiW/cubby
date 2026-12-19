@@ -63,6 +63,7 @@
     ? classroom.activeReportDetail : null);
   let manualCopy = $state<string | null>(null);
   let copyRequest = 0;
+  let reloading = $state(false);
   let dateError = $state('');
   let saveFailed = $state(false);
   let recovered = $state<{ id: string; text: string } | null>(null);
@@ -92,14 +93,20 @@
     if (!activeReport) return;
     recovered = { id: activeReport.id, text: currentDraftMarkdown };
     activeOverlay = { kind: 'none' };
-    await classroom.reloadActiveReportFromExternal();
+    reloading = true;
+    try {
+      await classroom.reloadActiveReportFromExternal();
+    } finally {
+      reloading = false;
+    }
   }
 
   function restoreDraft() {
     if (!recovered || recovered.id !== activeReport?.id) return;
+    const displaced = hasUnsavedEdits ? { id: recovered.id, text: currentDraftMarkdown } : null;
     hydrateEditorFromDetail(recovered.text, sectionDefs);
     markDirty();
-    recovered = null;
+    recovered = displaced;
   }
   const activeReport = $derived(activeDetail?.report ?? null);
   const activeStudent = $derived(activeDetail?.student ?? null);
@@ -110,7 +117,7 @@
     [...cycleEntries.slice(currentIndex + 1), ...cycleEntries.slice(0, currentIndex)]
       .find(entry => entry.status !== 'done')
   );
-  const firstEvidence = $derived(activeDetail?.sections.find(row => row.observations.length)?.section);
+
 
   const sectionDefs = $derived.by<ReportMarkdownSectionDef[]>(() =>
     (activeDetail?.sections ?? []).map((entry) => ({
@@ -153,6 +160,8 @@
       observations: activeDetail.unmappedObservations, groups: activeDetail.unmappedCollationGroups, general: true,
     }] : []),
   ] : []);
+
+  const firstEvidence = $derived(rows.find(row => row.observations.length > 0));
 
   function hydrateEditorFromDetail(draftText: string, sections: readonly ReportMarkdownSectionDef[]) {
     const parsed = parseReportDraftMarkdown(draftText, sections);
@@ -263,6 +272,9 @@
 
   function markDirty() {
     if (!activeReport) return;
+    manualCopy = null;
+    copyFeedback = null;
+    copyRequest++;
     const text = currentDraftMarkdown;
     unsavedSnapshot = {
       id: activeReport.id, text, generation: classroom.getVaultGeneration(),
@@ -558,7 +570,7 @@
     if (event.defaultPrevented) {
       return;
     }
-    if (hasBlockingModalOpen() || activeOverlay.kind === 'startCycleModal') return;
+    if (reloading || hasBlockingModalOpen() || activeOverlay.kind === 'startCycleModal') return;
     if (event.key === 'Escape' && activeOverlay.kind !== 'none' && activeOverlay.kind !== 'studentMenu') {
       event.preventDefault();
       closeMenu();
@@ -608,6 +620,8 @@
 
 <div
   data-testid="classroom-report-studio-view"
+  inert={reloading}
+  aria-busy={reloading}
   class="studio flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white"
 >
   <!-- Top Studio Navigation Bar: Class Stepper + Cycle/History selector + Actions -->
@@ -818,10 +832,12 @@
         <p class="mt-1 text-sm text-slate-600">
           {classroom.reportSections.length} Report
           {classroom.reportSections.length === 1 ? 'Section' : 'Sections'} ready. Start a Report
-          Cycle to collate each Student’s observations side-by-side with section-synced narrative
-          blocks.
+          Cycle to write each student’s report alongside their observations.
         </p>
         <div class="mt-5 flex flex-wrap justify-center gap-2">
+          <button class="control" onclick={() => classroom.openManageClass('reportSections')}>
+            <SlidersHorizontal size={15} /> Configure Sections
+          </button>
           <button
             type="button"
             onclick={() => (activeOverlay = { kind: 'startCycleModal' })}
@@ -839,12 +855,9 @@
         <select class="control w-24" aria-label="Jump to section"
           onchange={event => { jumpTo(event.currentTarget.value); event.currentTarget.value = ''; }}>
           <option value="">Sections</option>
-          {#each activeDetail.sections as row (row.section.id)}
-            <option value={row.section.id}>{row.section.name} · {row.observations.length}</option>
+          {#each rows as row (row.key)}
+            <option value={row.key}>{row.name} · {row.observations.length}</option>
           {/each}
-          {#if showUnmappedRow}
-            <option value="unsectioned">General · {activeDetail.unmappedObservations.length}</option>
-          {/if}
         </select>
       {/if}
       <div class="relative">
@@ -856,22 +869,22 @@
         </button>
         {#if activeOverlay.kind === 'dates'}
           <div class="popup left-0 right-auto! w-max">
-            <div class="flex items-center gap-2 p-2 text-xs">            <input
-              type="date"
-              aria-label="Report period start" max={activeReport.periodEnd}
-              value={activeReport.periodStart}
-              onchange={(event) => void handleWindowChange('periodStart', event.currentTarget)}
-              class="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-700 focus:border-emerald-500 focus:outline-none"
-            />
-            <span>–</span>
-            <input
-              type="date"
-              aria-label="Report period end" min={activeReport.periodStart}
-              value={activeReport.periodEnd}
-              onchange={(event) => void handleWindowChange('periodEnd', event.currentTarget)}
-              class="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-700 focus:border-emerald-500 focus:outline-none"
-            />
-
+            <div class="flex items-center gap-2 p-2 text-xs">
+              <input
+                type="date"
+                aria-label="Report period start" max={activeReport.periodEnd}
+                value={activeReport.periodStart}
+                onchange={(event) => void handleWindowChange('periodStart', event.currentTarget)}
+                class="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-700 focus:border-emerald-500 focus:outline-none"
+              />
+              <span>–</span>
+              <input
+                type="date"
+                aria-label="Report period end" min={activeReport.periodStart}
+                value={activeReport.periodEnd}
+                onchange={(event) => void handleWindowChange('periodEnd', event.currentTarget)}
+                class="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-700 focus:border-emerald-500 focus:outline-none"
+              />
             </div>
             {#if dateError}<p class="p-2 text-xs text-rose-800" role="alert">{dateError}</p>{/if}
           </div>
@@ -948,7 +961,7 @@
           type="button"
           data-testid="toggle-report-done-btn"
           disabled={isSavingDraft || classroom.isMutating}
-          onclick={() => void toggleDoneStatus()}
+          onclick={e => { menuTrigger = e.currentTarget; void toggleDoneStatus(); }}
           class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 {activeReport.status ===
           'done'
             ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
@@ -968,7 +981,7 @@
     {#if activeOverlay.kind === 'empty'}
       <div role="alert" class="flex items-center gap-3 bg-amber-50 px-4 py-2 text-xs text-amber-950">
         This report is empty. Mark it done anyway?
-        <button class="control" onclick={() => activeOverlay = {kind:'none'}}>Cancel</button>
+        <button class="control" onclick={closeMenu}>Cancel</button>
         <button class="control" onclick={() => void toggleDoneStatus()}>Finish empty report</button>
       </div>
     {/if}
@@ -1023,10 +1036,12 @@
                       onSetUnfolded={handleSetUnfolded}
                     />
                   </div>
-                  {#if !count && row === rows[0] && (firstEvidence || activeDetail.unmappedObservations.length)}
+                  {#if !count && row === rows[0] && firstEvidence}
+                    {@const target = firstEvidence}
                     <button class="mt-2 text-left text-xs font-medium text-emerald-800 underline underline-offset-2"
-                      onclick={() => jumpTo(firstEvidence?.id ?? 'unsectioned')}>
-                      Go to {firstEvidence?.name ?? 'General'} · {rows.find(r => r.key === firstEvidence?.id)?.observations.length ?? activeDetail.unmappedObservations.length} observations
+                      onclick={() => jumpTo(target.key)}>
+                      Go to {target.name} · {target.observations.length}
+                      {target.observations.length === 1 ? 'observation' : 'observations'}
                     </button>
                   {/if}
                 </div>

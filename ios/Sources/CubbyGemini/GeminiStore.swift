@@ -83,6 +83,8 @@ public final class GeminiStore {
     public private(set) var presentationMode: GeminiPresentationMode = .hidden
     public internal(set) var currentScope: PlanningDraftScope = .general
     public internal(set) var planningContext: PlanningContextSnapshot?
+    public internal(set) var availableClassPulse: PlanningClassPulseSnapshot?
+    public var includeClassPulse: Bool = true
     public internal(set) var isContextRemoved: Bool = false
     public internal(set) var selectedContextAssetIds: Set<String> = []
     public internal(set) var contextUpdateNotice: String?
@@ -218,6 +220,7 @@ public final class GeminiStore {
     }
     public var onVaultDidMutate: (@MainActor () -> Void)?
     public var onNavigate: (@MainActor (GeminiResultDestination) -> Void)?
+    public var onEditClassPulse: (@MainActor () -> Void)?
 
     let client: CubbyClient
     let transport: any GeminiTransport
@@ -345,6 +348,7 @@ public final class GeminiStore {
             if cachedCatalog == nil {
                 cachedCatalog = try await GeminiMCPHost.loadCatalog(client: client)
             }
+            await refreshAvailableClassPulse()
             self.isLoaded = true
             if let saved, let cachedCatalog, selectionGen == threadSelectionGeneration, !isBusy, !isAwaitingConfirmation {
                 if saved.thread != activeThreadId {
@@ -491,6 +495,7 @@ public final class GeminiStore {
         activeThreadId = nil
         currentScope = .general
         planningContext = nil
+        includeClassPulse = true
         isContextRemoved = false
         selectedContextAssetIds = []
         contextUpdateNotice = nil
@@ -505,6 +510,9 @@ public final class GeminiStore {
         lastRetryablePrompt = nil
         lastRetryAttachments = []
         retryableLoopContext = nil
+        Task { @MainActor [weak self] in
+            await self?.refreshAvailableClassPulse()
+        }
     }
 
     public func selectThread(_ threadId: String) async {
@@ -833,9 +841,15 @@ public final class GeminiStore {
         )
 
         appendToolActivity(cancelledActivity, toMessageId: context.assistantMessageId)
-        let cancellationSuffix = pending.toolName == "save_monthly_report_draft"
-            ? "Your manually edited draft was kept unchanged."
-            : "No items were removed."
+        let cancellationSuffix: String
+        switch pending.toolName {
+        case "save_monthly_report_draft":
+            cancellationSuffix = "Your manually edited draft was kept unchanged."
+        case "update_class_teaching_pulse":
+            cancellationSuffix = "Your manually edited Class Pulse was kept unchanged."
+        default:
+            cancellationSuffix = "No items were removed."
+        }
         appendAssistantText(
             "Cancelled: \(pending.actionTitle) \(cancellationSuffix)",
             toMessageId: context.assistantMessageId
@@ -907,9 +921,18 @@ public final class GeminiStore {
         // Refresh attached Planning Context locally before Send (never reattaching removed context,
         // never substituting missing Slots/files, preserving typed instructions).
         var sentContextSnapshot: PlanningContextSnapshot? = nil
+        var sentClassPulseSnapshot: PlanningClassPulseSnapshot? = nil
         var selectedFileAttachments: [GeminiAttachment] = []
         let sentScopeKey: String? = (activeThreadId == nil) ? currentScope.storageKey : nil
         let usedShortcut = (activeThreadId == nil) ? activeShortcut : nil
+
+        if activeThreadId == nil {
+            await refreshAvailableClassPulse()
+            guard isCurrentTurn(generation) else { return }
+            if includeClassPulse, let pulse = availableClassPulse {
+                sentClassPulseSnapshot = pulse
+            }
+        }
 
         if activeThreadId == nil,
             case .lesson(let lessonId, let slotOrigin) = currentScope,
@@ -922,7 +945,8 @@ public final class GeminiStore {
                 lessonId: lessonId,
                 slotOrigin: slotOrigin,
                 selectedAssetIds: selectedContextAssetIds,
-                previousFingerprint: lastDraftFingerprint
+                previousFingerprint: lastDraftFingerprint,
+                activeClassId: availableClassPulse?.classId
             )
             guard isCurrentTurn(generation) else { return }
             selectedContextAssetIds = assembly.validSelectedAssetIds
@@ -996,16 +1020,21 @@ public final class GeminiStore {
         }
 
         // Snapshot prior conversation history BEFORE appending the new turn, omitting duplicate
-        // Planning Context blocks that match the current turn's context snapshot.
+        // Planning Context / Class Pulse blocks that match the current turn's snapshots.
         let activeContextText = sentContextSnapshot?.formattedPromptContext()
+        let activeClassPulseText = sentClassPulseSnapshot?.formattedPromptContext()
         var loopContents = Self.buildHistoryContents(
             from: messages,
-            activeContextText: activeContextText
+            activeContextText: activeContextText,
+            activeClassPulseText: activeClassPulseText
         )
 
         var userParts: [GeminiMessagePart] = []
         if let activeContextText {
             userParts.append(.text(activeContextText))
+        }
+        if let activeClassPulseText {
+            userParts.append(.text(activeClassPulseText))
         }
         if let usedShortcut {
             // Keep per-turn shortcut guidance in the user turn rather than mutating
@@ -1032,7 +1061,8 @@ public final class GeminiStore {
             text: trimmedPrompt,
             createdAt: Date(),
             attachments: attachments.map(\.metadata),
-            sentContext: sentContextSnapshot
+            sentContext: sentContextSnapshot,
+            sentClassPulse: sentClassPulseSnapshot
         )
         let assistantMessage = GeminiChatMessage(
             threadId: threadId,
@@ -1410,7 +1440,7 @@ public final class GeminiStore {
 
             switch batchOutcome {
             case .pausedForConfirmation:
-                await persistMessage(id: assistantMessageId)
+                await persistMessage(id: assistantMessageId, removeIfEmpty: false)
                 await refreshThreadList()
                 return
             case .cancelled:
@@ -1497,7 +1527,7 @@ public final class GeminiStore {
 
         switch batchOutcome {
         case .pausedForConfirmation:
-            await persistMessage(id: assistantMessageId)
+            await persistMessage(id: assistantMessageId, removeIfEmpty: false)
             await refreshThreadList()
             return
         case .cancelled:
@@ -1865,7 +1895,7 @@ public final class GeminiStore {
         }
     }
 
-    private func persistMessage(id: String) async {
+    private func persistMessage(id: String, removeIfEmpty: Bool = true) async {
         guard let message = messages.first(where: { $0.id == id }) else { return }
         if message.role == .model
             && message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1873,7 +1903,9 @@ public final class GeminiStore {
             && message.resultCards.isEmpty
             && message.previewMaterialIds.isEmpty
         {
-            messages.removeAll(where: { $0.id == id })
+            if removeIfEmpty {
+                messages.removeAll(where: { $0.id == id })
+            }
             return
         }
         try? await chatDatabase.upsertMessage(message)
@@ -1931,6 +1963,7 @@ public final class GeminiStore {
     public nonisolated static func buildHistoryContents(
         from messages: [GeminiChatMessage],
         activeContextText: String? = nil,
+        activeClassPulseText: String? = nil,
         maxHistoryMessages: Int = 8,
         maxHistoricalAssistantChars: Int = 600
     ) -> [GeminiContentTurn] {
@@ -1942,11 +1975,18 @@ public final class GeminiStore {
         // headers are not re-billed on every turn of a multi-message thread.
         var lastIndexByContext: [String: Int] = [:]
         var formattedContexts: [Int: String] = [:]
+        var lastIndexByPulse: [String: Int] = [:]
+        var formattedPulses: [Int: String] = [:]
         for (index, message) in windowed.enumerated() where message.role == .user {
             if let sentContext = message.sentContext {
                 let formatted = sentContext.formattedPromptContext()
                 formattedContexts[index] = formatted
                 lastIndexByContext[formatted] = index
+            }
+            if let sentPulse = message.sentClassPulse {
+                let formatted = sentPulse.formattedPromptContext()
+                formattedPulses[index] = formatted
+                lastIndexByPulse[formatted] = index
             }
         }
 
@@ -1962,6 +2002,13 @@ public final class GeminiStore {
                 lastIndexByContext[formatted] == index
             {
                 parts.append(.text(formatted))
+            }
+
+            if let formattedPulse = formattedPulses[index],
+                formattedPulse != activeClassPulseText,
+                lastIndexByPulse[formattedPulse] == index
+            {
+                parts.append(.text(formattedPulse))
             }
 
             if !trimmed.isEmpty {

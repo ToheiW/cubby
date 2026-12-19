@@ -131,6 +131,15 @@ struct ClassRosterViewContent: View {
 
     var body: some View {
         List {
+            if store.selectedClass != nil {
+                Section("Planning Context") {
+                    ClassPulseSummaryRow(pulse: store.classPulse) {
+                        CubbyTheme.triggerSelectionHaptic()
+                        environment.isClassPulseSheetPresented = true
+                    }
+                }
+            }
+
             if store.students.isEmpty {
                 ContentUnavailableView(
                     "No Active Students",
@@ -205,6 +214,9 @@ struct ClassRosterViewContent: View {
         #endif
         .refreshable {
             await store.refresh()
+        }
+        .sheet(isPresented: $environment.isClassPulseSheetPresented) {
+            ClassPulseEditorSheet(store: store, environment: environment)
         }
         .accessibilityIdentifier("cubby.class.rosterList")
     }

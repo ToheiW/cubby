@@ -12,6 +12,7 @@
     Trash2,
     X,
   } from 'lucide-svelte';
+  import { untrack } from 'svelte';
   import { isTextInputElement } from '$lib/commands/shortcuts';
   import { useClassroomStore } from '$lib/context/appContext';
   import type { ClassroomPhoto, PhotoActivityDetail } from '$lib/types';
@@ -42,7 +43,7 @@
   let {
     photo,
     detail,
-    photosList,
+    photosList: visiblePhotos,
     initialFaceId = null,
     onSelectPhoto,
     onClose,
@@ -60,6 +61,16 @@
   let lightboxNotListedFaceId = $state<string | null>(null);
   let lightboxNotListedQuery = $state('');
   let notListedInputEl = $state<HTMLInputElement | null>(null);
+
+  // The grid moves tagged photos to the end. Keep this visit's navigation
+  // order, but use fresh records and drop photos removed from the activity.
+  const openingOrder = untrack(() => visiblePhotos.map(item => item.id));
+  const photosList = $derived.by(() => {
+    const byId = new Map(detail.photos.map(item => [item.id, item]));
+    const ids = new Set(openingOrder);
+    for (const item of visiblePhotos) ids.add(item.id);
+    return Array.from(ids, id => byId.get(id)).filter((item): item is ClassroomPhoto => !!item);
+  });
 
   const photoIndex = $derived(photosList.findIndex((p) => p.id === photo.id));
   const prevPhoto = $derived(photoIndex > 0 ? photosList[photoIndex - 1] : null);

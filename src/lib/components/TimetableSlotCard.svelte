@@ -2,6 +2,7 @@
   import { tick, untrack } from 'svelte';
   import { Clock, Plus, SlidersHorizontal, StickyNote } from 'lucide-svelte';
   import type {
+    LessonSummary,
     PrepChecklistAssetItem,
     PrepChecklistPlacedItemSummary,
     Theme,
@@ -46,6 +47,7 @@
       targetIndex?: number
     ) => Promise<void>;
     onInspectItem: (target: TimetableItemTarget) => void;
+    onReflectLesson?: (lesson: LessonSummary, taughtOn: string, triggerEl: HTMLElement | null) => void;
     onSaveNote: (note: string | null) => Promise<boolean>;
     onSaveOverrides: (overrides: {
       labelOverride: string | null;
@@ -79,6 +81,7 @@
     onRemoveItem,
     onMoveItem,
     onInspectItem,
+    onReflectLesson,
     onSaveNote,
     onSaveOverrides,
     queryLibraryItems,
@@ -317,6 +320,9 @@
           {prepAssetsById}
           {onOpenPrepItem}
           onInspect={onInspectItem}
+          onReflect={onReflectLesson
+            ? (lesson, triggerEl) => onReflectLesson(lesson, day.date, triggerEl)
+            : undefined}
           onRemove={(id) => void onRemoveItem(id)}
           onMoveOrder={onMoveItem
             ? (delta) => onMoveItem(placement.id, slotDestination, idx + delta)

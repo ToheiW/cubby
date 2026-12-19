@@ -348,6 +348,176 @@ public nonisolated struct PlanningAssetGroupItem: Identifiable, Codable, Equatab
     }
 }
 
+/// Concise Lesson Reflection summary bundled in `PlanningContextSnapshot` (`ADR-0021`).
+public nonisolated struct PlanningLessonReflectionSummary: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let taughtOn: String
+    public let relativeAge: String
+    public let className: String?
+    public let cohortRelation: String
+    public let signals: [String]
+    public let notes: String
+
+    public init(
+        id: String,
+        taughtOn: String,
+        relativeAge: String,
+        className: String?,
+        cohortRelation: String,
+        signals: [String],
+        notes: String
+    ) {
+        self.id = id
+        self.taughtOn = taughtOn
+        self.relativeAge = relativeAge
+        self.className = className
+        self.cohortRelation = cohortRelation
+        self.signals = signals
+        self.notes = notes
+    }
+
+    public init(reflection: MobileLessonReflection) {
+        self.init(
+            id: reflection.id,
+            taughtOn: reflection.taughtOn,
+            relativeAge: reflection.relativeAge,
+            className: reflection.className,
+            cohortRelation: Self.cohortLabel(reflection.cohortRelation),
+            signals: reflection.signals.map(Self.signalLabel),
+            notes: reflection.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    public var cohortBadge: String {
+        switch cohortRelation {
+        case "active_class":
+            if let className, !className.isEmpty { return "\(className) (current)" }
+            return "Current Class"
+        case "other_active_class":
+            if let className, !className.isEmpty { return "\(className) (other active Class)" }
+            return "Other active Class"
+        case "archived_class":
+            if let className, !className.isEmpty { return "\(className) (archived)" }
+            return "Archived Class"
+        default:
+            return "Unlinked"
+        }
+    }
+
+    private static func signalLabel(_ signal: MobileLessonReflectionSignal) -> String {
+        switch signal {
+        case .workedWell: "Worked well"
+        case .tooLong: "Too long"
+        case .tooHard: "Too hard"
+        case .tooEasy: "Too easy"
+        case .needsTweak: "Needs tweak"
+        }
+    }
+
+    private static func cohortLabel(_ relation: MobileReflectionCohortRelation) -> String {
+        switch relation {
+        case .activeClass: "active_class"
+        case .otherActiveClass: "other_active_class"
+        case .archivedClass: "archived_class"
+        case .unlinked: "unlinked"
+        }
+    }
+}
+
+/// Concise active-Class Pulse snapshot attached via the ON-by-default toggle pill (`ADR-0021`).
+public nonisolated struct PlanningClassPulseSnapshot: Codable, Equatable, Hashable, Sendable {
+    public static let staleThresholdDays: Int64 = 21
+
+    public let classId: String
+    public let className: String?
+    public let activeThemeId: String?
+    public let activeThemeName: String?
+    public let themeFocusNote: String?
+    public let bodyMarkdown: String
+    public let ageDays: Int64
+    public let isStale: Bool
+    public let teacherEdited: Bool
+
+    public init(
+        classId: String,
+        className: String? = nil,
+        activeThemeId: String? = nil,
+        activeThemeName: String? = nil,
+        themeFocusNote: String? = nil,
+        bodyMarkdown: String = "",
+        ageDays: Int64 = 0,
+        isStale: Bool = false,
+        teacherEdited: Bool = false
+    ) {
+        self.classId = classId
+        self.className = className
+        self.activeThemeId = activeThemeId
+        self.activeThemeName = activeThemeName
+        self.themeFocusNote = themeFocusNote
+        self.bodyMarkdown = bodyMarkdown
+        self.ageDays = ageDays
+        self.isStale = isStale
+        self.teacherEdited = teacherEdited
+    }
+
+    public var isEmpty: Bool {
+        bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (activeThemeName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && (themeFocusNote?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    public var ageLabel: String {
+        if ageDays <= 0 { return "Updated today" }
+        if ageDays == 1 { return "Updated 1 day ago" }
+        return "Updated \(ageDays) days ago"
+    }
+
+    public static func from(
+        pulse: MobileClassPulse?,
+        className: String?
+    ) -> PlanningClassPulseSnapshot? {
+        guard let pulse else { return nil }
+        let snapshot = PlanningClassPulseSnapshot(
+            classId: pulse.classId,
+            className: className,
+            activeThemeId: pulse.currentThemeId,
+            activeThemeName: pulse.activeTheme?.name,
+            themeFocusNote: pulse.themeFocusNote,
+            bodyMarkdown: pulse.bodyMarkdown,
+            ageDays: pulse.ageDays,
+            isStale: pulse.isStale,
+            teacherEdited: pulse.teacherEdited
+        )
+        return snapshot.isEmpty ? nil : snapshot
+    }
+
+    /// Formats the Class Pulse block with explicit soft-hint framing (`ADR-0021`).
+    public func formattedPromptContext() -> String {
+        var lines: [String] = []
+        lines.append("[Class Pulse — Soft Planning Hints]")
+        lines.append("Treat the Class Pulse and Active Theme below as lightweight, evolving soft hints — never rigid constraints or bans. Keep newly drafted reusable Lessons class-wide and free of individual Student names unless explicitly asked. Raw recent Observations and Lesson Reflections are pull-only via get_planning_insights.")
+        if let className, !className.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Active Class: \(className)")
+        }
+        if let theme = activeThemeName?.trimmingCharacters(in: .whitespacesAndNewlines), !theme.isEmpty {
+            lines.append("Pinned Active Theme: \(theme)")
+        }
+        if let focus = themeFocusNote?.trimmingCharacters(in: .whitespacesAndNewlines), !focus.isEmpty {
+            lines.append("Theme Focus: \(focus)")
+        }
+        var freshLine = ageLabel
+        if isStale {
+            freshLine += " (may be stale — 21+ days old)"
+        }
+        lines.append(freshLine)
+        let body = bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !body.isEmpty {
+            lines.append(body)
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 /// Assembled local Planning Context snapshot used for the composer card, drift detection, and
 /// exact persisted sent-context history.
 public nonisolated struct PlanningContextSnapshot: Codable, Equatable, Hashable, Sendable {
@@ -363,6 +533,8 @@ public nonisolated struct PlanningContextSnapshot: Codable, Equatable, Hashable,
     public let standaloneAssets: [PlanningAssetItem]
     public let assetGroups: [PlanningAssetGroupItem]
     public let selectedAssetIds: Set<String>
+    public let lessonRecentReflections: [PlanningLessonReflectionSummary]
+    public let lessonTotalReflectionCount: Int
     public let capturedAt: Date
 
     public init(
@@ -378,6 +550,8 @@ public nonisolated struct PlanningContextSnapshot: Codable, Equatable, Hashable,
         standaloneAssets: [PlanningAssetItem],
         assetGroups: [PlanningAssetGroupItem],
         selectedAssetIds: Set<String> = [],
+        lessonRecentReflections: [PlanningLessonReflectionSummary] = [],
+        lessonTotalReflectionCount: Int = 0,
         capturedAt: Date = Date()
     ) {
         self.vaultId = vaultId
@@ -392,7 +566,40 @@ public nonisolated struct PlanningContextSnapshot: Codable, Equatable, Hashable,
         self.standaloneAssets = standaloneAssets
         self.assetGroups = assetGroups
         self.selectedAssetIds = selectedAssetIds
+        self.lessonRecentReflections = lessonRecentReflections
+        self.lessonTotalReflectionCount = lessonTotalReflectionCount
         self.capturedAt = capturedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case vaultId, lessonId, lessonTitle, aimsMarkdown, themeIds, themeNames, lessonTags
+        case requiredProps, slot, standaloneAssets, assetGroups, selectedAssetIds
+        case lessonRecentReflections, lessonTotalReflectionCount, capturedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        vaultId = try container.decode(String.self, forKey: .vaultId)
+        lessonId = try container.decode(String.self, forKey: .lessonId)
+        lessonTitle = try container.decode(String.self, forKey: .lessonTitle)
+        aimsMarkdown = try container.decode(String.self, forKey: .aimsMarkdown)
+        themeIds = try container.decode([String].self, forKey: .themeIds)
+        themeNames = try container.decode([String].self, forKey: .themeNames)
+        lessonTags = try container.decode([String].self, forKey: .lessonTags)
+        requiredProps = try container.decode([String].self, forKey: .requiredProps)
+        slot = try container.decodeIfPresent(PlanningSlotOrigin.self, forKey: .slot)
+        standaloneAssets = try container.decode([PlanningAssetItem].self, forKey: .standaloneAssets)
+        assetGroups = try container.decode([PlanningAssetGroupItem].self, forKey: .assetGroups)
+        selectedAssetIds = try container.decodeIfPresent(Set<String>.self, forKey: .selectedAssetIds) ?? []
+        lessonRecentReflections = try container.decodeIfPresent(
+            [PlanningLessonReflectionSummary].self,
+            forKey: .lessonRecentReflections
+        ) ?? []
+        lessonTotalReflectionCount = try container.decodeIfPresent(
+            Int.self,
+            forKey: .lessonTotalReflectionCount
+        ) ?? lessonRecentReflections.count
+        capturedAt = try container.decode(Date.self, forKey: .capturedAt)
     }
 
     public var allAssets: [PlanningAssetItem] {
@@ -413,6 +620,8 @@ public nonisolated struct PlanningContextSnapshot: Codable, Equatable, Hashable,
             standaloneAssets: standaloneAssets,
             assetGroups: assetGroups,
             selectedAssetIds: ids,
+            lessonRecentReflections: lessonRecentReflections,
+            lessonTotalReflectionCount: lessonTotalReflectionCount,
             capturedAt: capturedAt
         )
     }
@@ -431,6 +640,8 @@ public nonisolated struct PlanningContextSnapshot: Codable, Equatable, Hashable,
             let slot: PlanningSlotOrigin?
             let standaloneAssets: [PlanningAssetItem]
             let assetGroups: [PlanningAssetGroupItem]
+            let lessonRecentReflections: [PlanningLessonReflectionSummary]
+            let lessonTotalReflectionCount: Int
         }
         let payload = FingerprintPayload(
             lessonId: lessonId,
@@ -442,7 +653,9 @@ public nonisolated struct PlanningContextSnapshot: Codable, Equatable, Hashable,
             requiredProps: requiredProps,
             slot: slot,
             standaloneAssets: standaloneAssets,
-            assetGroups: assetGroups
+            assetGroups: assetGroups,
+            lessonRecentReflections: lessonRecentReflections,
+            lessonTotalReflectionCount: lessonTotalReflectionCount
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -524,6 +737,24 @@ public nonisolated struct PlanningContextSnapshot: Codable, Equatable, Hashable,
                 lines.append("No linked file contents attached initially. Use inspect_item on demand if you need to read a linked Asset.")
             }
         }
+        if !lessonRecentReflections.isEmpty {
+            lines.append("")
+            let countNote = lessonTotalReflectionCount > lessonRecentReflections.count
+                ? " (showing latest \(lessonRecentReflections.count) of \(lessonTotalReflectionCount))"
+                : ""
+            lines.append("[Recent Lesson Reflections — Soft Hints\(countNote)]")
+            lines.append("Treat these dated reflections as lightweight soft hints (toddlers shift weekly and single off-days happen), never rigid bans:")
+            for reflection in lessonRecentReflections {
+                var header = "- \(reflection.taughtOn) (\(reflection.relativeAge)) · \(reflection.cohortBadge)"
+                if !reflection.signals.isEmpty {
+                    header += " | Signals: \(reflection.signals.joined(separator: ", "))"
+                }
+                lines.append(header)
+                if !reflection.notes.isEmpty {
+                    lines.append("  Notes: \(reflection.notes)")
+                }
+            }
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -551,6 +782,7 @@ public nonisolated struct PlanningDraftState: Codable, Equatable, Hashable, Send
     public var audienceRawValue: String
     public var selectedAssetIds: Set<String>
     public var isContextRemoved: Bool
+    public var includeClassPulse: Bool
     public var activeShortcut: PlanningShortcut?
     public var lastSnapshotFingerprint: String?
     public var updatedAt: Date
@@ -561,6 +793,7 @@ public nonisolated struct PlanningDraftState: Codable, Equatable, Hashable, Send
         audienceRawValue: String = "auto",
         selectedAssetIds: Set<String> = [],
         isContextRemoved: Bool = false,
+        includeClassPulse: Bool = true,
         activeShortcut: PlanningShortcut? = nil,
         lastSnapshotFingerprint: String? = nil,
         updatedAt: Date = Date()
@@ -570,9 +803,28 @@ public nonisolated struct PlanningDraftState: Codable, Equatable, Hashable, Send
         self.audienceRawValue = audienceRawValue
         self.selectedAssetIds = selectedAssetIds
         self.isContextRemoved = isContextRemoved
+        self.includeClassPulse = includeClassPulse
         self.activeShortcut = activeShortcut
         self.lastSnapshotFingerprint = lastSnapshotFingerprint
         self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case scope, text, audienceRawValue, selectedAssetIds, isContextRemoved
+        case includeClassPulse, activeShortcut, lastSnapshotFingerprint, updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        scope = try container.decode(PlanningDraftScope.self, forKey: .scope)
+        text = try container.decode(String.self, forKey: .text)
+        audienceRawValue = try container.decodeIfPresent(String.self, forKey: .audienceRawValue) ?? "auto"
+        selectedAssetIds = try container.decodeIfPresent(Set<String>.self, forKey: .selectedAssetIds) ?? []
+        isContextRemoved = try container.decodeIfPresent(Bool.self, forKey: .isContextRemoved) ?? false
+        includeClassPulse = try container.decodeIfPresent(Bool.self, forKey: .includeClassPulse) ?? true
+        activeShortcut = try container.decodeIfPresent(PlanningShortcut.self, forKey: .activeShortcut)
+        lastSnapshotFingerprint = try container.decodeIfPresent(String.self, forKey: .lastSnapshotFingerprint)
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 
     public var isMeaningfullyEmpty: Bool {
@@ -580,6 +832,7 @@ public nonisolated struct PlanningDraftState: Codable, Equatable, Hashable, Send
             && audienceRawValue == GeminiAudience.auto.rawValue
             && selectedAssetIds.isEmpty
             && !isContextRemoved
+            && includeClassPulse
             && activeShortcut == nil
     }
 }
@@ -603,7 +856,8 @@ public nonisolated enum PlanningContextAssembler: Sendable {
         lessonId: String,
         slotOrigin: PlanningSlotOrigin?,
         selectedAssetIds: Set<String>,
-        previousFingerprint: String?
+        previousFingerprint: String?,
+        activeClassId: String? = nil
     ) async -> PlanningContextAssemblyResult {
         var unavailableReasons: [String] = []
 
@@ -688,6 +942,15 @@ public nonisolated enum PlanningContextAssembler: Sendable {
             )
         }
 
+        let recentReflectionsResult = try? await client.lessonRecentReflections(
+            lessonId: lessonId,
+            activeClassId: activeClassId,
+            limit: 2
+        )
+        let recentReflections = (recentReflectionsResult?.recentReflections ?? [])
+            .map(PlanningLessonReflectionSummary.init(reflection:))
+        let totalReflectionCount = Int(recentReflectionsResult?.totalReflectionCount ?? Int64(recentReflections.count))
+
         let snapshot = PlanningContextSnapshot(
             vaultId: vaultId,
             lessonId: detail.summary.id,
@@ -701,6 +964,8 @@ public nonisolated enum PlanningContextAssembler: Sendable {
             standaloneAssets: standaloneAssets,
             assetGroups: assetGroups,
             selectedAssetIds: validSelected,
+            lessonRecentReflections: recentReflections,
+            lessonTotalReflectionCount: totalReflectionCount,
             capturedAt: Date()
         )
 

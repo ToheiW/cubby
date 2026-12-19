@@ -2,6 +2,7 @@ mod asset_groups;
 mod assets;
 mod bundle;
 mod calendar;
+mod class_pulse;
 mod classroom_media;
 mod classroom_roster;
 mod classroom_storage;
@@ -11,9 +12,11 @@ mod fieldnotes;
 mod inbox;
 mod invariants;
 mod legacy_import;
+mod lesson_reflections;
 mod lessons;
 mod migrations;
 mod photo_coverage;
+mod planning_insights;
 mod prep;
 mod print_batch;
 mod print_profiles;
@@ -113,9 +116,25 @@ pub use legacy_import::{
     LegacyImportWarningKind, StudentMappingOverride, StudentMappingTarget, StudentMatchPlanRow,
     StudentMatchResolution, LEGACY_IMPORT_UUID_NAMESPACE,
 };
+pub use class_pulse::{
+    ClassPulse, ClassPulseEditSource, PlanningThemeRef, UpsertClassPulseInput,
+    CLASS_PULSE_BODY_MAX_CHARS, CLASS_PULSE_FOCUS_NOTE_MAX_CHARS, CLASS_PULSE_STALE_AFTER_DAYS,
+};
+pub use lesson_reflections::{
+    canonicalize_lesson_reflection_signals, format_relative_age, CreateLessonReflectionInput,
+    LessonRecentReflections, LessonRecentReflectionsInput, LessonReflection,
+    LessonReflectionCohortRelation, LessonReflectionSignal, LessonReflectionSummary,
+    ListLessonReflectionsFilter, UpdateLessonReflectionInput, DEFAULT_RECENT_LESSON_REFLECTIONS,
+};
 pub use lessons::{
     CreateLessonFromAssetsInput, CreateLessonInput, LessonDetail, LessonSummary, ListLessonsInput,
     UpdateLessonInput,
+};
+pub use planning_insights::{
+    PlanningInsights, PlanningInsightsInput, PlanningInsightsMode, PlanningObservation,
+    PlanningObservationScope, PlanningReflection, DEFAULT_OBSERVATION_WINDOW_DAYS,
+    DEFAULT_REFLECTION_WINDOW_DAYS, MAX_OBSERVATION_WINDOW_DAYS, MAX_PLANNING_OBSERVATIONS,
+    MAX_PLANNING_REFLECTIONS, MAX_REFLECTION_WINDOW_DAYS,
 };
 pub use photo_coverage::{
     safe_name, ActivityCategory, ActivityCoverageSummary, ActivityRosterEntry,

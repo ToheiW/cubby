@@ -71,6 +71,8 @@ public final class CubbyAppEnvironment {
     }
     public var presentedAssetId: String?
     public var presentedPrintTarget: MobilePrintBatchTarget?
+    public var presentedReflectionDraft: LessonReflectionDraftTarget?
+    public var isClassPulseSheetPresented = false
     public var isLessonGeminiSheetPresented = false
     public private(set) var activeLessonGeminiOrigin: PresentedLessonTarget?
     public var isSettingsSheetPresented = false
@@ -347,6 +349,8 @@ public final class CubbyAppEnvironment {
         presentedLesson = nil
         presentedAssetId = nil
         presentedPrintTarget = nil
+        presentedReflectionDraft = nil
+        isClassPulseSheetPresented = false
         isLessonGeminiSheetPresented = false
         activeLessonGeminiOrigin = nil
         pendingPrintTargetAfterModalDismiss = nil
@@ -446,6 +450,7 @@ public final class CubbyAppEnvironment {
                         await gemini.load()
                     } else {
                         gemini.refreshAPIKeyStatus()
+                        await gemini.refreshAvailableClassPulse()
                     }
                 }
             } while self.needsAnotherRefreshPass && !self.isResettingVault && self.client != nil && !Task.isCancelled
@@ -694,6 +699,65 @@ public final class CubbyAppEnvironment {
         _ = await geminiStore.openClassroomTriageDraft(notes: notes)
     }
 
+    // MARK: - Lesson Reflections & Class Pulse Handoffs (`ADR-0021`)
+
+    /// Opens the fast **Lesson Reflection** composer prefilled with the Lesson, originating Slot
+    /// date (`taughtOn`), and active **Class** ID (since FFI does not default `class_id`).
+    public func presentReflectionComposer(
+        lessonId: String,
+        lessonTitle: String,
+        taughtOn: String?
+    ) {
+        presentedReflectionDraft = LessonReflectionDraftTarget(
+            lessonId: lessonId,
+            lessonTitle: lessonTitle,
+            defaultTaughtOn: taughtOn,
+            defaultClassId: classStore?.selectedClass?.id
+        )
+    }
+
+    /// Invoked from **Class → Roster → Class Pulse → Refresh with Gemini**.
+    public func requestRefreshClassPulseWithGemini(
+        pulse: MobileClassPulse?,
+        className: String?
+    ) {
+        Task { [weak self] in
+            await self?.refreshClassPulseWithGemini(pulse: pulse, className: className)
+        }
+    }
+
+    /// Async implementation switching to the **`Gemini`** tab with a prefilled Class Pulse refresh draft.
+    public func refreshClassPulseWithGemini(
+        pulse: MobileClassPulse?,
+        className: String?
+    ) async {
+        presentedLesson = nil
+        presentedAssetId = nil
+        isClassPulseSheetPresented = false
+        isLessonGeminiSheetPresented = false
+        activeLessonGeminiOrigin = nil
+        selectedTab = .gemini
+        syncGeminiPresentationMode()
+
+        guard let geminiStore else { return }
+        if !geminiStore.isLoaded {
+            await geminiStore.load()
+        }
+        _ = await geminiStore.openClassPulseRefreshDraft(pulse: pulse, className: className)
+    }
+
+    /// Opens the **Class Pulse** editor sheet inside `Class → Roster` from Planning Chat's pill.
+    public func openClassPulseEditorFromGemini() {
+        presentedLesson = nil
+        presentedAssetId = nil
+        isLessonGeminiSheetPresented = false
+        activeLessonGeminiOrigin = nil
+        selectedTab = .classroom
+        selectedClassSegment = .roster
+        isClassPulseSheetPresented = true
+        syncGeminiPresentationMode()
+    }
+
     /// Syncs API key configuration status between `SyncSettingsSheetView` and `GeminiStore`
     /// whenever the Settings sheet closes.
     public func syncKeychainStatusAcrossStores() async {
@@ -773,6 +837,9 @@ public final class CubbyAppEnvironment {
         }
         classroom.onRequestTriageWithGemini = { [weak self] notes in
             self?.requestTriageUnsortedNotesWithGemini(notes)
+        }
+        classroom.onRequestRefreshClassPulseWithGemini = { [weak self] pulse, className in
+            self?.requestRefreshClassPulseWithGemini(pulse: pulse, className: className)
         }
         classStore = classroom
 
@@ -871,6 +938,9 @@ public final class CubbyAppEnvironment {
                 }
             )
             store.isOffline = isNetworkOffline
+            store.onEditClassPulse = { [weak self] in
+                self?.openClassPulseEditorFromGemini()
+            }
             return store
         } catch {
             CubbyLog.gemini.error(

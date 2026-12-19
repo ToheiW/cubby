@@ -116,6 +116,9 @@ pub struct MobileLessonSummary {
     pub cover_local_file_path: Option<String>,
     pub theme_ids: Vec<String>,
     pub tags: Vec<MobileTag>,
+    /// Total **Lesson Reflections** recorded for this Lesson (cheap badge; `ADR-0021`).
+    #[uniffi(default = 0)]
+    pub reflection_count: u32,
     pub created_at: String,
     pub updated_at: String,
 }

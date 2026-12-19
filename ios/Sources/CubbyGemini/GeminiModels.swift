@@ -227,6 +227,8 @@ public nonisolated struct GeminiChatMessage: Identifiable, Codable, Equatable, H
     public var attachments: [GeminiMessageAttachmentMeta]
     /// Exact Planning Context snapshot sent with this message (preserved immutable in history).
     public var sentContext: PlanningContextSnapshot?
+    /// Exact Class Pulse snapshot attached with this message when the Class Pulse pill was ON.
+    public var sentClassPulse: PlanningClassPulseSnapshot?
     /// IDs of Temporary Preview materials (`ADR-0018`) rendered inline on this assistant reply.
     public var previewMaterialIds: [String]
 
@@ -240,6 +242,7 @@ public nonisolated struct GeminiChatMessage: Identifiable, Codable, Equatable, H
         resultCards: [GeminiResultCard] = [],
         attachments: [GeminiMessageAttachmentMeta] = [],
         sentContext: PlanningContextSnapshot? = nil,
+        sentClassPulse: PlanningClassPulseSnapshot? = nil,
         previewMaterialIds: [String] = []
     ) {
         self.id = id
@@ -251,6 +254,7 @@ public nonisolated struct GeminiChatMessage: Identifiable, Codable, Equatable, H
         self.resultCards = resultCards
         self.attachments = attachments
         self.sentContext = sentContext
+        self.sentClassPulse = sentClassPulse
         self.previewMaterialIds = previewMaterialIds
     }
 
@@ -264,6 +268,7 @@ public nonisolated struct GeminiChatMessage: Identifiable, Codable, Equatable, H
         case resultCards
         case attachments
         case sentContext
+        case sentClassPulse
         case previewMaterialIds
     }
 
@@ -278,6 +283,7 @@ public nonisolated struct GeminiChatMessage: Identifiable, Codable, Equatable, H
         resultCards = try container.decodeIfPresent([GeminiResultCard].self, forKey: .resultCards) ?? []
         attachments = try container.decodeIfPresent([GeminiMessageAttachmentMeta].self, forKey: .attachments) ?? []
         sentContext = try container.decodeIfPresent(PlanningContextSnapshot.self, forKey: .sentContext)
+        sentClassPulse = try container.decodeIfPresent(PlanningClassPulseSnapshot.self, forKey: .sentClassPulse)
         previewMaterialIds = try container.decodeIfPresent([String].self, forKey: .previewMaterialIds) ?? []
     }
 }
@@ -293,6 +299,7 @@ public nonisolated enum GeminiPresentationMode: Equatable, Hashable, Sendable {
 public nonisolated enum GeminiSessionRequest: Equatable, Hashable, Sendable {
     case generalNewChat
     case classroomTriage(prompt: String)
+    case classPulseRefresh(prompt: String)
     case contextualNewChat(lessonId: String, slot: PlanningSlotOrigin?)
     case selectThread(threadId: String)
 }

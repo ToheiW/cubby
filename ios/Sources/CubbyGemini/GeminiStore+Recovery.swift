@@ -127,7 +127,7 @@ extension GeminiStore {
         messages.contains { message in
             message.text.localizedCaseInsensitiveContains("Unsorted Note") ||
             message.toolActivities.contains { activity in
-                ["class", "student", "observation", "report", "unsorted", "roster", "milestone", "coverage", "photo_activit", "collation"]
+                ["class", "student", "observation", "report", "unsorted", "roster", "milestone", "coverage", "photo_activit", "collation", "pulse", "planning_insights"]
                     .contains { activity.toolName.contains($0) }
             }
         }

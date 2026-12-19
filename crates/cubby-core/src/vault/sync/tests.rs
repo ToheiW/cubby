@@ -570,8 +570,8 @@ fn sync_triggers_cover_every_domain_table_in_sqlite_master_with_all_columns_and_
         TableExercise {
             table: "learning_domains",
             pk_json: r#"{"id":"ld1"}"#,
-            insert_sql: "INSERT INTO learning_domains (id, name, color_token, created_at) VALUES ('ld1', 'Phonics', 'indigo', '2026-03-01T00:00:00Z')",
-            update_sql: "UPDATE learning_domains SET name = 'Early Phonics' WHERE id = 'ld1'",
+            insert_sql: "INSERT INTO learning_domains (id, name, color_token, include_in_planning, created_at) VALUES ('ld1', 'Phonics', 'indigo', 1, '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE learning_domains SET name = 'Early Phonics', include_in_planning = 0 WHERE id = 'ld1'",
             delete_sql: "DELETE FROM learning_domains WHERE id = 'ld1'",
         },
         TableExercise {
@@ -720,6 +720,21 @@ fn sync_triggers_cover_every_domain_table_in_sqlite_master_with_all_columns_and_
             insert_sql: "INSERT INTO photo_report_notices (id, message, created_at) VALUES ('pn1', 'Photo removed from report', '2026-03-01T00:00:00Z')",
             update_sql: "UPDATE photo_report_notices SET message = 'Updated notice' WHERE id = 'pn1'",
             delete_sql: "DELETE FROM photo_report_notices WHERE id = 'pn1'",
+        },
+        // Lesson Reflections & Class Pulse (migration 0012)
+        TableExercise {
+            table: "lesson_reflections",
+            pk_json: r#"{"id":"lr1"}"#,
+            insert_sql: "INSERT INTO lesson_reflections (id, lesson_id, class_id, taught_on, signals_json, notes, created_at, updated_at) VALUES ('lr1', 'ls1', 'cl1', '2026-03-02', '[\"too_long\"]', 'Shorter intro', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE lesson_reflections SET signals_json = '[\"worked_well\",\"needs_tweak\"]', updated_at = '2026-03-01T00:01:00Z' WHERE id = 'lr1'",
+            delete_sql: "DELETE FROM lesson_reflections WHERE id = 'lr1'",
+        },
+        TableExercise {
+            table: "class_pulses",
+            pk_json: r#"{"class_id":"cl1"}"#,
+            insert_sql: "INSERT INTO class_pulses (class_id, current_theme_id, theme_focus_note, body_markdown, teacher_edited, last_refreshed_at, created_at, updated_at) VALUES ('cl1', 'th1', 'Week 3 of 8', '- Loves rain songs', 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            update_sql: "UPDATE class_pulses SET body_markdown = '- Loves puddles', teacher_edited = 1, updated_at = '2026-03-01T00:01:00Z' WHERE class_id = 'cl1'",
+            delete_sql: "DELETE FROM class_pulses WHERE class_id = 'cl1'",
         },
     ];
     let _ = (t, t2);
@@ -1627,7 +1642,7 @@ fn migration_11_adds_file_pruned_column_checks_and_upgrades_v10_with_zero_outbox
     // 1. Fresh Vault runs migration 11, defaults file_pruned = 0, enforces CHECK(0|1),
     //    and emits file_pruned inside classroom_photos HLC trigger row_json payloads.
     let fresh = Vault::create(&dir.path().join("FreshV11")).expect("create v11 vault");
-    assert_eq!(fresh.migration_version().expect("fresh version"), 11);
+    assert!(fresh.migration_version().expect("fresh version") >= 11);
     assert!(
         fresh.list_sync_outbox_since(0).expect("fresh outbox").is_empty(),
         "fresh v11 vault must start with empty outbox"
@@ -1749,7 +1764,7 @@ fn migration_11_adds_file_pruned_column_checks_and_upgrades_v10_with_zero_outbox
     }
 
     let upgraded = Vault::open(&v10_root).expect("upgrade v10 -> v11");
-    assert_eq!(upgraded.migration_version().expect("upgraded version"), 11);
+    assert!(upgraded.migration_version().expect("upgraded version") >= 11);
     let outbox_after = upgraded.list_sync_outbox_since(0).expect("outbox after");
     assert_eq!(
         outbox_after.len() as i64,
@@ -1778,7 +1793,7 @@ fn migration_11_adds_file_pruned_column_checks_and_upgrades_v10_with_zero_outbox
     drop(upgraded);
 
     let reopened = Vault::open(&v10_root).expect("reopen v11 vault");
-    assert_eq!(reopened.migration_version().expect("reopened version"), 11);
+    assert!(reopened.migration_version().expect("reopened version") >= 11);
     let persisted_pruned: i64 = reopened
         .conn()
         .query_row(
@@ -1788,4 +1803,180 @@ fn migration_11_adds_file_pruned_column_checks_and_upgrades_v10_with_zero_outbox
         )
         .expect("persisted file_pruned");
     assert_eq!(persisted_pruned, 1);
+}
+
+fn build_v11_database(db_path: &Path) -> Connection {
+    let conn = build_v10_database(db_path);
+    conn.execute_batch(include_str!("../migrations/0011_classroom_photo_pruning.sql"))
+        .expect("apply v11");
+    conn.execute(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES (11, '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .expect("record v11 migration");
+    conn
+}
+
+#[test]
+fn migration_12_adds_reflections_pulses_and_include_in_planning_with_zero_outbox_churn() {
+    let dir = TempDir::new().expect("temp dir");
+
+    // 1. Fresh Vault: schema 12, Self-Help seeded out of planning, empty outbox, CHECKs enforced.
+    let fresh = Vault::create(&dir.path().join("FreshV12")).expect("create v12 vault");
+    assert_eq!(fresh.migration_version().expect("fresh version"), 12);
+    assert!(
+        fresh.list_sync_outbox_since(0).expect("fresh outbox").is_empty(),
+        "fresh v12 vault must start with empty outbox"
+    );
+    let conn = fresh.conn();
+    let planning_flags: Vec<(String, i64)> = conn
+        .prepare("SELECT name, include_in_planning FROM learning_domains ORDER BY name")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(planning_flags.len(), 6);
+    for (name, flag) in &planning_flags {
+        assert_eq!(*flag, i64::from(name != "Self-Help"), "{name} include_in_planning");
+    }
+    assert!(conn
+        .execute(
+            "UPDATE learning_domains SET include_in_planning = 2 WHERE name = 'Social'",
+            [],
+        )
+        .is_err());
+    conn.execute_batch(
+        "INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+         VALUES ('cls-12', 'K2 Bears', NULL, 3, 0, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z');",
+    )
+    .expect("class");
+    assert!(conn
+        .execute(
+            "INSERT INTO class_pulses (class_id, body_markdown, teacher_edited, created_at, updated_at)
+             VALUES ('cls-12', '', 2, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .is_err());
+    assert!(
+        conn.execute(
+            "INSERT INTO lesson_reflections (id, lesson_id, class_id, taught_on, created_at, updated_at)
+             VALUES ('lr-orphan', 'missing-lesson', NULL, '2026-03-01', '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')",
+            [],
+        )
+        .is_err(),
+        "lesson_reflections.lesson_id must reference lessons"
+    );
+
+    // Toggling include_in_planning emits a learning_domains update carrying the flag.
+    conn.execute(
+        "UPDATE learning_domains SET include_in_planning = 1 WHERE name = 'Self-Help'",
+        [],
+    )
+    .expect("toggle self-help");
+    let domain_ops: Vec<SyncOutboxEntry> = fresh
+        .list_sync_outbox_since(0)
+        .expect("outbox")
+        .into_iter()
+        .filter(|e| e.table_name == "learning_domains")
+        .collect();
+    assert_eq!(domain_ops.len(), 1);
+    let row: Value = serde_json::from_str(domain_ops[0].row_json.as_deref().unwrap()).unwrap();
+    assert_eq!(row["include_in_planning"], json!(1));
+    assert_eq!(row["name"], json!("Self-Help"));
+
+    // 2. v11 -> v12 upgrade: existing domains/lessons/classes survive, Self-Help (renamed with
+    //    odd casing/whitespace under a non-starter id) is backfilled to 0 with zero outbox churn.
+    let v11_root = dir.path().join("LegacyV11Vault");
+    fs::create_dir_all(v11_root.join(VAULT_ASSETS_DIRNAME)).expect("mkdir assets");
+    fs::create_dir_all(v11_root.join(VAULT_INBOX_DIRNAME)).expect("mkdir inbox");
+    fs::create_dir_all(v11_root.join(crate::vault::VAULT_CLASSROOM_PHOTOS_DIRNAME))
+        .expect("mkdir classroom_photos");
+    let db_path = v11_root.join(VAULT_DB_FILENAME);
+    let outbox_count_before: i64;
+    {
+        let v11_conn = build_v11_database(&db_path);
+        v11_conn
+            .execute_batch(
+                "DELETE FROM learning_domains WHERE id = '5f537db0-0c29-5563-8456-6cda29b3ed8a';
+                 INSERT INTO learning_domains (id, name, color_token, created_at)
+                 VALUES ('ld-legacy-selfhelp', '  SELF-HELP ', 'teal', '2025-09-01T00:00:00Z'),
+                        ('ld-phonics', 'Phonics', 'indigo', '2025-09-01T00:00:00Z');
+                 INSERT INTO classes (id, name, academic_year, coverage_radar_target, archived, created_at, updated_at)
+                 VALUES ('cls-v11', 'K1 Cubs', '2025-26', 3, 0, '2025-09-01T00:00:00Z', '2025-09-01T00:00:00Z');
+                 INSERT INTO lessons (id, title, aims_markdown, cover_asset_id, created_at, updated_at)
+                 VALUES ('ls-v11', 'Rain Song', '', NULL, '2025-09-01T00:00:00Z', '2025-09-01T00:00:00Z');",
+            )
+            .expect("seed v11");
+        outbox_count_before = v11_conn
+            .query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r.get(0))
+            .expect("outbox before");
+    }
+
+    let mut upgraded = Vault::open(&v11_root).expect("upgrade v11 -> v12");
+    assert_eq!(upgraded.migration_version().expect("upgraded version"), 12);
+    assert_eq!(
+        upgraded.list_sync_outbox_since(0).expect("outbox after").len() as i64,
+        outbox_count_before,
+        "v11 -> v12 migration must emit zero outbox churn"
+    );
+    let flags: Vec<(String, bool)> = upgraded
+        .list_learning_domains()
+        .expect("domains")
+        .into_iter()
+        .map(|d| (d.id, d.include_in_planning))
+        .collect();
+    assert!(flags.contains(&("ld-legacy-selfhelp".to_string(), false)));
+    assert!(flags.contains(&("ld-phonics".to_string(), true)));
+
+    // New tables work after upgrade and persist across reopen.
+    let reflection = upgraded
+        .create_lesson_reflection(crate::vault::CreateLessonReflectionInput {
+            lesson_id: "ls-v11".to_string(),
+            class_id: Some("cls-v11".to_string()),
+            taught_on: Some("2026-03-02".to_string()),
+            signals: vec![crate::vault::LessonReflectionSignal::WorkedWell],
+            ..Default::default()
+        })
+        .expect("reflection after upgrade");
+    upgraded
+        .upsert_class_pulse(crate::vault::UpsertClassPulseInput {
+            class_id: "cls-v11".to_string(),
+            body_markdown: Some("- Loves rain songs".to_string()),
+            ..Default::default()
+        })
+        .expect("pulse after upgrade");
+    let new_ops: BTreeSet<String> = upgraded
+        .list_sync_outbox_since(0)
+        .expect("outbox")
+        .into_iter()
+        .map(|e| e.table_name)
+        .collect();
+    assert!(new_ops.contains("lesson_reflections"));
+    assert!(new_ops.contains("class_pulses"));
+    drop(upgraded);
+
+    let reopened = Vault::open(&v11_root).expect("reopen v12 vault");
+    assert_eq!(reopened.migration_version().expect("reopened version"), 12);
+    assert_eq!(
+        reopened
+            .get_lesson_reflection(&reflection.id)
+            .expect("reflection persisted")
+            .taught_on,
+        "2026-03-02"
+    );
+    assert_eq!(
+        reopened
+            .get_class_pulse("cls-v11")
+            .expect("pulse")
+            .expect("pulse persisted")
+            .body_markdown,
+        "- Loves rain songs"
+    );
+    let summary = reopened
+        .get_lesson("ls-v11")
+        .expect("lesson survives upgrade")
+        .summary;
+    assert_eq!(summary.title, "Rain Song");
+    assert_eq!(summary.reflection_count, 1);
 }

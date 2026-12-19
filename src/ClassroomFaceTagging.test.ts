@@ -748,7 +748,27 @@ describe('Desktop CoreML Face Analysis, Chips, Review Queue & Student Enrolment'
     await user.keyboard('n');
     const searchInput = await within(lightbox).findByTestId(/^lightbox-not-listed-search-/);
     expect(searchInput).toHaveFocus();
-    await user.type(searchInput, 'zoe{Enter}');
+    // Hold the face refresh after the tag write. A confirmed tag must not be
+    // shown alongside the old keyboard target while shortcuts are still blocked.
+    const query = ctx.vault.query;
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    let refreshing = false;
+    ctx.vault.query = async request => {
+      if (request.op === 'getActivityFaceState') {
+        refreshing = true;
+        await gate;
+      }
+      return query(request);
+    };
+    try {
+      await user.type(searchInput, 'zoe{Enter}');
+      await waitFor(() => expect(refreshing).toBe(true));
+      expect(within(lightbox).queryByTestId(`lightbox-face-box-tag-${zoe.id}`)).toBeNull();
+    } finally {
+      ctx.vault.query = query;
+      resume();
+    }
     await waitFor(() => {
       expect(within(lightbox).getByTestId(`lightbox-face-box-tag-${zoe.id}`)).toBeInTheDocument();
     });
@@ -760,6 +780,9 @@ describe('Desktop CoreML Face Analysis, Chips, Review Queue & Student Enrolment'
       expect(within(lightbox).queryByTestId('lightbox-face-suggestions')).not.toBeInTheDocument();
     });
     expect(within(lightbox).getByRole('heading', { name: 'k1.jpg' })).toBeInTheDocument();
+
+    // Tagging makes k1 sort last in the grid, but must not move the lightbox cursor.
+    expect(within(lightbox).getByText('1 / 4')).toBeInTheDocument();
 
     // 2. Press `Shift+ArrowRight` -> skips clean k2 and jumps straight to k3!
     await user.keyboard('{Shift>}{ArrowRight}{/Shift}');

@@ -8,12 +8,13 @@ use crate::vault::{
     ActivityRosterEntry, AddFaceDismissalInput, AddFaceRejectionInput, AddTimetableSlotItemInput,
     AddTimetableUnscheduledItemInput, AddToInboxInput, Asset, AssetGroup,
     BulkUpdateAssetMetadataInput, BundleExportResult, CalendarEvent, CalendarRangeFilter,
-    CalendarTodo, Class, ClassReportCycles, ClassroomStorageSummary, ClassroomWorkspace,
+    CalendarTodo, Class, ClassPulse, ClassReportCycles, ClassroomStorageSummary, ClassroomWorkspace,
     ClassroomWorkspaceInput, ClearLocalFaceCacheResult, CollationGroup, CommandPaletteSearchInput,
     CommandPaletteSearchResult, CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult,
     CreateAssetGroupInput, CreateCalendarEventInput, CreateCalendarTodoInput, CreateClassInput,
     CreateClassWithStudentsInput, CreateClassWithStudentsResult, CreateCollationGroupInput,
     CreateLearningDomainInput, CreateLessonFromAssetsInput, CreateLessonInput,
+    CreateLessonReflectionInput,
     CreateMonthlyReportInput, CreateObservationInput, CreatePhotoActivityInput,
     CreatePrintProfileInput, CreateReportSectionInput, CreateSemesterInput, CreateStudentInput,
     CreateTextAssetInput, CreateThemeInput, CreateUnsortedNoteInput, DeleteCalendarEventInput,
@@ -23,11 +24,14 @@ use crate::vault::{
     FileInboxItemsInput, FileInboxItemsResult, ForgetFaceDataResult, HideTimetableWeekRowInput,
     ImportAssetsResult, ImportClassroomPhotosResult, ImportFileAssetsInput, InboxIntakeResult,
     LearningDomain, LegacyImportInput, LegacyImportPreview, LegacyImportResult, LessonDetail,
-    LessonSummary, ListAssetsInput, ListCalendarTodosFilter, ListLessonsInput,
+    LessonRecentReflections, LessonRecentReflectionsInput, LessonReflection,
+    LessonSummary, ListAssetsInput, ListCalendarTodosFilter, ListLessonReflectionsFilter,
+    ListLessonsInput,
     ListObservationsFilter, MarkWeekAssetsPrintedInput, MonthlyReport, MonthlyReportDetail,
     MoveClassroomPhotoResult, MoveTimetableItemInput, Observation, OpenClassCoverageRadar,
     OpenCoverageRadarInput, PhotoActivitiesOverview, PhotoActivitiesOverviewInput, PhotoActivity,
-    PhotoActivityDetail, PhotoTag, PrintProfile, PropItem, PruneSemesterPhotosResult,
+    PhotoActivityDetail, PhotoTag, PlanningInsights, PlanningInsightsInput, PrintProfile, PropItem,
+    PruneSemesterPhotosResult,
     PruneSemesterPreview, PruneSemesterScope, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
     ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReportSection, ResolvePrintBatchInput,
     ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
@@ -42,10 +46,11 @@ use crate::vault::{
     UnsortedNote, UpdateAssetGroupInput, UpdateAssetInput, UpdateAssetPrepConfigInput,
     UpdateAssetPrintSettingsInput, UpdateCalendarEventInput, UpdateCalendarTodoInput,
     UpdateClassInput, UpdateCollationGroupInput, UpdateLearningDomainInput, UpdateLessonInput,
+    UpdateLessonReflectionInput,
     UpdateMonthlyReportInput, UpdateObservationInput, UpdatePhotoActivityInput,
     UpdatePrintProfileInput, UpdateReportSectionInput, UpdateSemesterInput, UpdateStudentInput,
     UpdateThemeInput, UpdateTimetableSlotInput, UpdateWeekAssetPrepStepsInput, UpsertPhotoTagInput,
-    UpsertTimetableWeekRowInput, VaultInfo,
+    UpsertTimetableWeekRowInput, UpsertClassPulseInput, VaultInfo,
 };
 pub use crate::vault::{
     AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput,
@@ -279,6 +284,25 @@ pub enum VaultQuery {
     PreviewLegacyImport {
         input: LegacyImportInput,
     },
+    // Lesson Reflections & Class Pulse planning context (ADR-0021)
+    #[serde(rename_all = "camelCase")]
+    ListLessonReflections {
+        filter: ListLessonReflectionsFilter,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetLessonRecentReflections {
+        input: LessonRecentReflectionsInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetClassPulse {
+        class_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetPlanningInsights {
+        #[serde(default)]
+        #[cfg_attr(feature = "specta", specta(optional))]
+        input: PlanningInsightsInput,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -416,6 +440,22 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     PreviewLegacyImport {
         data: LegacyImportPreview,
+    },
+    #[serde(rename_all = "camelCase")]
+    ListLessonReflections {
+        data: Vec<LessonReflection>,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetLessonRecentReflections {
+        data: LessonRecentReflections,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetClassPulse {
+        data: Option<ClassPulse>,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetPlanningInsights {
+        data: PlanningInsights,
     },
 }
 
@@ -887,6 +927,23 @@ pub enum VaultMutation {
     #[serde(rename_all = "camelCase")]
     DeleteObservation {
         observation_id: String,
+    },
+    // Lesson Reflections & Class Pulse (ADR-0021)
+    #[serde(rename_all = "camelCase")]
+    CreateLessonReflection {
+        input: CreateLessonReflectionInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateLessonReflection {
+        input: UpdateLessonReflectionInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteLessonReflection {
+        reflection_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpsertClassPulse {
+        input: UpsertClassPulseInput,
     },
     #[serde(rename_all = "camelCase")]
     CreateUnsortedNote {
@@ -1551,6 +1608,22 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     DeleteObservation {
         data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateLessonReflection {
+        data: LessonReflection,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateLessonReflection {
+        data: LessonReflection,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteLessonReflection {
+        data: (),
+    },
+    #[serde(rename_all = "camelCase")]
+    UpsertClassPulse {
+        data: ClassPulse,
     },
     #[serde(rename_all = "camelCase")]
     CreateUnsortedNote {

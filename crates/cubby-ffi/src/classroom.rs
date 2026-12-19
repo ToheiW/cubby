@@ -20,6 +20,7 @@ use cubby_core::vault::{
 
 use crate::error::CubbyFfiError;
 use crate::photo_coverage::{build_student_photo_summary, MobileStudentPhotoSummary};
+use crate::planning::{load_class_pulse, MobileClassPulse};
 
 const STARTER_AVATAR_COLORS: &[&str] = &[
     "blue", "emerald", "amber", "rose", "violet", "teal", "orange", "sky",
@@ -72,6 +73,9 @@ pub struct MobileLearningDomain {
     pub id: String,
     pub name: String,
     pub color: String,
+    /// Whether **Observations** tagged with this domain feed AI planning (`ADR-0021`).
+    #[uniffi(default = true)]
+    pub include_in_planning: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -203,6 +207,9 @@ pub struct ClassNotesView {
     pub observations: Vec<MobileObservation>,
     pub students: Vec<MobileStudentSummary>,
     pub domains: Vec<MobileLearningDomain>,
+    /// Living **Class Pulse** of the selected **Class** (`ADR-0021`), if any.
+    #[uniffi(default = None)]
+    pub class_pulse: Option<MobileClassPulse>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -480,11 +487,12 @@ pub fn resolve_ambiguous_mention_in_text(
 // Mapping Helpers
 // ---------------------------------------------------------------------------
 
-fn map_domain(domain: LearningDomain) -> MobileLearningDomain {
+pub(crate) fn map_domain(domain: LearningDomain) -> MobileLearningDomain {
     MobileLearningDomain {
         id: domain.id,
         name: domain.name,
         color: domain.color_token,
+        include_in_planning: domain.include_in_planning,
     }
 }
 
@@ -689,6 +697,7 @@ pub fn build_class_notes_view(
             observations: vec![],
             students: vec![],
             domains,
+            class_pulse: None,
         });
     };
 
@@ -803,6 +812,8 @@ pub fn build_class_notes_view(
         .map(|obs| map_observation(obs, &student_names_by_id, &domains_by_id))
         .collect();
 
+    let class_pulse = load_class_pulse(vault, &selected.id)?;
+
     Ok(ClassNotesView {
         active_classes,
         selected_class: Some(selected),
@@ -813,6 +824,7 @@ pub fn build_class_notes_view(
         observations,
         students,
         domains,
+        class_pulse,
     })
 }
 

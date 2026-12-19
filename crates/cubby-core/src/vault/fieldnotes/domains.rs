@@ -95,6 +95,9 @@ pub struct LearningDomain {
     pub id: String,
     pub name: String,
     pub color_token: String,
+    /// Whether **Observations** tagged with this domain feed AI planning (`ADR-0021`).
+    /// Defaults to `true`; the starter `Self-Help` domain is seeded `false`.
+    pub include_in_planning: bool,
     pub created_at: String,
 }
 
@@ -106,6 +109,10 @@ pub struct CreateLearningDomainInput {
     #[serde(default)]
     #[cfg_attr(feature = "specta", specta(optional))]
     pub color_token: Option<String>,
+    /// Defaults to `true` when omitted.
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub include_in_planning: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -119,6 +126,9 @@ pub struct UpdateLearningDomainInput {
     #[serde(default)]
     #[cfg_attr(feature = "specta", specta(optional))]
     pub color_token: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "specta", specta(optional))]
+    pub include_in_planning: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,7 +179,8 @@ fn map_learning_domain_row(row: &Row<'_>) -> rusqlite::Result<LearningDomain> {
         id: row.get(0)?,
         name: row.get(1)?,
         color_token: row.get(2)?,
-        created_at: row.get(3)?,
+        include_in_planning: row.get::<_, i64>(3)? != 0,
+        created_at: row.get(4)?,
     })
 }
 
@@ -254,7 +265,7 @@ impl Vault {
 
     pub fn list_learning_domains(&self) -> Result<Vec<LearningDomain>, VaultError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, color_token, created_at
+            "SELECT id, name, color_token, include_in_planning, created_at
              FROM learning_domains
              ORDER BY name COLLATE NOCASE ASC, created_at ASC, id ASC",
         )?;
@@ -266,7 +277,7 @@ impl Vault {
     pub fn get_learning_domain(&self, domain_id: &str) -> Result<LearningDomain, VaultError> {
         self.conn
             .query_row(
-                "SELECT id, name, color_token, created_at
+                "SELECT id, name, color_token, include_in_planning, created_at
                  FROM learning_domains
                  WHERE id = ?1",
                 params![domain_id],
@@ -285,6 +296,7 @@ impl Vault {
         let name = normalize_required_text("Learning domain name", &input.name)?;
         let color_token = normalize_optional_text(input.color_token)
             .unwrap_or_else(|| DEFAULT_LEARNING_DOMAIN_COLOR.to_string());
+        let include_in_planning = input.include_in_planning.unwrap_or(true);
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
@@ -293,9 +305,9 @@ impl Vault {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_unique_learning_domain_name(&tx, &name, None)?;
         tx.execute(
-            "INSERT INTO learning_domains (id, name, color_token, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![id, name, color_token, now],
+            "INSERT INTO learning_domains (id, name, color_token, include_in_planning, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, name, color_token, include_in_planning as i64, now],
         )?;
         tx.commit()?;
 
@@ -316,6 +328,9 @@ impl Vault {
                 .unwrap_or_else(|| DEFAULT_LEARNING_DOMAIN_COLOR.to_string()),
             None => existing.color_token,
         };
+        let include_in_planning = input
+            .include_in_planning
+            .unwrap_or(existing.include_in_planning);
 
         let tx = self
             .conn
@@ -323,9 +338,9 @@ impl Vault {
         ensure_unique_learning_domain_name(&tx, &name, Some(&existing.id))?;
         tx.execute(
             "UPDATE learning_domains
-             SET name = ?2, color_token = ?3
+             SET name = ?2, color_token = ?3, include_in_planning = ?4
              WHERE id = ?1",
-            params![existing.id, name, color_token],
+            params![existing.id, name, color_token, include_in_planning as i64],
         )?;
         tx.commit()?;
 
@@ -585,7 +600,7 @@ mod tests {
         assert!(matches!(
             vault.create_learning_domain(CreateLearningDomainInput {
                 name: "social".to_string(),
-                color_token: None,
+                ..Default::default()
             }),
             Err(VaultError::Validation(_))
         ));
@@ -594,15 +609,54 @@ mod tests {
             .create_learning_domain(CreateLearningDomainInput {
                 name: "Phonics".to_string(),
                 color_token: Some("indigo".to_string()),
+                ..Default::default()
             })
             .expect("create Phonics");
         assert_eq!(phonics.color_token, "indigo");
+        assert!(phonics.include_in_planning, "new domains default to planning");
+
+        // Starter Self-Help is seeded out of planning; others are in.
+        let self_help = starters
+            .iter()
+            .find(|d| d.name == "Self-Help")
+            .expect("Self-Help starter");
+        assert_eq!(self_help.id, STARTER_DOMAIN_SELF_HELP_ID);
+        assert!(!self_help.include_in_planning);
+        assert!(starters
+            .iter()
+            .filter(|d| d.name != "Self-Help")
+            .all(|d| d.include_in_planning));
+
+        let naps = vault
+            .create_learning_domain(CreateLearningDomainInput {
+                name: "Naps".to_string(),
+                include_in_planning: Some(false),
+                ..Default::default()
+            })
+            .expect("create Naps");
+        assert!(!naps.include_in_planning);
+        let naps = vault
+            .update_learning_domain(UpdateLearningDomainInput {
+                id: naps.id.clone(),
+                color_token: Some("amber".to_string()),
+                ..Default::default()
+            })
+            .expect("recolor Naps");
+        assert!(!naps.include_in_planning, "omitted flag is preserved");
+        let naps = vault
+            .update_learning_domain(UpdateLearningDomainInput {
+                id: naps.id.clone(),
+                include_in_planning: Some(true),
+                ..Default::default()
+            })
+            .expect("include Naps");
+        assert!(naps.include_in_planning);
 
         let phonics = vault
             .update_learning_domain(UpdateLearningDomainInput {
                 id: phonics.id.clone(),
                 name: Some("Phonics & Reading".to_string()),
-                color_token: None,
+                ..Default::default()
             })
             .expect("rename Phonics");
         assert_eq!(phonics.name, "Phonics & Reading");

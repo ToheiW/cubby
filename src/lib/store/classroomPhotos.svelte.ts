@@ -569,16 +569,19 @@ export class ClassroomPhotosStore {
   async loadActivityDetail(activityId: string): Promise<void> {
     const generation = this.deps.getVaultGeneration();
     const seq = ++this.detailSeq;
+    const faceSeq = ++this.faceStateSeq;
     const isSame = this.activeActivityDetail?.activity.id === activityId;
     if (!isSame) {
       this.isLoadingDetail = true;
     }
 
     try {
-      const detail = await this.deps.vault.query({
-        op: 'getPhotoActivityDetail',
-        activityId,
-      });
+      // Publish confirmed tags and the next keyboard target in one update.
+      // Face analysis is optional and must not block access if the query fails.
+      const [detail, faces] = await Promise.all([
+        this.deps.vault.query({ op: 'getPhotoActivityDetail', activityId }),
+        this.deps.vault.query({ op: 'getActivityFaceState', activityId }).catch(() => null),
+      ]);
       if (
         generation !== this.deps.getVaultGeneration() ||
         seq !== this.detailSeq ||
@@ -606,7 +609,9 @@ export class ClassroomPhotosStore {
       ) {
         this.activityPhotoFilter = { kind: 'all' };
       }
-      await this.loadActivityFaceState(activityId, { autoStart: false });
+      if (faces && faceSeq === this.faceStateSeq) {
+        this.applyActivityFaceState(activityId, faces);
+      }
     } catch (err) {
       if (generation !== this.deps.getVaultGeneration() || seq !== this.detailSeq) {
         return;

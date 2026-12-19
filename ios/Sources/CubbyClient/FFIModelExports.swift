@@ -183,6 +183,26 @@ extension MobileActivityReviewQueueItem: Identifiable {
     public var id: String { "\(photoId):\(faceId)" }
 }
 
+// Lesson Reflections, Class Pulse & Planning Insights FFI value types (`ADR-0021`).
+public typealias CreateMobileLessonReflectionInput = CubbyCoreFFI.CreateMobileLessonReflectionInput
+public typealias MobileClassPulse = CubbyCoreFFI.MobileClassPulse
+public typealias MobileClassPulseEditSource = CubbyCoreFFI.MobileClassPulseEditSource
+public typealias MobileLessonRecentReflections = CubbyCoreFFI.MobileLessonRecentReflections
+public typealias MobileLessonReflection = CubbyCoreFFI.MobileLessonReflection
+public typealias MobileLessonReflectionSignal = CubbyCoreFFI.MobileLessonReflectionSignal
+public typealias MobilePlanningInsights = CubbyCoreFFI.MobilePlanningInsights
+public typealias MobilePlanningInsightsInput = CubbyCoreFFI.MobilePlanningInsightsInput
+public typealias MobilePlanningInsightsMode = CubbyCoreFFI.MobilePlanningInsightsMode
+public typealias MobilePlanningObservation = CubbyCoreFFI.MobilePlanningObservation
+public typealias MobilePlanningObservationScope = CubbyCoreFFI.MobilePlanningObservationScope
+public typealias MobilePlanningReflection = CubbyCoreFFI.MobilePlanningReflection
+public typealias MobilePlanningThemeRef = CubbyCoreFFI.MobilePlanningThemeRef
+public typealias MobileReflectionCohortRelation = CubbyCoreFFI.MobileReflectionCohortRelation
+public typealias UpdateMobileLessonReflectionInput = CubbyCoreFFI.UpdateMobileLessonReflectionInput
+public typealias UpsertMobileClassPulseInput = CubbyCoreFFI.UpsertMobileClassPulseInput
+
+extension MobileLessonReflection: Identifiable {}
+
 // Classroom Hub Phase 4 Storage Accounting, Mobile Offload & Clear Face Cache (`ADR-0020`).
 public typealias MobileClassroomStorageSummary = CubbyCoreFFI.MobileClassroomStorageSummary
 public typealias MobileClearLocalFaceCacheResult = CubbyCoreFFI.MobileClearLocalFaceCacheResult

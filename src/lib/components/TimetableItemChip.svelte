@@ -26,11 +26,13 @@
     GripVertical,
     Image,
     Layers,
+    MessageSquarePlus,
     MoreHorizontal,
     Trash2,
     X,
   } from 'lucide-svelte';
   import type {
+    LessonSummary,
     PrepChecklistAssetItem,
     PrepChecklistPlacedItemSummary,
     Theme,
@@ -65,6 +67,7 @@
     prepAssetsById?: ReadonlyMap<string, PrepChecklistAssetItem>;
     onOpenPrepItem?: (summary: PrepChecklistPlacedItemSummary) => void;
     onInspect: (target: TimetableItemTarget) => void;
+    onReflect?: (lesson: LessonSummary, triggerEl: HTMLElement | null) => void;
     onRemove: (placementId: string) => void;
     onMoveOrder?: (delta: -1 | 1) => void | Promise<void>;
     onMoveToSlot?: (weekRowId: string, weekday: number) => void | Promise<void>;
@@ -92,6 +95,7 @@
     prepAssetsById = new Map<string, PrepChecklistAssetItem>(),
     onOpenPrepItem,
     onInspect,
+    onReflect,
     onRemove,
     onMoveOrder,
     onMoveToSlot,
@@ -354,6 +358,15 @@
             {countLabel}
           </span>
         {/if}
+        {#if target.itemKind === 'lesson' && target.lesson.reflectionCount > 0}
+          <span
+            data-testid="chip-reflection-count"
+            title="{target.lesson.reflectionCount} {target.lesson.reflectionCount === 1 ? 'reflection' : 'reflections'}"
+            class="mt-0.5 {countLabel ? 'ml-1.5' : ''} inline-block text-[11px] font-medium leading-none tabular-nums text-emerald-700"
+          >
+            {target.lesson.reflectionCount} {target.lesson.reflectionCount === 1 ? 'note' : 'notes'}
+          </span>
+        {/if}
       </span>
     </button>
 
@@ -364,6 +377,24 @@
         ? 'pointer-events-auto opacity-100'
         : 'pointer-events-none opacity-0 group-hover/chip:pointer-events-auto group-hover/chip:opacity-100 group-focus-within/chip:pointer-events-auto group-focus-within/chip:opacity-100'}"
     >
+      {#if target.itemKind === 'lesson' && onReflect}
+        {@const lessonToReflect = target.lesson}
+        <button
+          type="button"
+          data-testid="chip-reflect-btn"
+          aria-label="Reflect on {title}"
+          title="Reflect on {title}"
+          onclick={(event) => {
+            event.stopPropagation();
+            closeMenu();
+            onReflect(lessonToReflect, event.currentTarget);
+          }}
+          class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-500 transition-[background-color,color] hover:bg-emerald-50 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+        >
+          <MessageSquarePlus class="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      {/if}
+
       <!-- Keyboard-reachable actions menu trigger -->
       <button
         type="button"
@@ -514,6 +545,27 @@
       data-testid="chip-actions-menu"
       class="lv-popover-enter origin-top-right fixed z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ring-1 ring-slate-900/5"
     >
+      {#if target.itemKind === 'lesson' && onReflect}
+        {@const lessonToReflect = target.lesson}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            const trigger =
+              typeof document !== 'undefined'
+                ? document.querySelector<HTMLElement>(`[data-popover-trigger="${triggerKey}"]`)
+                : null;
+            closeMenu();
+            onReflect(lessonToReflect, trigger);
+          }}
+          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-emerald-800 transition hover:bg-emerald-50 focus-visible:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
+        >
+          <MessageSquarePlus class="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+          <span>Reflect…</span>
+        </button>
+        <div role="separator" class="my-1 border-t border-slate-100"></div>
+      {/if}
+
       {#if canMoveUp && onMoveOrder}
         <button
           type="button"

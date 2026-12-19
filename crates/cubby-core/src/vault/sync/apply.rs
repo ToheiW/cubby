@@ -1374,7 +1374,11 @@ fn scrub_dangling_foreign_keys(tx: &Transaction<'_>) -> Result<(), VaultError> {
 
          UPDATE classroom_photos SET activity_id = NULL
          WHERE activity_id IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM photo_activities WHERE id = classroom_photos.activity_id);",
+           AND NOT EXISTS (SELECT 1 FROM photo_activities WHERE id = classroom_photos.activity_id);
+
+         UPDATE class_pulses SET current_theme_id = NULL
+         WHERE current_theme_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM themes WHERE id = class_pulses.current_theme_id);",
     )?;
     Ok(())
 }

@@ -25,6 +25,7 @@
     suggestDefaultSemesterDefaults,
   } from '$lib/types/classroomCatalog';
   import { focusTrap } from '$lib/utils/focusTrap';
+  import LearningDomainPlanningToggle from './LearningDomainPlanningToggle.svelte';
 
   interface Props {
     initialTab?: ManageClassTab;
@@ -1202,24 +1203,40 @@
                     <span class="h-3 w-3 rounded-full {color.swatchClass}"></span>
                     <span class="text-sm font-medium text-slate-900">{domain.name}</span>
                   </div>
-                  <div class="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onclick={() =>
-                        startEditDomain(domain.id, domain.name, domain.colorToken)}
-                      class="rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Delete domain {domain.name}"
+                  <div class="flex flex-wrap items-center gap-3">
+                    <LearningDomainPlanningToggle
+                      {domain}
                       disabled={classroom.isMutating}
-                      onclick={() => void handleDeleteDomain(domain.id)}
-                      class="rounded-md p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
-                    >
-                      <Trash2 class="h-3.5 w-3.5" />
-                    </button>
+                      onToggle={async (nextIncluded) => {
+                        modalError = null;
+                        const updated = await classroom.updateLearningDomain({
+                          id: domain.id,
+                          includeInPlanning: nextIncluded,
+                        });
+                        if (!updated) {
+                          captureStoreError();
+                        }
+                      }}
+                    />
+                    <div class="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onclick={() =>
+                          startEditDomain(domain.id, domain.name, domain.colorToken)}
+                        class="rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Delete domain {domain.name}"
+                        disabled={classroom.isMutating}
+                        onclick={() => void handleDeleteDomain(domain.id)}
+                        class="rounded-md p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 class="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 {/if}
               </li>

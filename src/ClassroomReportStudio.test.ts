@@ -248,6 +248,12 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
       expect(socialRow).toHaveTextContent('Steady social leadership across October.');
     });
 
+    await user.click(within(socialRow).getByRole('button', { name: 'Ungroup' }));
+    const undo = await within(socialRow).findByRole('button', { name: 'Undo' });
+    expect(socialRow).not.toHaveTextContent('Progression (2)');
+    await user.click(undo);
+    await waitFor(() => expect(socialRow).toHaveTextContent('Steady social leadership across October.'));
+
     // Unfold social2 -> durable override persists across switching away and back
     await user.click(within(socialRow).getByTestId(`unfold-obs-btn-${social2.id}`));
     await waitFor(() => {
@@ -325,10 +331,12 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
     });
 
     // Mark Done ✓ -> status = done; Reopen -> back to draft
+    await waitFor(() => expect(screen.getByTestId('toggle-report-done-btn')).toBeEnabled());
     await user.click(screen.getByTestId('toggle-report-done-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('report-class-stepper')).toHaveTextContent('done');
     });
+    await waitFor(() => expect(screen.getByTestId('toggle-report-done-btn')).toBeEnabled());
     await user.click(screen.getByTestId('toggle-report-done-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('report-class-stepper')).toHaveTextContent('draft');
@@ -549,6 +557,7 @@ describe('Classroom Report Studio (real Rust stdio bridge)', () => {
     });
     await openClassroomReports(user);
     const editor = await screen.findByRole('textbox', { name: 'Overview narrative' });
+    await waitFor(() => expect(screen.getByTestId('toggle-report-done-btn')).toBeEnabled());
     await user.click(screen.getByTestId('toggle-report-done-btn'));
     expect(screen.getByText(/this report is empty/i)).toBeInTheDocument();
     await user.keyboard('{Escape}');

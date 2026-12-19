@@ -107,6 +107,8 @@ pub struct McpLearningDomain {
     pub id: String,
     pub name: String,
     pub color_token: String,
+    /// Whether Observations tagged with this domain feed AI planning (`get_planning_insights`).
+    pub include_in_planning: bool,
 }
 
 impl From<LearningDomain> for McpLearningDomain {
@@ -115,8 +117,20 @@ impl From<LearningDomain> for McpLearningDomain {
             id: domain.id,
             name: domain.name,
             color_token: domain.color_token,
+            include_in_planning: domain.include_in_planning,
         }
     }
+}
+
+/// The active Class plus a lightweight Class Pulse summary (details via `get_planning_insights`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpActiveClassSummary {
+    #[serde(flatten)]
+    pub class: McpClassSummary,
+    pub has_class_pulse: bool,
+    pub class_pulse_age_days: Option<i64>,
+    pub active_theme_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -133,7 +147,7 @@ pub struct McpReportSection {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct McpClassroomRosterPayload {
-    pub active_class: Option<McpClassSummary>,
+    pub active_class: Option<McpActiveClassSummary>,
     pub classes: Vec<McpClassSummary>,
     pub students: Vec<McpStudent>,
     pub learning_domains: Vec<McpLearningDomain>,
@@ -344,8 +358,25 @@ fn build_roster_payload(
         (Vec::new(), Vec::new())
     };
 
+    let active_class = match selected_class {
+        Some(class) => {
+            let pulse = vault.get_class_pulse_at(&class.id, chrono::Utc::now())?;
+            Some(McpActiveClassSummary {
+                has_class_pulse: pulse
+                    .as_ref()
+                    .is_some_and(|p| !p.body_markdown.trim().is_empty()),
+                class_pulse_age_days: pulse.as_ref().map(|p| p.age_days),
+                active_theme_name: pulse
+                    .as_ref()
+                    .and_then(|p| p.active_theme.as_ref().map(|t| t.name.clone())),
+                class: McpClassSummary::from(class),
+            })
+        }
+        None => None,
+    };
+
     Ok(McpClassroomRosterPayload {
-        active_class: selected_class.map(McpClassSummary::from),
+        active_class,
         classes: classes.into_iter().map(McpClassSummary::from).collect(),
         students,
         learning_domains: domains.into_iter().map(McpLearningDomain::from).collect(),
@@ -549,7 +580,7 @@ fn build_name_maps(
 fn get_classroom_roster_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "get_classroom_roster".to_string(),
-        description: "Return the active Class (or a specified class_id), its Students (omitting face_consent and all biometric/photo fields), Vault Learning Domains, and Class Report Sections.".to_string(),
+        description: "Return the active Class (or a specified class_id), its Students (omitting face_consent and all biometric/photo fields), Vault Learning Domains (with includeInPlanning), and Class Report Sections. The active Class also carries a lightweight Class Pulse summary (hasClassPulse, classPulseAgeDays, activeThemeName); call get_planning_insights for the full Class Pulse.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {

@@ -11,6 +11,7 @@ public nonisolated enum LessonDetailSection: Equatable, Hashable, Sendable {
     case props
     case assets
     case notes
+    case reflections
 }
 
 /// Explicit originating Timetable Week & Slot context passed when opening a **Lesson** from
@@ -126,13 +127,17 @@ public nonisolated struct PresentedLessonTarget: Identifiable, Equatable, Hashab
 /// `@Observable` `@MainActor` store for **Lesson Detail** (`LessonDetailView`).
 @Observable
 public final class LessonDetailStore {
-    public static let sectionOrder: [LessonDetailSection] = [.props, .assets, .notes]
+    public static let sectionOrder: [LessonDetailSection] = [.props, .assets, .notes, .reflections]
 
     public let lessonId: String
     public let slotContext: LessonSlotContext?
+    public let activeClassId: String?
     public private(set) var detail: MobileLessonDetail?
+    public private(set) var reflections: [MobileLessonReflection] = []
     public private(set) var isLoading = false
     public private(set) var isSaving = false
+    public private(set) var isLoadingReflections = false
+    public private(set) var reflectionError: String?
     public private(set) var errorMessage: String?
     public private(set) var saveConfirmationMessage: String?
 
@@ -146,11 +151,13 @@ public final class LessonDetailStore {
     public init(
         lessonId: String,
         slotContext: LessonSlotContext? = nil,
+        activeClassId: String? = nil,
         client: CubbyClient,
         onVaultDidMutate: (@MainActor () -> Void)? = nil
     ) {
         self.lessonId = lessonId
         self.slotContext = slotContext
+        self.activeClassId = activeClassId
         self.client = client
         self.onVaultDidMutate = onVaultDidMutate
     }
@@ -183,6 +190,7 @@ public final class LessonDetailStore {
             detail = loaded
             draftTitle = loaded.summary.title
             draftAimsMarkdown = loaded.summary.aimsMarkdown
+            await loadReflections()
             isLoading = false
         } catch {
             CubbyLog.ui.error(
@@ -191,6 +199,88 @@ public final class LessonDetailStore {
             errorMessage = error.localizedDescription
             isLoading = false
         }
+    }
+
+    // MARK: - Lesson Reflections (`ADR-0021`)
+
+    public func loadReflections(activeClassId overrideClassId: String? = nil) async {
+        isLoadingReflections = true
+        reflectionError = nil
+        defer { isLoadingReflections = false }
+        let resolvedClassId = overrideClassId ?? activeClassId
+        do {
+            let recent = try await client.lessonRecentReflections(
+                lessonId: lessonId,
+                activeClassId: resolvedClassId,
+                limit: 50
+            )
+            reflections = recent.recentReflections
+        } catch {
+            CubbyLog.ui.error(
+                "LessonDetailStore failed loading reflections lessonId=\(self.lessonId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            reflectionError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func createReflection(
+        classId: String?,
+        taughtOn: String?,
+        signals: [MobileLessonReflectionSignal],
+        notes: String?
+    ) async throws -> MobileLessonReflection {
+        reflectionError = nil
+        let trimmedNotes = notes?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let created = try await client.createLessonReflection(
+            CreateMobileLessonReflectionInput(
+                lessonId: lessonId,
+                classId: classId,
+                taughtOn: taughtOn,
+                signals: signals,
+                notes: (trimmedNotes?.isEmpty == false) ? trimmedNotes : nil
+            )
+        )
+        await refreshAfterReflectionMutation()
+        return created
+    }
+
+    @discardableResult
+    public func updateReflection(
+        id: String,
+        classId: String?,
+        clearClassId: Bool,
+        taughtOn: String?,
+        signals: [MobileLessonReflectionSignal]?,
+        notes: String?
+    ) async throws -> MobileLessonReflection {
+        reflectionError = nil
+        let updated = try await client.updateLessonReflection(
+            UpdateMobileLessonReflectionInput(
+                id: id,
+                classId: classId,
+                clearClassId: clearClassId,
+                taughtOn: taughtOn,
+                signals: signals,
+                notes: notes
+            )
+        )
+        await refreshAfterReflectionMutation()
+        return updated
+    }
+
+    public func deleteReflection(id: String) async throws {
+        reflectionError = nil
+        try await client.deleteLessonReflection(reflectionId: id)
+        await refreshAfterReflectionMutation()
+    }
+
+    private func refreshAfterReflectionMutation() async {
+        await loadReflections()
+        if let updatedDetail = try? await client.lessonDetail(lessonId: lessonId) {
+            detail = updatedDetail
+        }
+        onVaultDidMutate?()
     }
 
     public func discardEdits() {

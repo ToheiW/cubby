@@ -16,6 +16,10 @@ _Avoid_: Label, keyword
 A reusable teaching plan or activity that bundles learning aims, notes, **Props**, **Assets**, and **Asset Groups**, organized under **Themes** and **Tags**.
 _Avoid_: Lesson Card
 
+**Lesson Reflection**:
+A dated post-teaching note attached to a **Lesson**—and optionally linked to a **Class**—recording how the activity landed and what to tweak next time.
+_Avoid_: Lesson note, post-mortem, debrief, review
+
 **Prop**:
 A physical classroom item required to teach a **Lesson** (such as a tambourine or blindfolds). A **Prop** is a stateless requirement on the **Lesson**; checkable boxes appear only on the exported weekly checklist.
 _Avoid_: Supply, classroom item, physical material
@@ -107,6 +111,10 @@ A generated resource that belongs to a **Planning Chat** until the chat is delet
 **Class**:
 A group of **Students** taught together across one or more **Semesters** (such as *K2 Bears*), which can continue into the next school year or be archived when the teacher moves to a new group.
 _Avoid_: Classroom, cohort, section, homeroom
+
+**Class Pulse**:
+A short, teacher-editable snapshot on a **Class** capturing its active curriculum **Theme**, current interests, pacing, emerging skills, and recent teaching takeaways—distilled from recent **Observations** and **Lesson Reflections**—to softly guide AI lesson planning.
+_Avoid_: Class profile, teaching profile, class memory, AI summary
 
 **Student**:
 An individual child enrolled in a **Class**, with an active or archived status and an explicit opt-in consent flag for on-device face matching.

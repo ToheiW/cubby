@@ -1,4 +1,4 @@
-//! Static metadata for all 52 synced domain tables in `vault.db`:
+//! Static metadata for all 54 synced domain tables in `vault.db`:
 //! primary key columns (canonical alphabetical order), all columns, Markdown note columns,
 //! and foreign-key parent relationships for orphan guards and topological batch ordering.
 
@@ -613,7 +613,7 @@ pub const TABLE_SCHEMAS: &[TableSchema] = &[
     TableSchema {
         name: "learning_domains",
         pk_columns: &["id"],
-        columns: &["id", "name", "color_token", "created_at"],
+        columns: &["id", "name", "color_token", "include_in_planning", "created_at"],
         note_columns: &[],
         foreign_keys: &[],
     },
@@ -1092,6 +1092,65 @@ pub const TABLE_SCHEMAS: &[TableSchema] = &[
         columns: &["id", "message", "created_at"],
         note_columns: &[],
         foreign_keys: &[],
+    },
+    // Lesson Reflections & Class Pulse (migration 0012)
+    TableSchema {
+        name: "lesson_reflections",
+        pk_columns: &["id"],
+        columns: &[
+            "id",
+            "lesson_id",
+            "class_id",
+            "taught_on",
+            "signals_json",
+            "notes",
+            "created_at",
+            "updated_at",
+        ],
+        note_columns: &["notes"],
+        foreign_keys: &[
+            FkSpec {
+                column: "lesson_id",
+                parent_table: "lessons",
+                parent_pk_column: "id",
+                on_delete: FkOnDelete::Cascade,
+            },
+            FkSpec {
+                column: "class_id",
+                parent_table: "classes",
+                parent_pk_column: "id",
+                on_delete: FkOnDelete::Cascade,
+            },
+        ],
+    },
+    TableSchema {
+        name: "class_pulses",
+        pk_columns: &["class_id"],
+        columns: &[
+            "class_id",
+            "current_theme_id",
+            "theme_focus_note",
+            "body_markdown",
+            "teacher_edited",
+            "last_refreshed_at",
+            "created_at",
+            "updated_at",
+        ],
+        note_columns: &["body_markdown"],
+        foreign_keys: &[
+            FkSpec {
+                column: "class_id",
+                parent_table: "classes",
+                parent_pk_column: "id",
+                on_delete: FkOnDelete::Cascade,
+            },
+            FkSpec {
+                column: "current_theme_id",
+                parent_table: "themes",
+                parent_pk_column: "id",
+                on_delete: FkOnDelete::SetNull,
+            },
+        ],
     },
 ];
 

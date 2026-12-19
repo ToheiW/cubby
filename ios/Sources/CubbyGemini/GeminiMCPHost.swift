@@ -147,7 +147,8 @@ public nonisolated enum GeminiToolGroup: String, CaseIterable, Codable, Equatabl
         switch toolName {
         case "create_lesson", "update_lesson", "create_theme", "update_theme", "rename_tag",
              "save_generated_file_asset", "create_text_asset", "update_asset", "manage_asset_group",
-             "list_inbox", "file_inbox_items", "trash_inbox_items":
+             "list_inbox", "file_inbox_items", "trash_inbox_items",
+             "add_lesson_reflection", "update_lesson_reflection", "delete_lesson_reflection":
             return .vaultWrite
         case "get_schedule_template", "list_timetable_weeks", "get_timetable_week",
              "schedule_timetable_items", "update_timetable_slot", "manage_timetable_week",
@@ -163,7 +164,8 @@ public nonisolated enum GeminiToolGroup: String, CaseIterable, Codable, Equatabl
              "list_photo_activities", "get_semester_photo_report_summary",
              "create_observation", "update_observation", "capture_unsorted_note",
              "triage_unsorted_note", "upsert_collation_group", "save_monthly_report_draft",
-             "delete_observation", "dismiss_unsorted_note":
+             "delete_observation", "dismiss_unsorted_note",
+             "update_class_teaching_pulse":
             return .classroom
         case "list_print_profiles", "printer_status", "plan_timetable_day_print",
              "plan_timetable_week_print", "plan_asset_print_batch", "submit_print_batch",
@@ -186,7 +188,7 @@ public nonisolated enum GeminiToolGroup: String, CaseIterable, Codable, Equatabl
         var groups: Set<GeminiToolGroup> = []
 
         if explicitSaveRequested
-            || matches(lower, anyOf: ["inbox", "triage", "theme", "rename tag", "asset group", "create a lesson", "update lesson", "update the lesson", "trash", "save to vault", "save to the vault", "attach to"])
+            || matches(lower, anyOf: ["inbox", "triage", "theme", "rename tag", "asset group", "create a lesson", "update lesson", "update the lesson", "trash", "save to vault", "save to the vault", "attach to", "reflection", "reflections"])
         {
             groups.insert(.vaultWrite)
         }
@@ -199,7 +201,7 @@ public nonisolated enum GeminiToolGroup: String, CaseIterable, Codable, Equatabl
             groups.insert(.calendar)
         }
         if isClassroomThread
-            || matches(lower, anyOf: ["roster", "student", "observation", "unsorted note", "monthly report", "coverage radar", "learning domain", "photo activit", "collation", "@"])
+            || matches(lower, anyOf: ["roster", "student", "observation", "unsorted note", "monthly report", "coverage radar", "learning domain", "photo activit", "collation", "class pulse", "teaching pulse", "@"])
         {
             groups.insert(.classroom)
         }
@@ -389,7 +391,8 @@ public nonisolated enum GeminiMCPHost: Sendable {
     /// Fail-closed safety classifier:
     /// - Unknown tools are NEVER auto-executed.
     /// - Tools with `destructiveHint == true`, `submit_print_batch`, `delete_observation`,
-    ///   `dismiss_unsorted_note`, or `save_monthly_report_draft` with
+    ///   `delete_lesson_reflection`, `dismiss_unsorted_note`, `save_monthly_report_draft` with
+    ///   `overwrite_teacher_edited == true`, or `update_class_teaching_pulse` with
     ///   `overwrite_teacher_edited == true` MUST pause for explicit confirmation.
     /// - Only known tools explicitly marked `destructiveHint == false` (and not conditionally
     ///   gated) auto-execute.
@@ -403,16 +406,18 @@ public nonisolated enum GeminiMCPHost: Sendable {
         if descriptor.destructiveHint
             || descriptor.name == "submit_print_batch"
             || descriptor.name == "delete_observation"
+            || descriptor.name == "delete_lesson_reflection"
             || descriptor.name == "dismiss_unsorted_note"
-            || (descriptor.name == "save_monthly_report_draft"
-                && isMonthlyReportOverwriteRequested(argumentsJSON: call.argumentsJSON))
+            || ((descriptor.name == "save_monthly_report_draft"
+                || descriptor.name == "update_class_teaching_pulse")
+                && isTeacherEditedOverwriteRequested(argumentsJSON: call.argumentsJSON))
         {
             return .requiresConfirmation(descriptor)
         }
         return .autoExecute(descriptor)
     }
 
-    private static func isMonthlyReportOverwriteRequested(argumentsJSON: String) -> Bool {
+    private static func isTeacherEditedOverwriteRequested(argumentsJSON: String) -> Bool {
         guard let args = parseJSONObject(argumentsJSON) else {
             return false
         }
@@ -558,6 +563,27 @@ public nonisolated enum GeminiMCPHost: Sendable {
                 }
             }
             warningDetail = "This Monthly Report was manually edited by you. Confirming will replace your manually edited draft with Gemini's new draft."
+
+        case "delete_lesson_reflection":
+            if let reflectionId = args["id"] as? String, !reflectionId.isEmpty {
+                if let summary = await lookupLessonReflectionSummary(id: reflectionId, args: args, client: client) {
+                    affectedItems = [summary]
+                } else {
+                    affectedItems = ["Lesson Reflection (\(reflectionId))"]
+                }
+            }
+            warningDetail = "This Lesson Reflection will be permanently deleted from your Vault."
+
+        case "update_class_teaching_pulse":
+            let requestedClassId = (args["class_id"] as? String) ?? (args["classId"] as? String)
+            if let className = (try? await client.classNotes(classId: requestedClassId, todayOverride: nil))?.selectedClass?.name,
+               !className.isEmpty
+            {
+                affectedItems = ["Class Pulse: \(className)"]
+            } else {
+                affectedItems = ["Class Pulse"]
+            }
+            warningDetail = "This Class Pulse was manually edited by you. Confirming will replace your manually edited notes with Gemini's refreshed Class Pulse."
 
         default:
             affectedItems = extractGenericAffectedItems(from: args)
@@ -726,6 +752,12 @@ public nonisolated enum GeminiMCPHost: Sendable {
         case "save_monthly_report_draft": return "Saved Report Draft"
         case "delete_observation": return "Deleted Observation"
         case "dismiss_unsorted_note": return "Dismissed Unsorted Note"
+        case "list_lesson_reflections": return "Read Lesson Reflections"
+        case "add_lesson_reflection": return "Added Lesson Reflection"
+        case "update_lesson_reflection": return "Updated Lesson Reflection"
+        case "delete_lesson_reflection": return "Deleted Lesson Reflection"
+        case "get_planning_insights": return "Checked Planning Insights"
+        case "update_class_teaching_pulse": return "Updated Class Pulse"
         case generatePDFToolName, renderHTMLToPDFAssetToolName: return "Generated A4 PDF"
         case enableToolGroupToolName: return "Loaded Extra Tools"
         default:
@@ -743,8 +775,10 @@ public nonisolated enum GeminiMCPHost: Sendable {
         case "delete_calendar_event": return "Delete Calendar Event?"
         case "delete_calendar_todo": return "Delete Todo?"
         case "delete_observation": return "Delete Observation?"
+        case "delete_lesson_reflection": return "Delete Lesson Reflection?"
         case "dismiss_unsorted_note": return "Dismiss Unsorted Note?"
         case "save_monthly_report_draft": return "Replace Edited Report Draft?"
+        case "update_class_teaching_pulse": return "Replace Edited Class Pulse?"
         default: return "Confirm \(humanLabel(for: toolName))?"
         }
     }
@@ -1671,6 +1705,39 @@ public nonisolated enum GeminiMCPHost: Sendable {
         return period.isEmpty
             ? "Monthly Report: \(studentName)"
             : "Monthly Report: \(studentName) (\(period))"
+    }
+
+    private static func lookupLessonReflectionSummary(
+        id: String,
+        args: [String: Any],
+        client: CubbyClient
+    ) async -> String? {
+        let lessonId = (args["lesson_id"] as? String) ?? (args["lessonId"] as? String)
+        let classId = (args["class_id"] as? String) ?? (args["classId"] as? String)
+        let resolvedClassId: String?
+        if let classId, !classId.isEmpty {
+            resolvedClassId = classId
+        } else if lessonId == nil {
+            resolvedClassId = (try? await client.classNotes(classId: nil, todayOverride: nil))?.selectedClass?.id
+        } else {
+            resolvedClassId = nil
+        }
+        guard lessonId != nil || resolvedClassId != nil,
+              let reflections = try? await client.lessonReflections(
+                  lessonId: lessonId,
+                  classId: resolvedClassId,
+                  taughtOnFrom: nil,
+                  limit: 100
+              ),
+              let match = reflections.first(where: { $0.id == id })
+        else {
+            return nil
+        }
+        let excerpt = truncatedExcerpt(match.notes, limit: 80)
+        if !excerpt.isEmpty {
+            return "Lesson Reflection (\(match.taughtOn)): \"\(excerpt)\""
+        }
+        return "Lesson Reflection (\(match.taughtOn))"
     }
 
     private static func truncatedExcerpt(_ raw: String, limit: Int) -> String {
