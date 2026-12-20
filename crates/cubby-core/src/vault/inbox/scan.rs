@@ -1,8 +1,9 @@
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::vault::assets::{detect_mime_and_kind, AssetKind};
-use crate::vault::{Vault, VaultError};
+use crate::vault::blob_store::VaultPathScope;
+use crate::vault::{Vault, VaultError, VAULT_INBOX_DIRNAME};
 
 use super::{
     format_modified_at, should_ignore_inbox_entry, suggest_title_from_filename, InboxItem,
@@ -87,44 +88,6 @@ fn scan_dir_recursive(
     Ok(())
 }
 
-fn validate_relative_inbox_path(relative_path: &str) -> Result<PathBuf, VaultError> {
-    if relative_path.is_empty()
-        || relative_path.trim().is_empty()
-        || relative_path.starts_with('/')
-        || relative_path.ends_with('/')
-        || relative_path.contains('\\')
-        || relative_path.contains('\0')
-    {
-        return Err(VaultError::Validation(format!(
-            "Invalid Inbox file path: {relative_path}"
-        )));
-    }
-
-    let mut clean = PathBuf::new();
-    let mut component_count = 0usize;
-    for comp in Path::new(relative_path).components() {
-        match comp {
-            Component::Normal(part) => {
-                clean.push(part);
-                component_count += 1;
-            }
-            _ => {
-                return Err(VaultError::Validation(format!(
-                    "Inbox file path must stay inside vault/inbox/: {relative_path}"
-                )));
-            }
-        }
-    }
-
-    if component_count == 0 {
-        return Err(VaultError::Validation(format!(
-            "Invalid Inbox file path: {relative_path}"
-        )));
-    }
-
-    Ok(clean)
-}
-
 impl Vault {
     pub fn scan_inbox(&self) -> Result<Vec<InboxItem>, VaultError> {
         let inbox_dir = self.inbox_dir();
@@ -152,42 +115,25 @@ impl Vault {
     }
 
     pub fn resolve_inbox_file_path(&self, relative_path: &str) -> Result<PathBuf, VaultError> {
-        let rel = validate_relative_inbox_path(relative_path)?;
-        let inbox_dir = self.inbox_dir();
-        if !inbox_dir.is_dir() {
-            return Err(VaultError::NotFound(format!(
+        let vault_rel = format!("{VAULT_INBOX_DIRNAME}/{relative_path}");
+        match self.resolve_contained_blob_path(VaultPathScope::Inbox, &vault_rel) {
+            Ok(Some(path)) => Ok(path),
+            Ok(None) => Err(VaultError::NotFound(format!(
                 "Inbox file not found: {relative_path}"
-            )));
-        }
-
-        let candidate = inbox_dir.join(&rel);
-        let symlink_meta = match fs::symlink_metadata(&candidate) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(VaultError::NotFound(format!(
-                    "Inbox file not found: {relative_path}"
-                )));
+            ))),
+            Err(VaultError::Validation(msg)) => {
+                if msg.contains("symlink") || msg.contains("regular file") {
+                    Err(VaultError::Validation(format!(
+                        "Inbox path must point to a regular file inside vault/inbox/: {relative_path}"
+                    )))
+                } else {
+                    Err(VaultError::Validation(format!(
+                        "Invalid Inbox file path (must stay inside vault/inbox/): {relative_path}"
+                    )))
+                }
             }
-            Err(err) => return Err(VaultError::Io(err)),
-        };
-
-        if symlink_meta.file_type().is_symlink() || !symlink_meta.is_file() {
-            return Err(VaultError::Validation(format!(
-                "Inbox path must point to a regular file inside vault/inbox/: {relative_path}"
-            )));
+            Err(err) => Err(err),
         }
-
-        let canonical_inbox = fs::canonicalize(&inbox_dir)?;
-        let canonical_candidate = fs::canonicalize(&candidate)?;
-        if !canonical_candidate.starts_with(&canonical_inbox)
-            || canonical_candidate == canonical_inbox
-        {
-            return Err(VaultError::Validation(format!(
-                "Inbox path escapes vault/inbox/: {relative_path}"
-            )));
-        }
-
-        Ok(canonical_candidate)
     }
 
     pub fn resolve_inbox_office_file_path(

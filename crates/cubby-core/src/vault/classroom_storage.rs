@@ -9,14 +9,14 @@ use chrono::Utc;
 use rusqlite::{params, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
+use crate::vault::blob_store::{
+    resolve_existing_contained_file, VaultPathScope, CLASSROOM_MEDIA_AVATARS_SUBDIR,
+    CLASSROOM_MEDIA_COVERS_SUBDIR, CLASSROOM_MEDIA_ENROLMENTS_SUBDIR,
+};
 use crate::vault::classroom_media::prune_empty_classroom_media_dirs;
 use crate::vault::face_cache::sqlite_files_disk_size_bytes;
 use crate::vault::photo_coverage::next_available_destination_path;
-use crate::vault::sync::{
-    validate_classroom_photo_relative_path, verify_ancestors_no_symlinks, ClassroomMediaKind,
-    CLASSROOM_MEDIA_AVATARS_SUBDIR, CLASSROOM_MEDIA_COVERS_SUBDIR,
-    CLASSROOM_MEDIA_ENROLMENTS_SUBDIR,
-};
+use crate::vault::sync::ClassroomMediaKind;
 use crate::vault::{
     safe_name, ExportSemesterPhotoReportsInput, FaceCache, PhotoReportExportScope, Vault,
     VaultError, VAULT_ASSETS_DIRNAME, VAULT_CLASSROOM_PHOTOS_DIRNAME, VAULT_DB_FILENAME,
@@ -860,44 +860,14 @@ impl Vault {
         let mut bytes_reclaimed = 0u64;
         let mut skipped_missing_count = 0usize;
 
-        let photos_root = self
-            .root
-            .join(VAULT_CLASSROOM_PHOTOS_DIRNAME)
-            .join(crate::vault::CLASSROOM_MEDIA_PHOTOS_SUBDIR);
-        let mut cached_canon_root: Option<std::path::PathBuf> = None;
-
         for rel in relative_paths {
-            let (kind, clean_rel) = validate_classroom_photo_relative_path(&rel)?;
-            if kind != ClassroomMediaKind::Photo {
-                continue;
-            }
-            verify_ancestors_no_symlinks(&self.root, &clean_rel)?;
-            let candidate = self.root.join(&clean_rel);
-            let meta = match fs::symlink_metadata(&candidate) {
-                Ok(m) => m,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    skipped_missing_count += 1;
-                    continue;
-                }
-                Err(err) => return Err(VaultError::Io(err)),
-            };
-            if meta.file_type().is_symlink() || !meta.is_file() {
+            let Some(canon_file) =
+                self.resolve_contained_blob_path(VaultPathScope::ClassroomPhoto, &rel)?
+            else {
                 skipped_missing_count += 1;
                 continue;
-            }
-
-            let canon_root = match cached_canon_root {
-                Some(ref root) => root,
-                None => cached_canon_root.insert(fs::canonicalize(&photos_root)?),
             };
-            let canon_file = fs::canonicalize(&candidate)?;
-            if !canon_file.starts_with(canon_root) || canon_file == *canon_root {
-                return Err(VaultError::Validation(format!(
-                    "Refusing to offload path outside classroom_photos/photos/: '{rel}'"
-                )));
-            }
-
-            let file_len = meta.len();
+            let file_len = fs::symlink_metadata(&canon_file)?.len();
             match fs::remove_file(&canon_file) {
                 Ok(()) => {
                     offloaded_photo_count += 1;
@@ -944,17 +914,9 @@ fn count_unuploaded_local_photos(
 /// Returns `Some(file_bytes)` if `relative_path` is a valid non-symlink file inside
 /// `<vault>/classroom_photos/photos/`, or `None` if absent.
 fn photo_on_disk_bytes(vault_root: &Path, relative_path: &str) -> Option<u64> {
-    let (kind, clean_rel) = validate_classroom_photo_relative_path(relative_path).ok()?;
-    if kind != ClassroomMediaKind::Photo {
-        return None;
-    }
-    verify_ancestors_no_symlinks(vault_root, &clean_rel).ok()?;
-    let full = vault_root.join(&clean_rel);
-    let meta = fs::symlink_metadata(&full).ok()?;
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        return None;
-    }
-    Some(meta.len())
+    let canon_path =
+        resolve_existing_contained_file(vault_root, VaultPathScope::ClassroomPhoto, relative_path)?;
+    fs::symlink_metadata(canon_path).ok().map(|meta| meta.len())
 }
 
 /// Recursively sums byte lengths of all regular (non-symlink) files under `dir`, returning `0`

@@ -2,41 +2,24 @@
 //! atomic installation for both **Assets** (`assets/...`) and **Inbox** (`inbox/...`) files
 //! (`ADR-0015`).
 
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
-use crate::vault::sync::compute_file_sha256;
-use crate::vault::{
-    Vault, VaultError, VAULT_ASSETS_DIRNAME, VAULT_CLASSROOM_PHOTOS_DIRNAME, VAULT_INBOX_DIRNAME,
+pub use crate::vault::blob_store::{
+    validate_classroom_photo_relative_path, validate_sha256_hex, validate_vault_blob_relative_path,
+    verify_ancestors_no_symlinks, BlobKind, ClassroomMediaKind, CLASSROOM_MEDIA_AVATARS_SUBDIR,
+    CLASSROOM_MEDIA_COVERS_SUBDIR, CLASSROOM_MEDIA_ENROLMENTS_SUBDIR,
+    CLASSROOM_MEDIA_PHOTOS_SUBDIR,
 };
-
-pub const CLASSROOM_MEDIA_PHOTOS_SUBDIR: &str = "photos";
-pub const CLASSROOM_MEDIA_AVATARS_SUBDIR: &str = "avatars";
-pub const CLASSROOM_MEDIA_COVERS_SUBDIR: &str = "covers";
-pub const CLASSROOM_MEDIA_ENROLMENTS_SUBDIR: &str = "enrolments";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum BlobKind {
-    Asset,
-    Inbox,
-    ClassroomPhoto,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ClassroomMediaKind {
-    Photo,
-    Avatar,
-    Cover,
-    Enrolment,
-}
+use crate::vault::blob_store::{
+    resolve_existing_contained_file, BlobInstallOptions, StagedBlobInstall, VaultPathScope,
+};
+use crate::vault::sync::compute_file_sha256;
+use crate::vault::{Vault, VaultError, VAULT_INBOX_DIRNAME};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,213 +57,11 @@ impl BlobRetentionPolicy {
     }
 }
 
-/// Validates that `sha256` is a 64-character lowercase hexadecimal digest.
-pub fn validate_sha256_hex(sha256: &str) -> Result<(), VaultError> {
-    if sha256.len() != 64 || !sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return Err(VaultError::Validation(format!(
-            "Invalid SHA-256 hex digest: '{sha256}'"
-        )));
-    }
-    Ok(())
-}
-
-/// Validates that `relative_path` is strictly contained within `assets/`, `inbox/`, or
-/// `classroom_photos/` inside the Vault root, rejecting absolute paths, empty segments (`//`),
-/// `.`, `..`, backslashes, NUL bytes, whitespace-only segments, and malformed classroom media
-/// shapes before `Path::components()` normalization can mask them.
-pub fn validate_vault_blob_relative_path(
-    relative_path: &str,
-) -> Result<(BlobKind, PathBuf), VaultError> {
-    if relative_path.is_empty()
-        || relative_path.trim().is_empty()
-        || relative_path.contains('\\')
-        || relative_path.contains('\0')
-        || relative_path
-            .split('/')
-            .any(|seg| seg.is_empty() || seg.trim().is_empty() || seg == "." || seg == "..")
-    {
-        return Err(VaultError::Validation(format!(
-            "Invalid Vault blob relative path: '{relative_path}'"
-        )));
-    }
-
-    let mut clean = PathBuf::new();
-    let mut components = Path::new(relative_path).components();
-    let first = match components.next() {
-        Some(Component::Normal(p)) => p,
-        _ => {
-            return Err(VaultError::Validation(format!(
-                "Vault blob path must begin with assets/, inbox/, or classroom_photos/: '{relative_path}'"
-            )));
-        }
-    };
-
-    let kind = if first == VAULT_ASSETS_DIRNAME {
-        BlobKind::Asset
-    } else if first == VAULT_INBOX_DIRNAME {
-        BlobKind::Inbox
-    } else if first == VAULT_CLASSROOM_PHOTOS_DIRNAME {
-        BlobKind::ClassroomPhoto
-    } else {
-        return Err(VaultError::Validation(format!(
-            "Vault blob path must reside under assets/, inbox/, or classroom_photos/: '{relative_path}'"
-        )));
-    };
-    clean.push(first);
-
-    let mut sub_parts = Vec::new();
-    for comp in components {
-        match comp {
-            Component::Normal(part) => {
-                clean.push(part);
-                sub_parts.push(part);
-            }
-            _ => {
-                return Err(VaultError::Validation(format!(
-                    "Vault blob path contains disallowed path component: '{relative_path}'"
-                )));
-            }
-        }
-    }
-
-    if sub_parts.is_empty() {
-        return Err(VaultError::Validation(format!(
-            "Vault blob path must reference a file inside assets/, inbox/, or classroom_photos/: '{relative_path}'"
-        )));
-    }
-
-    if kind == BlobKind::ClassroomPhoto {
-        classify_classroom_media_subparts(&sub_parts, relative_path)?;
-    }
-
-    Ok((kind, clean))
-}
-
-/// Validates that `relative_path` matches one of the four strict Classroom Hub managed media
-/// shapes under `classroom_photos/`:
-/// - `classroom_photos/photos/<photo_id>/<filename>`
-/// - `classroom_photos/avatars/<student_id>/<token>/<filename>`
-/// - `classroom_photos/covers/<activity_id>/<token>/<filename>`
-/// - `classroom_photos/enrolments/<face_ref_id>/<filename>`
-pub fn validate_classroom_photo_relative_path(
-    relative_path: &str,
-) -> Result<(ClassroomMediaKind, PathBuf), VaultError> {
-    let (kind, clean) = validate_vault_blob_relative_path(relative_path)?;
-    if kind != BlobKind::ClassroomPhoto {
-        return Err(VaultError::Validation(format!(
-            "Classroom media path must reside under classroom_photos/: '{relative_path}'"
-        )));
-    }
-    let sub_parts: Vec<&std::ffi::OsStr> = clean
-        .components()
-        .skip(1)
-        .filter_map(|c| match c {
-            Component::Normal(part) => Some(part),
-            _ => None,
-        })
-        .collect();
-    let media_kind = classify_classroom_media_subparts(&sub_parts, relative_path)?;
-    Ok((media_kind, clean))
-}
-
-fn classify_classroom_media_subparts(
-    sub_parts: &[&std::ffi::OsStr],
-    relative_path: &str,
-) -> Result<ClassroomMediaKind, VaultError> {
-    match sub_parts.first().and_then(|s| s.to_str()) {
-        Some(CLASSROOM_MEDIA_PHOTOS_SUBDIR) if sub_parts.len() == 3 => {
-            Ok(ClassroomMediaKind::Photo)
-        }
-        Some(CLASSROOM_MEDIA_AVATARS_SUBDIR) if sub_parts.len() == 4 => {
-            Ok(ClassroomMediaKind::Avatar)
-        }
-        Some(CLASSROOM_MEDIA_COVERS_SUBDIR) if sub_parts.len() == 4 => {
-            Ok(ClassroomMediaKind::Cover)
-        }
-        Some(CLASSROOM_MEDIA_ENROLMENTS_SUBDIR) if sub_parts.len() == 3 => {
-            Ok(ClassroomMediaKind::Enrolment)
-        }
-        _ => Err(VaultError::Validation(format!(
-            "Invalid classroom_photos relative path shape: '{relative_path}'"
-        ))),
-    }
-}
-
-pub fn verify_ancestors_no_symlinks(
-    root: &Path,
-    relative_clean: &Path,
-) -> Result<(), VaultError> {
-    let mut current = root.to_path_buf();
-    for comp in relative_clean.components() {
-        current.push(comp);
-        match fs::symlink_metadata(&current) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(VaultError::Validation(format!(
-                        "Refusing to traverse symlink inside Vault blob path: {}",
-                        current.display()
-                    )));
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                // Path doesn't exist yet (will be created as regular directories/file).
-            }
-            Err(err) => return Err(VaultError::Io(err)),
-        }
-    }
-    Ok(())
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
-
-pub(in crate::vault) fn resolve_existing_contained_blob(
-    vault_root: &Path,
-    allowed_root: &Path,
-    expected_kind: BlobKind,
-    relative_path: &str,
-) -> Option<PathBuf> {
-    let Ok((kind, clean_rel)) = validate_vault_blob_relative_path(relative_path) else {
-        return None;
-    };
-    if kind != expected_kind {
-        return None;
-    }
-    if verify_ancestors_no_symlinks(vault_root, &clean_rel).is_err() {
-        return None;
-    }
-    let full = vault_root.join(&clean_rel);
-    let meta = fs::symlink_metadata(&full).ok()?;
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        return None;
-    }
-    let canon_root = fs::canonicalize(allowed_root).ok()?;
-    let canon_full = fs::canonicalize(&full).ok()?;
-    if canon_full.starts_with(&canon_root) && canon_full != canon_root {
-        Some(canon_full)
-    } else {
-        None
-    }
-}
-
 fn on_disk_classroom_blob_size_bytes(vault_root: &Path, relative_path: &str) -> u64 {
-    let classroom_root = vault_root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME);
-    resolve_existing_contained_blob(
-        vault_root,
-        &classroom_root,
-        BlobKind::ClassroomPhoto,
-        relative_path,
-    )
-    .and_then(|canon| fs::symlink_metadata(canon).ok())
-    .map(|meta| meta.len())
-    .unwrap_or(0)
+    resolve_existing_contained_file(vault_root, VaultPathScope::ClassroomMedia, relative_path)
+        .and_then(|canon| fs::symlink_metadata(canon).ok())
+        .map(|meta| meta.len())
+        .unwrap_or(0)
 }
 
 /// Shared read-only manifest query used by both [`Vault::list_recorded_blob_manifest`] and
@@ -558,22 +339,16 @@ impl Vault {
         let manifest = self.list_recorded_blob_manifest_with_policy(policy)?;
         let mut missing = Vec::new();
         for entry in manifest {
-            let Ok((_, clean_rel)) = validate_vault_blob_relative_path(&entry.relative_path) else {
+            let Ok((_, _)) = validate_vault_blob_relative_path(&entry.relative_path) else {
                 continue;
             };
-            let matches = if verify_ancestors_no_symlinks(&self.root, &clean_rel).is_err() {
-                false
-            } else {
-                let full_path = self.root.join(&clean_rel);
-                match fs::symlink_metadata(&full_path) {
-                    Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
-                        compute_file_sha256(&full_path)
-                            .ok()
-                            .is_some_and(|actual| actual == entry.sha256)
-                    }
-                    _ => false,
-                }
-            };
+            let matches = resolve_existing_contained_file(
+                &self.root,
+                VaultPathScope::AnyBlob,
+                &entry.relative_path,
+            )
+            .and_then(|canon_path| compute_file_sha256(&canon_path).ok())
+            .is_some_and(|actual| actual == entry.sha256);
             if !matches {
                 let mut entry = entry;
                 if entry.kind == BlobKind::ClassroomPhoto
@@ -597,7 +372,6 @@ impl Vault {
 
         // Check Assets first.
         {
-            let assets_root = self.root.join(VAULT_ASSETS_DIRNAME);
             let mut stmt = self.conn.prepare(
                 "SELECT relative_path FROM assets
                  WHERE kind != 'text'
@@ -609,7 +383,7 @@ impl Vault {
                 .collect::<Result<_, _>>()?;
             for rel in paths {
                 if let Some(found) =
-                    resolve_existing_contained_blob(&self.root, &assets_root, BlobKind::Asset, &rel)
+                    resolve_existing_contained_file(&self.root, VaultPathScope::Asset, &rel)
                 {
                     return Ok(Some(found));
                 }
@@ -618,7 +392,6 @@ impl Vault {
 
         // Check active Inbox manifest entries next.
         {
-            let inbox_root = self.root.join(VAULT_INBOX_DIRNAME);
             let mut stmt = self.conn.prepare(
                 "SELECT relative_path FROM sync_inbox_manifest
                  WHERE deleted = 0 AND sha256 = ?1",
@@ -629,7 +402,7 @@ impl Vault {
             for inbox_rel in paths {
                 let rel = format!("{VAULT_INBOX_DIRNAME}/{inbox_rel}");
                 if let Some(found) =
-                    resolve_existing_contained_blob(&self.root, &inbox_root, BlobKind::Inbox, &rel)
+                    resolve_existing_contained_file(&self.root, VaultPathScope::Inbox, &rel)
                 {
                     return Ok(Some(found));
                 }
@@ -638,7 +411,6 @@ impl Vault {
 
         // Check all four Classroom Hub managed media tables under `classroom_photos/`.
         {
-            let classroom_root = self.root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME);
             let classroom_queries = [
                 "SELECT relative_path FROM classroom_photos WHERE file_pruned = 0 AND content_sha256 = ?1",
                 "SELECT avatar_relative_path FROM students
@@ -654,10 +426,9 @@ impl Vault {
                     .query_map([sha256], |row| row.get(0))?
                     .collect::<Result<_, _>>()?;
                 for rel in paths {
-                    if let Some(found) = resolve_existing_contained_blob(
+                    if let Some(found) = resolve_existing_contained_file(
                         &self.root,
-                        &classroom_root,
-                        BlobKind::ClassroomPhoto,
+                        VaultPathScope::ClassroomMedia,
                         &rel,
                     ) {
                         return Ok(Some(found));
@@ -691,84 +462,15 @@ impl Vault {
         expected_sha256: &str,
         reader: &mut R,
     ) -> Result<PathBuf, VaultError> {
-        validate_sha256_hex(expected_sha256)?;
-        let (kind, clean_rel) = validate_vault_blob_relative_path(relative_path)?;
-        verify_ancestors_no_symlinks(&self.root, &clean_rel)?;
-
-        let allowed_root = match kind {
-            BlobKind::Asset => self.root.join(VAULT_ASSETS_DIRNAME),
-            BlobKind::Inbox => self.root.join(VAULT_INBOX_DIRNAME),
-            BlobKind::ClassroomPhoto => self.root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME),
-        };
-        fs::create_dir_all(&allowed_root)?;
-
-        let dest_path = self.root.join(&clean_rel);
-        let parent_dir = dest_path.parent().ok_or_else(|| {
-            VaultError::Validation(format!("Invalid blob destination path: '{relative_path}'"))
-        })?;
-        fs::create_dir_all(parent_dir)?;
-
-        // Canonical containment check on parent directory before writing temp file.
-        let canon_allowed = fs::canonicalize(&allowed_root)?;
-        let canon_parent = fs::canonicalize(parent_dir)?;
-        if !canon_parent.starts_with(&canon_allowed) {
-            return Err(VaultError::Validation(format!(
-                "Blob path escapes allowed directory: '{relative_path}'"
-            )));
-        }
-
-        // Hidden dot-prefixed temp file so Inbox scanner (`ADR-0008`) ignores in-flight writes.
-        let tmp_name = format!(".cubby-blob-{}.tmp", Uuid::new_v4());
-        let tmp_path = canon_parent.join(tmp_name);
-
-        let write_result = (|| -> Result<String, VaultError> {
-            let mut tmp_file = File::create(&tmp_path)?;
-            let mut hasher = Sha256::new();
-            let mut buf = [0u8; 64 * 1024];
-            loop {
-                let n = reader.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-                tmp_file.write_all(&buf[..n])?;
-            }
-            tmp_file.sync_all()?;
-            Ok(hex_lower(&hasher.finalize()))
-        })();
-
-        let actual_sha = match write_result {
-            Ok(sha) => sha,
-            Err(err) => {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(err);
-            }
-        };
-
-        if actual_sha != expected_sha256 {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(VaultError::Validation(format!(
-                "SHA-256 mismatch for blob '{relative_path}': expected {expected_sha256}, got {actual_sha}"
-            )));
-        }
-
-        let final_path = canon_parent.join(
-            dest_path
-                .file_name()
-                .ok_or_else(|| VaultError::Validation("Missing blob filename".to_string()))?,
-        );
-        if let Err(err) = fs::rename(&tmp_path, &final_path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(VaultError::Io(err));
-        }
-
-        // For Inbox blobs, align sync_inbox_manifest mtime_ms with the installed file's mtime so
-        // the next `refresh_local_inbox_manifest()` does not re-hash or emit a spurious update!
-        if kind == BlobKind::Inbox {
-            let _ = self.hydrate_inbox_manifest_blob(relative_path, expected_sha256, &final_path);
-        }
-
-        Ok(final_path)
+        let mut staged = StagedBlobInstall::begin(
+            &self.root,
+            relative_path,
+            expected_sha256,
+            BlobInstallOptions::default(),
+        )?;
+        staged.write_reader(reader)?;
+        let installed = staged.finish(Some(self))?;
+        Ok(installed.path)
     }
 
     /// Updates `sync_inbox_manifest.mtime_ms` (>= 0) and `size_bytes` for a newly installed

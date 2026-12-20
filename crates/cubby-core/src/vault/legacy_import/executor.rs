@@ -5,13 +5,12 @@ use std::path::Path;
 use chrono::Utc;
 use rusqlite::{params, TransactionBehavior};
 
+use crate::vault::blob_store::{prepare_contained_destination, VaultPathScope};
 use crate::vault::classroom_media::ClassroomMediaTarget;
 use crate::vault::fieldnotes::seed_starter_report_sections_in_tx;
 use crate::vault::legacy_import::planner::{LegacyImportPlan, PlannedFaceReferenceKind};
 use crate::vault::legacy_import::LegacyImportResult;
-use crate::vault::sync::{
-    compute_file_sha256, validate_classroom_photo_relative_path, verify_ancestors_no_symlinks,
-};
+use crate::vault::sync::compute_file_sha256;
 use crate::vault::{Vault, VaultError};
 
 struct StagedFile {
@@ -35,35 +34,12 @@ fn stage_media_file(
     let expected_size = source_meta.len();
 
     let relative_path = target.build_relative_path(safe_filename)?;
-    let (_, clean_rel) = validate_classroom_photo_relative_path(&relative_path)?;
-    verify_ancestors_no_symlinks(vault.root(), &clean_rel)?;
-
-    let classroom_root = vault.classroom_photos_dir();
-    fs::create_dir_all(&classroom_root)?;
-    let dest_path = vault.root().join(&clean_rel);
-    let parent_dir = dest_path.parent().ok_or_else(|| {
-        VaultError::Validation(format!(
-            "Invalid classroom media destination path: '{relative_path}'"
-        ))
-    })?;
-    fs::create_dir_all(parent_dir)?;
-
-    let canon_root = fs::canonicalize(&classroom_root)?;
-    let canon_parent = fs::canonicalize(parent_dir)?;
-    if !canon_parent.starts_with(&canon_root) || canon_parent == canon_root {
-        return Err(VaultError::Validation(format!(
-            "Classroom media destination escapes classroom_photos/: '{relative_path}'"
-        )));
-    }
-
-    let canonical_dest = canon_parent.join(safe_filename);
-    if let Ok(meta) = fs::symlink_metadata(&canonical_dest) {
-        if meta.file_type().is_symlink() {
-            return Err(VaultError::Validation(format!(
-                "Refusing to overwrite symlink at classroom media path: '{relative_path}'"
-            )));
-        }
-    }
+    let canonical_dest = prepare_contained_destination(
+        vault.root(),
+        VaultPathScope::ClassroomMedia,
+        &relative_path,
+    )?
+    .into_final_path();
 
     fs::copy(source_path, &canonical_dest)?;
     // Record immediately so any subsequent error cleans it up.

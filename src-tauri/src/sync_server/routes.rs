@@ -14,7 +14,7 @@
 //! - `GET  /v1/sync/office-print-pdfs/{asset_id}` (Bearer auth; streaming cached Office PDF download)
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -30,19 +30,16 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use cubby_core::vault::trash::TrashAdapter;
 use cubby_core::vault::{
-    compute_file_sha256, encode_bootstrap_frame_header, validate_sha256_hex,
-    validate_vault_blob_relative_path, verify_ancestors_no_symlinks, BlobKind,
-    BlobUploadResponse, BootstrapManifest, HandshakeRequest, HandshakeResponse, PairRequest,
-    PairResponse, RemoteApplyContext, SyncErrorResponse, SyncOpsPullResponse, SyncOpsPushRequest,
-    SyncOpsPushResponse, Vault, SYNC_PROTOCOL_VERSION, VAULT_ASSETS_DIRNAME,
-    VAULT_CLASSROOM_PHOTOS_DIRNAME, VAULT_INBOX_DIRNAME,
+    compute_file_sha256, encode_bootstrap_frame_header, resolve_contained_file,
+    validate_sha256_hex, BlobInstallError, BlobInstallOptions, BlobUploadResponse,
+    BootstrapManifest, HandshakeRequest, HandshakeResponse, PairRequest, PairResponse,
+    RemoteApplyContext, StagedBlobInstall, SyncErrorResponse, SyncOpsPullResponse,
+    SyncOpsPushRequest, SyncOpsPushResponse, TempFileGuard, Vault, VaultError, VaultPathScope,
+    SYNC_PROTOCOL_VERSION,
 };
 use futures_util::Stream;
 use futures_util::StreamExt;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
-use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
@@ -173,35 +170,12 @@ impl FromRequestParts<SyncServerState> for RequirePeerAuth {
     }
 }
 
-/// RAII temp-file cleanup guard ensuring interrupted/failed transfers never leave stray files.
-struct TempFileDropGuard {
-    path: Option<PathBuf>,
-}
-
-impl TempFileDropGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    fn disarm(&mut self) {
-        self.path = None;
-    }
-}
-
-impl Drop for TempFileDropGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
 /// Stream wrapper yielding an initial in-memory header chunk followed by a file `ReaderStream`,
 /// deleting the temporary snapshot file as soon as the stream completes or is dropped mid-transfer.
 struct BootstrapFrameStream {
     header: Option<Bytes>,
     file_stream: ReaderStream<tokio::fs::File>,
-    _cleanup: TempFileDropGuard,
+    _cleanup: TempFileGuard,
 }
 
 impl Stream for BootstrapFrameStream {
@@ -395,7 +369,7 @@ async fn handle_bootstrap(
                 .map_err(|e| ApiError::internal(format!("Failed to create sync dir: {e}")))?;
             let tmp_snap_path =
                 sync_cfg_dir.join(format!(".bootstrap-snap-{}.db", Uuid::new_v4()));
-            let mut guard = TempFileDropGuard::new(tmp_snap_path.clone());
+            let mut guard = TempFileGuard::new(tmp_snap_path.clone());
 
             let mut vault = open_server_vault(&state_clone)?;
             let meta = vault
@@ -430,7 +404,7 @@ async fn handle_bootstrap(
         .await
         .map_err(|e| ApiError::internal(format!("Bootstrap task panicked: {e}")))??;
 
-    let cleanup_guard = TempFileDropGuard::new(tmp_snap_path.clone());
+    let cleanup_guard = TempFileGuard::new(tmp_snap_path.clone());
     let tokio_file = tokio::fs::File::open(&tmp_snap_path)
         .await
         .map_err(|e| ApiError::internal(format!("Failed to open bootstrap snapshot: {e}")))?;
@@ -619,37 +593,20 @@ async fn handle_head_blob(
     let requested_path = query.path;
     let found = tokio::task::spawn_blocking(move || {
         if let Some(rel_path) = requested_path {
-            let (kind, clean_rel) = validate_vault_blob_relative_path(&rel_path)
-                .map_err(|e| ApiError::bad_request("invalid_path", e.to_string()))?;
-            verify_ancestors_no_symlinks(&state_clone.vault_root, &clean_rel)
-                .map_err(|e| ApiError::bad_request("invalid_path", e.to_string()))?;
-
-            let allowed_root = match kind {
-                BlobKind::Asset => state_clone.vault_root.join(VAULT_ASSETS_DIRNAME),
-                BlobKind::Inbox => state_clone.vault_root.join(VAULT_INBOX_DIRNAME),
-                BlobKind::ClassroomPhoto => {
-                    state_clone.vault_root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME)
-                }
-            };
-            let full = state_clone.vault_root.join(&clean_rel);
-            let Ok(meta) = fs::symlink_metadata(&full) else {
+            let Some(canon_full) = resolve_contained_file(
+                &state_clone.vault_root,
+                VaultPathScope::AnyBlob,
+                &rel_path,
+            )
+            .map_err(|e| match e {
+                VaultError::Validation(msg) => ApiError::bad_request("invalid_path", msg),
+                other => ApiError::internal(format!("Failed to resolve blob path: {other}")),
+            })?
+            else {
                 return Ok::<_, ApiError>(None);
             };
-            if !meta.is_file() || meta.file_type().is_symlink() {
-                return Ok(None);
-            }
-            let Ok(canon_allowed) = fs::canonicalize(&allowed_root) else {
-                return Ok(None);
-            };
-            let Ok(canon_full) = fs::canonicalize(&full) else {
-                return Ok(None);
-            };
-            if !canon_full.starts_with(&canon_allowed) || canon_full == canon_allowed {
-                return Err(ApiError::bad_request(
-                    "invalid_path",
-                    format!("Blob path escapes allowed Vault directory: '{rel_path}'"),
-                ));
-            }
+            let meta = fs::symlink_metadata(&canon_full)
+                .map_err(|e| ApiError::internal(format!("Failed to stat blob: {e}")))?;
             let actual_sha = compute_file_sha256(&canon_full)
                 .map_err(|e| ApiError::internal(format!("Failed to hash blob: {e}")))?;
             if actual_sha == sha_clone {
@@ -751,6 +708,28 @@ struct PutBlobQuery {
     path: Option<String>,
 }
 
+fn map_blob_install_error(err: BlobInstallError) -> ApiError {
+    match err {
+        BlobInstallError::InvalidSha256(msg) => ApiError::bad_request("invalid_sha256", msg),
+        BlobInstallError::InvalidPath(msg) => ApiError::bad_request("invalid_path", msg),
+        BlobInstallError::SizeLimitExceeded { .. } => ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "blob_too_large",
+            err.to_string(),
+        ),
+        BlobInstallError::SizeMismatch { .. } => {
+            ApiError::bad_request("incomplete_upload", err.to_string())
+        }
+        BlobInstallError::Sha256Mismatch { .. } => {
+            ApiError::bad_request("sha256_mismatch", err.to_string())
+        }
+        BlobInstallError::Io(e) => ApiError::internal(format!("Blob I/O error: {e}")),
+        BlobInstallError::Hydration(e) => {
+            ApiError::internal(format!("Failed to hydrate Inbox manifest: {e}"))
+        }
+    }
+}
+
 async fn handle_put_blob(
     State(state): State<SyncServerState>,
     RequirePeerAuth(_peer): RequirePeerAuth,
@@ -759,9 +738,6 @@ async fn handle_put_blob(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<BlobUploadResponse>, ApiError> {
-    validate_sha256_hex(&expected_sha256)
-        .map_err(|e| ApiError::bad_request("invalid_sha256", e.to_string()))?;
-
     let relative_path = query
         .path
         .or_else(|| {
@@ -781,41 +757,27 @@ async fn handle_put_blob(
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
-    if let Some(len) = expected_content_len {
-        if len > state.max_blob_upload_bytes {
-            return Err(ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "blob_too_large",
-                format!(
-                    "Blob exceeds maximum upload limit ({} bytes)",
-                    state.max_blob_upload_bytes
-                ),
-            ));
-        }
-    }
 
-    let (kind, clean_rel) = validate_vault_blob_relative_path(&relative_path)
-        .map_err(|e| ApiError::bad_request("invalid_path", e.to_string()))?;
-
-    // Validate symlink safety and prepare destination parent directory synchronously.
     let vault_root = state.vault_root.clone();
-    let clean_rel_clone = clean_rel.clone();
-    let rel_for_err = relative_path.clone();
-    let (tmp_path, final_path) = tokio::task::spawn_blocking(move || {
-        prepare_blob_upload_paths(&vault_root, kind, &clean_rel_clone, &rel_for_err)
+    let rel_for_begin = relative_path.clone();
+    let sha_for_begin = expected_sha256.clone();
+    let max_bytes = state.max_blob_upload_bytes;
+    let staged = tokio::task::spawn_blocking(move || {
+        StagedBlobInstall::begin(
+            &vault_root,
+            &rel_for_begin,
+            &sha_for_begin,
+            BlobInstallOptions {
+                max_bytes: Some(max_bytes),
+                expected_bytes: expected_content_len,
+            },
+        )
+        .map_err(map_blob_install_error)
     })
     .await
     .map_err(|e| ApiError::internal(format!("Prepare blob upload task panicked: {e}")))??;
 
-    // RAII guard guarantees temp file is ALWAYS deleted on disconnect, EOF, tamper, or panic.
-    let mut cleanup_guard = TempFileDropGuard::new(tmp_path.clone());
-
-    let mut tmp_file = tokio::fs::File::create(&tmp_path)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to create upload temp file: {e}")))?;
-
-    let mut hasher = Sha256::new();
-    let mut total_bytes: u64 = 0;
+    let mut staged = Some(staged);
     let mut stream = body.into_data_stream();
 
     while let Some(chunk_res) = stream.next().await {
@@ -825,147 +787,32 @@ async fn handle_put_blob(
                 format!("Blob upload interrupted before completion: {e}"),
             )
         })?;
-        total_bytes = total_bytes.saturating_add(chunk.len() as u64);
-        if total_bytes > state.max_blob_upload_bytes {
-            return Err(ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "blob_too_large",
-                format!(
-                    "Blob exceeds maximum upload limit ({} bytes)",
-                    state.max_blob_upload_bytes
-                ),
-            ));
-        }
-        hasher.update(&chunk);
-        tmp_file
-            .write_all(&chunk)
-            .await
-            .map_err(|e| ApiError::internal(format!("Failed writing upload temp file: {e}")))?;
-    }
-
-    if let Some(expected_len) = expected_content_len {
-        if total_bytes != expected_len {
-            return Err(ApiError::bad_request(
-                "incomplete_upload",
-                format!(
-                    "Upload truncated: expected {expected_len} bytes, received {total_bytes} bytes"
-                ),
-            ));
-        }
-    }
-
-    tmp_file
-        .flush()
+        let mut active = staged.take().expect("staged blob install present");
+        let (active, write_res) = tokio::task::spawn_blocking(move || {
+            let res = active.write_chunk(&chunk).map_err(map_blob_install_error);
+            (active, res)
+        })
         .await
-        .map_err(|e| ApiError::internal(format!("Failed flushing upload temp file: {e}")))?;
-    tmp_file
-        .sync_all()
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed syncing upload temp file: {e}")))?;
-    drop(tmp_file);
-
-    let actual_sha256 = hex_lower(&hasher.finalize());
-    let sha_matches: bool = actual_sha256
-        .as_bytes()
-        .ct_eq(expected_sha256.as_bytes())
-        .into();
-    if !sha_matches {
-        return Err(ApiError::bad_request(
-            "sha256_mismatch",
-            format!(
-                "SHA-256 mismatch for blob '{relative_path}': expected {expected_sha256}, got {actual_sha256}"
-            ),
-        ));
+        .map_err(|e| ApiError::internal(format!("Write blob upload chunk task panicked: {e}")))?;
+        staged = Some(active);
+        write_res?;
     }
 
-    // Re-check ancestor/leaf symlink containment immediately before atomic rename.
-    let vault_root_recheck = state.vault_root.clone();
-    let clean_rel_recheck = clean_rel.clone();
-    tokio::task::spawn_blocking(move || {
-        verify_ancestors_no_symlinks(&vault_root_recheck, &clean_rel_recheck)
-            .map_err(|e| ApiError::bad_request("invalid_path", e.to_string()))
+    let state_clone = state.clone();
+    let active = staged.take().expect("staged blob install present");
+    let installed = tokio::task::spawn_blocking(move || {
+        active
+            .finish_with_inbox_vault(|| open_server_vault(&state_clone).map_err(|e| e.message))
+            .map_err(map_blob_install_error)
     })
     .await
-    .map_err(|e| ApiError::internal(format!("Blob recheck task panicked: {e}")))??;
-
-    tokio::fs::rename(&tmp_path, &final_path)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to finalize uploaded blob: {e}")))?;
-    cleanup_guard.disarm();
-
-    // Hydrate `sync_inbox_manifest` mtime_ms >= 0 when an Inbox blob finishes installing so
-    // `refresh_local_inbox_manifest()` recognizes the file as hydrated without re-hashing.
-    if kind == BlobKind::Inbox {
-        let state_clone = state.clone();
-        let rel_clone = relative_path.clone();
-        let sha_clone = expected_sha256.clone();
-        let final_clone = final_path.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(vault) = open_server_vault(&state_clone) {
-                let _ = vault.hydrate_inbox_manifest_blob(&rel_clone, &sha_clone, &final_clone);
-            }
-        })
-        .await;
-    }
+    .map_err(|e| ApiError::internal(format!("Finalize blob upload task panicked: {e}")))??;
 
     Ok(Json(BlobUploadResponse {
-        sha256: expected_sha256,
-        relative_path,
-        size_bytes: total_bytes,
+        sha256: installed.sha256,
+        relative_path: installed.relative_path,
+        size_bytes: installed.bytes_written,
     }))
-}
-
-fn prepare_blob_upload_paths(
-    vault_root: &Path,
-    kind: BlobKind,
-    clean_rel: &Path,
-    raw_rel: &str,
-) -> Result<(PathBuf, PathBuf), ApiError> {
-    verify_ancestors_no_symlinks(vault_root, clean_rel)
-        .map_err(|e| ApiError::bad_request("invalid_path", e.to_string()))?;
-
-    let allowed_root = match kind {
-        BlobKind::Asset => vault_root.join(VAULT_ASSETS_DIRNAME),
-        BlobKind::Inbox => vault_root.join(VAULT_INBOX_DIRNAME),
-        BlobKind::ClassroomPhoto => vault_root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME),
-    };
-    fs::create_dir_all(&allowed_root)
-        .map_err(|e| ApiError::internal(format!("Failed to create blob root directory: {e}")))?;
-
-    let dest_path = vault_root.join(clean_rel);
-    let parent_dir = dest_path
-        .parent()
-        .ok_or_else(|| ApiError::bad_request("invalid_path", format!("Invalid path: {raw_rel}")))?;
-    fs::create_dir_all(parent_dir)
-        .map_err(|e| ApiError::internal(format!("Failed to create blob parent directory: {e}")))?;
-
-    let canon_allowed = fs::canonicalize(&allowed_root)
-        .map_err(|e| ApiError::internal(format!("Failed to canonicalize blob root: {e}")))?;
-    let canon_parent = fs::canonicalize(parent_dir)
-        .map_err(|e| ApiError::internal(format!("Failed to canonicalize blob parent: {e}")))?;
-    if !canon_parent.starts_with(&canon_allowed) {
-        return Err(ApiError::bad_request(
-            "invalid_path",
-            format!("Blob path escapes allowed directory: '{raw_rel}'"),
-        ));
-    }
-
-    let filename = dest_path.file_name().ok_or_else(|| {
-        ApiError::bad_request("invalid_path", format!("Missing filename in path: {raw_rel}"))
-    })?;
-    let tmp_path = canon_parent.join(format!(".cubby-upload-{}.tmp", Uuid::new_v4()));
-    let final_path = canon_parent.join(filename);
-    Ok((tmp_path, final_path))
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }
 
 async fn handle_print_provisioning(

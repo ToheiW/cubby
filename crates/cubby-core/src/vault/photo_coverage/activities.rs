@@ -507,8 +507,13 @@ impl Vault {
         let existing = self.get_photo_activity(activity_id)?;
         let old_cover = existing.cover_relative_path.clone();
 
-        let (_media, updated) =
-            self.copy_activity_cover_with_rollback(activity_id, source_path, |vault, media| {
+        let (_media, updated) = self.copy_and_verify_classroom_media_with_rollback(
+            source_path,
+            ClassroomMediaTarget::Cover {
+                activity_id: activity_id.to_string(),
+                token: Uuid::new_v4().to_string(),
+            },
+            |vault, media| {
                 let now = Utc::now().to_rfc3339();
                 vault.conn.execute(
                     "UPDATE photo_activities

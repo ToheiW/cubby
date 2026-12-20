@@ -7,8 +7,8 @@ use cubby_core::vault::trash::SoftDeleteTrashAdapter;
 use cubby_core::vault::{
     decode_bootstrap_manifest_json, install_bootstrap_snapshot_for_device_with_trash,
     parse_bootstrap_frame_prefix, BlobKind, BlobManifestEntry, BlobRetentionPolicy,
-    BootstrapManifest, HandshakeResponse, OversizedInboxWarning, MAX_BOOTSTRAP_HEADER_BYTES,
-    VAULT_DB_FILENAME, VAULT_INBOX_DIRNAME,
+    BootstrapManifest, HandshakeResponse, OversizedInboxWarning, TempFileGuard,
+    MAX_BOOTSTRAP_HEADER_BYTES, VAULT_DB_FILENAME, VAULT_INBOX_DIRNAME,
 };
 use futures_util::StreamExt;
 use reqwest::Client;
@@ -24,7 +24,7 @@ use super::blobs::{download_and_install_blobs, filter_unhydrated_blobs};
 use super::{
     check_cancelled, classify_reqwest_error, emit_progress, hex_lower, map_http_error,
     map_oversized_warnings, run_cancellable, u32_saturating, SyncCancellationToken,
-    SyncProgressCallback, TempFileGuard,
+    SyncProgressCallback,
 };
 
 pub(super) struct LocalVaultHandshakeState {

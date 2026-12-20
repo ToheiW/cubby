@@ -16,7 +16,7 @@ use crate::vault::fieldnotes::{
     seed_starter_report_sections_in_tx, LearningDomain, ListMonthlyReportsFilter,
     ListObservationsFilter, MonthlyReport, Observation, ReportSection,
 };
-use crate::vault::{Vault, VaultError};
+use crate::vault::{ClassroomMediaTarget, Vault, VaultError};
 
 pub const DEFAULT_COVERAGE_RADAR_TARGET: i64 = 3;
 pub const DEFAULT_STUDENT_AVATAR_COLOR: &str = "blue";
@@ -1128,8 +1128,13 @@ impl Vault {
         let existing = self.get_student(student_id)?;
         let old_avatar_path = existing.avatar_relative_path.clone();
 
-        let (_media, updated) =
-            self.copy_student_avatar_with_rollback(student_id, source_path, |vault, media| {
+        let (_media, updated) = self.copy_and_verify_classroom_media_with_rollback(
+            source_path,
+            ClassroomMediaTarget::Avatar {
+                student_id: student_id.to_string(),
+                token: Uuid::new_v4().to_string(),
+            },
+            |vault, media| {
                 let now = Utc::now().to_rfc3339();
                 vault.conn.execute(
                     "UPDATE students

@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::mcp::base64;
 use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolContent, ToolDefinition};
 use crate::quicklook::QuickLookThumbnailer;
-use crate::vault::{detect_mime_and_kind, AssetKind, Vault, VaultError, VAULT_ASSETS_DIRNAME};
+use crate::vault::{detect_mime_and_kind, AssetKind, Vault, VaultError, VaultPathScope};
 
 pub const DEFAULT_MAX_CHARS: usize = 16_000;
 const MAX_ALLOWED_CHARS: usize = 200_000;
@@ -221,7 +221,9 @@ fn resolve_asset_target(vault: &Vault, asset_id: &str) -> Result<ResolvedTarget,
         )));
     };
 
-    let canonical_path = validate_contained_asset_path(vault, relative_path)?;
+    let canonical_path = vault
+        .resolve_contained_blob_path(VaultPathScope::Asset, relative_path)?
+        .ok_or_else(|| VaultError::AssetFileMissing(vault.root().join(relative_path)))?;
     let meta = fs::metadata(&canonical_path)?;
     let filename = asset
         .filename
@@ -255,61 +257,6 @@ fn resolve_asset_target(vault: &Vault, asset_id: &str) -> Result<ResolvedTarget,
         kind: asset.kind,
         size_bytes: meta.len(),
     })
-}
-
-fn validate_contained_asset_path(vault: &Vault, relative_path: &str) -> Result<PathBuf, VaultError> {
-    if relative_path.is_empty()
-        || relative_path.starts_with('/')
-        || relative_path.contains('\\')
-        || relative_path.contains('\0')
-    {
-        return Err(VaultError::Validation(format!(
-            "Invalid Asset relative path: {relative_path}"
-        )));
-    }
-
-    let mut clean = PathBuf::new();
-    for comp in Path::new(relative_path).components() {
-        match comp {
-            Component::Normal(part) => clean.push(part),
-            _ => {
-                return Err(VaultError::Validation(format!(
-                    "Asset file path must stay inside vault/assets/: {relative_path}"
-                )));
-            }
-        }
-    }
-
-    let assets_dir = vault.root().join(VAULT_ASSETS_DIRNAME);
-    if !assets_dir.is_dir() {
-        return Err(VaultError::AssetFileMissing(vault.root().join(&clean)));
-    }
-
-    let candidate = vault.root().join(&clean);
-    let symlink_meta = match fs::symlink_metadata(&candidate) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(VaultError::AssetFileMissing(candidate));
-        }
-        Err(err) => return Err(VaultError::Io(err)),
-    };
-
-    if symlink_meta.file_type().is_symlink() || !symlink_meta.is_file() {
-        return Err(VaultError::Validation(format!(
-            "Asset path must point to a regular file inside vault/assets/: {relative_path}"
-        )));
-    }
-
-    let canonical_assets = fs::canonicalize(&assets_dir)?;
-    let canonical_candidate = fs::canonicalize(&candidate)?;
-    if !canonical_candidate.starts_with(&canonical_assets) || canonical_candidate == canonical_assets
-    {
-        return Err(VaultError::Validation(format!(
-            "Asset path escapes vault/assets/: {relative_path}"
-        )));
-    }
-
-    Ok(canonical_candidate)
 }
 
 fn generate_bounded_quicklook_png(

@@ -274,8 +274,12 @@ impl Vault {
         face_box.validate()?;
 
         let ref_id = Uuid::new_v4().to_string();
-        let (_media, reference) =
-            self.copy_face_enrolment_with_rollback(&ref_id, source_path, |vault, media| {
+        let (_media, reference) = self.copy_and_verify_classroom_media_with_rollback(
+            source_path,
+            ClassroomMediaTarget::Enrolment {
+                face_ref_id: ref_id.clone(),
+            },
+            |vault, media| {
                 let now = Utc::now().to_rfc3339();
                 vault.conn.execute(
                     "INSERT INTO face_references (

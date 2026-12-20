@@ -1,5 +1,6 @@
 mod asset_groups;
 mod assets;
+pub mod blob_store;
 mod bundle;
 mod calendar;
 mod class_pulse;
@@ -54,6 +55,12 @@ pub use assets::{
     Asset, AssetFilterKind, AssetKind, BulkUpdateAssetMetadataInput, CreateFileAssetFromBytesInput,
     CreateTextAssetInput, ImportAssetsResult, ImportFileAssetsInput, ListAssetsInput,
     UpdateAssetInput, MAX_GENERATED_ASSET_BYTES,
+};
+pub use blob_store::{
+    classroom_media_subspace_root, prepare_contained_destination, resolve_contained_file,
+    resolve_existing_contained_file, validate_scoped_vault_path, BlobInstallError,
+    BlobInstallOptions, InstalledBlob, PreparedBlobDestination, StagedBlobInstall, TempFileGuard,
+    ValidatedVaultPath, VaultPathScope,
 };
 pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
 pub use classroom_media::{

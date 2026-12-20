@@ -7,22 +7,18 @@
 //! pointers, and IoU-keyed rejections/dismissals.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs;
 use std::sync::{Arc, Mutex};
 
 use cubby_core::face_inference::COREML_FACE_MODEL_ID;
 use cubby_core::face_matcher::{
     bbox_iou, GalleryAdmission, IOU_MATCH, MIN_REF_SCORE, MIN_REF_SHARPNESS, MIN_REF_WIDTH,
 };
-use cubby_core::vault::sync::{
-    validate_classroom_photo_relative_path, verify_ancestors_no_symlinks, ClassroomMediaKind,
-    CLASSROOM_MEDIA_ENROLMENTS_SUBDIR, CLASSROOM_MEDIA_PHOTOS_SUBDIR,
-};
 use cubby_core::vault::{
     ActivityFaceJobProgress, AddFaceDismissalInput, AddFaceRejectionInput,
     AddPhotoFaceReferenceInput, DetectedFaceObservation, FaceCache, LocalFaceJob,
     LocalFaceJobStatus, NormalizedFaceBox, PhotoTagSource, RecordPhotoAnalysisInput,
     StoreEnrolmentEmbeddingInput, UpsertLocalFaceJobInput, UpsertPhotoTagInput, Vault,
+    VaultPathScope,
 };
 
 use crate::classroom::u32_saturating;
@@ -300,32 +296,11 @@ pub struct MobileFaceCacheReconcileResult {
 fn resolve_inference_media_path(
     vault: &Vault,
     relative_path: &str,
-    expected_kind: ClassroomMediaKind,
+    scope: VaultPathScope,
 ) -> Option<String> {
-    let (media_kind, clean_rel) = validate_classroom_photo_relative_path(relative_path).ok()?;
-    if media_kind != expected_kind {
-        return None;
-    }
-    if verify_ancestors_no_symlinks(vault.root(), &clean_rel).is_err() {
-        return None;
-    }
-    let candidate = vault.root().join(&clean_rel);
-    let meta = fs::symlink_metadata(&candidate).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    let subspace = match expected_kind {
-        ClassroomMediaKind::Photo => CLASSROOM_MEDIA_PHOTOS_SUBDIR,
-        ClassroomMediaKind::Enrolment => CLASSROOM_MEDIA_ENROLMENTS_SUBDIR,
-        ClassroomMediaKind::Avatar | ClassroomMediaKind::Cover => return None,
-    };
-    let subspace_root = vault.root().join("classroom_photos").join(subspace);
-    let canon_root = fs::canonicalize(&subspace_root).ok()?;
-    let canon_file = fs::canonicalize(&candidate).ok()?;
-    if !canon_file.starts_with(&canon_root) || canon_file == canon_root {
-        return None;
-    }
-    Some(canon_file.to_string_lossy().into_owned())
+    vault
+        .resolve_existing_contained_blob_path(scope, relative_path)
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 fn ensure_compatible_model(
@@ -479,7 +454,7 @@ pub fn prepare_activity_face_analysis(
                         if let Some(local_file_path) = resolve_inference_media_path(
                             vault,
                             rel_path,
-                            ClassroomMediaKind::Enrolment,
+                            VaultPathScope::FaceEnrolment,
                         ) {
                             missing.push(MobilePendingReferenceTarget::Enrolment {
                                 face_reference_id: fref.id,
@@ -510,7 +485,7 @@ pub fn prepare_activity_face_analysis(
                             if let Some(local_file_path) = resolve_inference_media_path(
                                 vault,
                                 &photo.relative_path,
-                                ClassroomMediaKind::Photo,
+                                VaultPathScope::ClassroomPhoto,
                             ) {
                                 missing.push(MobilePendingReferenceTarget::Photo {
                                     face_reference_id: fref.id,
@@ -538,7 +513,7 @@ pub fn prepare_activity_face_analysis(
             .into_iter()
             .map(|pid| {
                 let local_file_path = rel_path_by_id.get(&pid).and_then(|rel_path| {
-                    resolve_inference_media_path(vault, rel_path, ClassroomMediaKind::Photo)
+                    resolve_inference_media_path(vault, rel_path, VaultPathScope::ClassroomPhoto)
                 });
                 MobilePendingPhotoTarget {
                     photo_id: pid,

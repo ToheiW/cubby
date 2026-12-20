@@ -17,9 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cubby_core::vault::{
-    BlobKind, BlobRetentionPolicy, HandshakeRequest, HandshakeResponse, OversizedInboxWarning,
-    PairRequest, PairResponse, RemoteApplyContext, SyncErrorResponse, SyncOpsPullResponse,
-    SyncOpsPushRequest, SyncOpsPushResponse, OVERSIZED_INBOX_WARNING_BYTES,
+    resolve_existing_contained_file, BlobKind, BlobRetentionPolicy, HandshakeRequest,
+    HandshakeResponse, OversizedInboxWarning, PairRequest, PairResponse, RemoteApplyContext,
+    SyncErrorResponse, SyncOpsPullResponse, SyncOpsPushRequest, SyncOpsPushResponse,
+    VaultPathScope, OVERSIZED_INBOX_WARNING_BYTES,
 };
 use reqwest::{Client, Response, StatusCode};
 use tokio::sync::Notify;
@@ -88,29 +89,6 @@ impl SyncCancellationToken {
 #[uniffi::export(with_foreign)]
 pub trait SyncProgressCallback: Send + Sync {
     fn on_progress(&self, progress: SyncProgress);
-}
-
-/// RAII temp-file cleanup guard ensuring interrupted/cancelled transfers never leave stray files.
-pub(super) struct TempFileGuard {
-    path: Option<PathBuf>,
-}
-
-impl TempFileGuard {
-    pub(super) fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    pub(super) fn disarm(&mut self) {
-        self.path = None;
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_file(path);
-        }
-    }
 }
 
 pub(super) fn hex_lower(bytes: &[u8]) -> String {
@@ -596,9 +574,12 @@ impl PeerSyncClient {
 
         // 3a. Server explicitly requested these Inbox blobs.
         for needed in &push_resp.inbox_result.needed_blobs {
-            let local_abs = vault_root.join(&needed.vault_relative_path);
-            if let Ok(meta) = fs::symlink_metadata(&local_abs) {
-                if meta.is_file() && !meta.file_type().is_symlink() {
+            if let Some(local_abs) = resolve_existing_contained_file(
+                &vault_root,
+                VaultPathScope::AnyBlob,
+                &needed.vault_relative_path,
+            ) {
+                if let Ok(meta) = fs::symlink_metadata(&local_abs) {
                     if queued_keys
                         .insert((needed.sha256.clone(), needed.vault_relative_path.clone()))
                     {
@@ -670,9 +651,12 @@ impl PeerSyncClient {
             if queued_keys.contains(&(entry.sha256.clone(), entry.relative_path.clone())) {
                 continue;
             }
-            let local_abs = vault_root.join(&entry.relative_path);
-            if let Ok(meta) = fs::symlink_metadata(&local_abs) {
-                if meta.is_file() && !meta.file_type().is_symlink() {
+            if let Some(local_abs) = resolve_existing_contained_file(
+                &vault_root,
+                VaultPathScope::AnyBlob,
+                &entry.relative_path,
+            ) {
+                if let Ok(meta) = fs::symlink_metadata(&local_abs) {
                     probe_candidates.push(BlobUploadItem {
                         sha256: entry.sha256.clone(),
                         vault_relative_path: entry.relative_path.clone(),

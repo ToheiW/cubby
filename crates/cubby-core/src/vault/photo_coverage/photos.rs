@@ -134,11 +134,9 @@ pub(crate) fn compute_photo_file_state(
     if file_pruned {
         return PhotoFileState::Pruned;
     }
-    let classroom_root = vault_root.join(crate::vault::VAULT_CLASSROOM_PHOTOS_DIRNAME);
-    if crate::vault::sync::blobs::resolve_existing_contained_blob(
+    if crate::vault::blob_store::resolve_existing_contained_file(
         vault_root,
-        &classroom_root,
-        crate::vault::sync::blobs::BlobKind::ClassroomPhoto,
+        crate::vault::blob_store::VaultPathScope::ClassroomPhoto,
         relative_path,
     )
     .is_some()
@@ -253,8 +251,12 @@ impl Vault {
         let photo_id = Uuid::new_v4().to_string();
         let activity_id = input.activity_id;
 
-        let (_media, photo) =
-            self.copy_classroom_photo_with_rollback(&photo_id, &input.source_path, |vault, media| {
+        let (_media, photo) = self.copy_and_verify_classroom_media_with_rollback(
+            &input.source_path,
+            ClassroomMediaTarget::Photo {
+                photo_id: photo_id.clone(),
+            },
+            |vault, media| {
                 let now = Utc::now().to_rfc3339();
                 vault.conn.execute(
                     "INSERT INTO classroom_photos (

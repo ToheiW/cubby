@@ -2,20 +2,15 @@
 //! `Class → Roster → Student Detail` (`ADR-0016`, Phase 3 Ticket 04).
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::PathBuf;
 
 use chrono::{Datelike, NaiveDate};
-use cubby_core::vault::sync::{
-    validate_classroom_photo_relative_path, verify_ancestors_no_symlinks, ClassroomMediaKind,
-    CLASSROOM_MEDIA_COVERS_SUBDIR, CLASSROOM_MEDIA_PHOTOS_SUBDIR,
-};
 use cubby_core::vault::{
     ActivityCategory, ClassroomPhoto, CreatePhotoActivityInput, CreateSemesterInput,
     ImportClassroomPhotoBytesInput, ImportClassroomPhotoInput, ListPhotoActivitiesFilter,
     PhotoActivity, PhotoFileState, PhotoReportStatus, PhotoTag, PhotoTagSource,
     SelectPhotoForReportInput, SelectPhotoForReportOutcome, Semester, Student,
-    UpdatePhotoActivityInput, UpsertPhotoTagInput, Vault,
+    UpdatePhotoActivityInput, UpsertPhotoTagInput, Vault, VaultPathScope,
 };
 
 use crate::classroom::{
@@ -382,32 +377,11 @@ fn map_semester(sem: Semester) -> MobileSemester {
 fn resolve_managed_media_path(
     vault: &Vault,
     relative_path: &str,
-    expected_kind: ClassroomMediaKind,
+    scope: VaultPathScope,
 ) -> Option<String> {
-    let (media_kind, clean_rel) = validate_classroom_photo_relative_path(relative_path).ok()?;
-    if media_kind != expected_kind {
-        return None;
-    }
-    if verify_ancestors_no_symlinks(vault.root(), &clean_rel).is_err() {
-        return None;
-    }
-    let candidate = vault.root().join(&clean_rel);
-    let meta = fs::symlink_metadata(&candidate).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    let subspace = match expected_kind {
-        ClassroomMediaKind::Photo => CLASSROOM_MEDIA_PHOTOS_SUBDIR,
-        ClassroomMediaKind::Cover => CLASSROOM_MEDIA_COVERS_SUBDIR,
-        ClassroomMediaKind::Avatar | ClassroomMediaKind::Enrolment => return None,
-    };
-    let subspace_root = vault.root().join("classroom_photos").join(subspace);
-    let canon_root = fs::canonicalize(&subspace_root).ok()?;
-    let canon_file = fs::canonicalize(&candidate).ok()?;
-    if !canon_file.starts_with(&canon_root) || canon_file == canon_root {
-        return None;
-    }
-    Some(canon_file.to_string_lossy().into_owned())
+    vault
+        .resolve_existing_contained_blob_path(scope, relative_path)
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 fn build_photo_activity_summary(
@@ -419,13 +393,13 @@ fn build_photo_activity_summary(
     let cover_local_path = activity
         .cover_relative_path
         .as_deref()
-        .and_then(|rel| resolve_managed_media_path(vault, rel, ClassroomMediaKind::Cover));
+        .and_then(|rel| resolve_managed_media_path(vault, rel, VaultPathScope::ActivityCover));
     let fallback_photo_local_path = if cover_local_path.is_none() {
         photos.iter().find_map(|photo| {
             if photo.file_pruned {
                 return None;
             }
-            resolve_managed_media_path(vault, &photo.relative_path, ClassroomMediaKind::Photo)
+            resolve_managed_media_path(vault, &photo.relative_path, VaultPathScope::ClassroomPhoto)
         })
     } else {
         None
@@ -480,7 +454,8 @@ fn map_classroom_photo(
 ) -> MobileClassroomPhoto {
     let mut file_state = MobilePhotoFileState::from(photo.file_state);
     let local_file_path = if file_state == MobilePhotoFileState::Available {
-        match resolve_managed_media_path(vault, &photo.relative_path, ClassroomMediaKind::Photo) {
+        match resolve_managed_media_path(vault, &photo.relative_path, VaultPathScope::ClassroomPhoto)
+        {
             Some(path) => Some(path),
             None => {
                 file_state = MobilePhotoFileState::Offloaded;
@@ -875,7 +850,7 @@ pub fn set_photo_activity_cover_from_photo(
     photo_id: String,
 ) -> Result<MobilePhotoActivitySummary, CubbyFfiError> {
     let photo = vault.get_classroom_photo(&photo_id)?;
-    let local_path = resolve_managed_media_path(vault, &photo.relative_path, ClassroomMediaKind::Photo)
+    let local_path = resolve_managed_media_path(vault, &photo.relative_path, VaultPathScope::ClassroomPhoto)
         .ok_or_else(|| CubbyFfiError::Validation {
             message: format!(
                 "Cannot set cover from photo '{}' because its file is not present on this device yet.",

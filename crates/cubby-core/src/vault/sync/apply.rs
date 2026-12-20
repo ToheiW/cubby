@@ -6,18 +6,18 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::vault::classroom_media::prune_empty_classroom_media_dirs;
-use crate::vault::sync::blobs::{
-    resolve_existing_contained_blob, validate_classroom_photo_relative_path,
-    verify_ancestors_no_symlinks, BlobKind, ClassroomMediaKind,
+use crate::vault::blob_store::{
+    resolve_existing_contained_file, validate_scoped_vault_path, ClassroomMediaKind,
+    VaultPathScope,
 };
+use crate::vault::classroom_media::prune_empty_classroom_media_dirs;
 use crate::vault::sync::conflicts::{
     merge_concurrent_markdown_notes, merge_prep_completed_steps_json,
     reconcile_learning_domain_unique_name, reconcile_print_profile_unique_name,
@@ -29,7 +29,7 @@ use crate::vault::sync::schema::{
     TableSchema,
 };
 use crate::vault::sync::SyncOutboxEntry;
-use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME, VAULT_CLASSROOM_PHOTOS_DIRNAME};
+use crate::vault::{Vault, VaultError, VAULT_ASSETS_DIRNAME};
 
 /// Context describing the remote peer whose ops are being applied.
 #[derive(Debug, Clone)]
@@ -101,7 +101,9 @@ struct RemoteMediaCleanup {
 
 impl RemoteMediaCleanup {
     fn queue_asset_for_trash(&mut self, vault_root: &Path, relative_path: &str) {
-        if let Some(full_path) = validate_contained_asset_path_for_trash(vault_root, relative_path) {
+        if let Some(full_path) =
+            resolve_existing_contained_file(vault_root, VaultPathScope::Asset, relative_path)
+        {
             if self.seen_paths.insert(full_path.clone()) {
                 let parent_dir = full_path.parent().map(Path::to_path_buf);
                 self.asset_files_to_trash.push((full_path, parent_dir));
@@ -1754,75 +1756,15 @@ fn sql_to_json(val: SqlValue) -> Value {
     }
 }
 
-fn validate_contained_asset_path_for_trash(vault_root: &Path, relative_path: &str) -> Option<PathBuf> {
-    if relative_path.is_empty()
-        || relative_path.trim().is_empty()
-        || relative_path.contains('\\')
-        || relative_path.contains('\0')
-        || relative_path
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return None;
-    }
-    let mut clean = PathBuf::new();
-    let mut first = true;
-    let mut sub_count = 0usize;
-    for comp in Path::new(relative_path).components() {
-        match comp {
-            Component::Normal(part) => {
-                if first {
-                    if part != VAULT_ASSETS_DIRNAME {
-                        return None;
-                    }
-                    first = false;
-                } else {
-                    sub_count += 1;
-                }
-                clean.push(part);
-            }
-            _ => return None,
-        }
-    }
-    if first || sub_count == 0 {
-        return None;
-    }
-
-    // Reject any symlink in ancestor directories or at the leaf file itself so an internal symlink
-    // (`assets/A1/link.pdf -> assets/A2/real.pdf`) can never cause remote delete of A1 to trash A2.
-    if verify_ancestors_no_symlinks(vault_root, &clean).is_err() {
-        return None;
-    }
-
-    let assets_dir = vault_root.join(VAULT_ASSETS_DIRNAME);
-    let candidate = vault_root.join(&clean);
-    let leaf_meta = fs::symlink_metadata(&candidate).ok()?;
-    if leaf_meta.file_type().is_symlink() || !leaf_meta.is_file() {
-        return None;
-    }
-
-    let canonical_assets = fs::canonicalize(&assets_dir).ok()?;
-    let canonical_candidate = fs::canonicalize(&candidate).ok()?;
-    if canonical_candidate.starts_with(&canonical_assets) && canonical_candidate != canonical_assets
-    {
-        Some(canonical_candidate)
-    } else {
-        None
-    }
-}
-
 fn validate_contained_classroom_media_path(
     vault_root: &Path,
     relative_path: &str,
 ) -> Option<(ClassroomMediaKind, PathBuf)> {
-    let (media_kind, _) = validate_classroom_photo_relative_path(relative_path).ok()?;
-    let classroom_root = vault_root.join(VAULT_CLASSROOM_PHOTOS_DIRNAME);
-    let canonical_candidate = resolve_existing_contained_blob(
-        vault_root,
-        &classroom_root,
-        BlobKind::ClassroomPhoto,
-        relative_path,
-    )?;
+    let validated =
+        validate_scoped_vault_path(VaultPathScope::ClassroomMedia, relative_path).ok()?;
+    let media_kind = validated.classroom_kind()?;
+    let canonical_candidate =
+        resolve_existing_contained_file(vault_root, VaultPathScope::ClassroomMedia, relative_path)?;
     Some((media_kind, canonical_candidate))
 }
 

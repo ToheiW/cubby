@@ -14,7 +14,7 @@ use std::time::UNIX_EPOCH;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::vault::sync::blobs::verify_ancestors_no_symlinks;
+use crate::vault::blob_store::{resolve_existing_contained_file, VaultPathScope};
 use crate::vault::sync::compute_file_sha256;
 use crate::vault::sync::hlc::{current_wall_ms, HlcClock, HlcTimestamp};
 use crate::vault::{Vault, VaultError, VAULT_INBOX_DIRNAME};
@@ -433,7 +433,7 @@ impl Vault {
                 hlc_clock.absorb_at(ts, physical_ms);
             }
 
-            for (entry, clean_rel, _) in &parsed {
+            for (entry, _clean_rel, _) in &parsed {
                 let local_row: Option<(Option<String>, bool, String)> = tx
                     .query_row(
                         "SELECT sha256, deleted, hlc FROM sync_inbox_manifest WHERE relative_path = ?1",
@@ -452,8 +452,12 @@ impl Vault {
                     }
                 }
 
-                let local_file = inbox_dir.join(clean_rel);
-                let ancestors_safe = verify_ancestors_no_symlinks(&inbox_dir, clean_rel).is_ok();
+                let vault_rel = format!("{VAULT_INBOX_DIRNAME}/{}", entry.relative_path);
+                let contained_local_file = resolve_existing_contained_file(
+                    &self.root,
+                    VaultPathScope::Inbox,
+                    &vault_rel,
+                );
 
                 if entry.deleted {
                     tx.execute(
@@ -474,21 +478,9 @@ impl Vault {
                         ],
                     )?;
                     result.applied_deletes += 1;
-                    if ancestors_safe {
-                        if let Ok(meta) = fs::symlink_metadata(&local_file) {
-                            if meta.is_file() && !meta.file_type().is_symlink() {
-                                if let (Ok(canon_inbox), Ok(canon_file)) =
-                                    (fs::canonicalize(&inbox_dir), fs::canonicalize(&local_file))
-                                {
-                                    if canon_file.starts_with(&canon_inbox)
-                                        && canon_file != canon_inbox
-                                    {
-                                        let parent = canon_file.parent().map(Path::to_path_buf);
-                                        files_to_trash.push((canon_file, parent));
-                                    }
-                                }
-                            }
-                        }
+                    if let Some(canon_file) = contained_local_file {
+                        let parent = canon_file.parent().map(Path::to_path_buf);
+                        files_to_trash.push((canon_file, parent));
                     }
                 } else {
                     result.applied_active += 1;
@@ -502,23 +494,17 @@ impl Vault {
                         });
                     }
 
-                    let matched_local_mtime: Option<i64> = if ancestors_safe {
-                        match fs::symlink_metadata(&local_file) {
-                            Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
-                                if compute_file_sha256(&local_file)
-                                    .ok()
-                                    .is_some_and(|actual| actual == expected_sha)
-                                {
-                                    Some(file_mtime_ms(&meta).max(0))
-                                } else {
-                                    None
-                                }
-                            }
-                            _ => None,
+                    let matched_local_mtime: Option<i64> = contained_local_file.and_then(|canon| {
+                        let meta = fs::symlink_metadata(&canon).ok()?;
+                        if compute_file_sha256(&canon)
+                            .ok()
+                            .is_some_and(|actual| actual == expected_sha)
+                        {
+                            Some(file_mtime_ms(&meta).max(0))
+                        } else {
+                            None
                         }
-                    } else {
-                        None
-                    };
+                    });
 
                     // Mark un-hydrated active rows with `mtime_ms = -1` until `install_verified_blob`
                     // writes the verified bytes onto disk, preventing interrupted-sync false deletes/reverts.

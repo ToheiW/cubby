@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use cubby_core::vault::{compute_file_sha256, validate_sha256_hex};
+use cubby_core::vault::{compute_file_sha256, validate_sha256_hex, TempFileGuard};
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode};
 use sha2::{Digest, Sha256};
@@ -21,7 +21,6 @@ use crate::printing::{
 use super::{
     build_pinned_reqwest_client, check_cancelled, classify_reqwest_error, format_base_url,
     hex_lower, map_http_error, percent_encode_query_value, run_cancellable, SyncCancellationToken,
-    TempFileGuard,
 };
 
 /// Maximum aggregate size of the out-of-Vault iPhone Office print PDF cache (150 MiB).
