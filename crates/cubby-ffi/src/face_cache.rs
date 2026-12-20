@@ -6,19 +6,16 @@
 //! `vault.db` holds only opt-in `face_consent`, face-bound **Photo Tags**, **Reference Gallery**
 //! pointers, and IoU-keyed rejections/dismissals.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use cubby_core::face_inference::COREML_FACE_MODEL_ID;
-use cubby_core::face_matcher::{
-    bbox_iou, GalleryAdmission, IOU_MATCH, MIN_REF_SCORE, MIN_REF_SHARPNESS, MIN_REF_WIDTH,
+use cubby_core::face_analysis::{
+    self, AcceptFaceMatchInput, PendingPhotoTarget, PendingReferenceTarget,
 };
 use cubby_core::vault::{
     ActivityFaceJobProgress, AddFaceDismissalInput, AddFaceRejectionInput,
-    AddPhotoFaceReferenceInput, DetectedFaceObservation, FaceCache, LocalFaceJob,
-    LocalFaceJobStatus, NormalizedFaceBox, PhotoTagSource, RecordPhotoAnalysisInput,
-    StoreEnrolmentEmbeddingInput, UpsertLocalFaceJobInput, UpsertPhotoTagInput, Vault,
-    VaultPathScope,
+    DetectedFaceObservation, FaceCache, LocalFaceJob, LocalFaceJobStatus, NormalizedFaceBox,
+    PhotoTagSource, RecordPhotoAnalysisInput, StoreEnrolmentEmbeddingInput,
+    UpsertLocalFaceJobInput, Vault,
 };
 
 use crate::classroom::u32_saturating;
@@ -201,6 +198,37 @@ pub enum MobilePendingReferenceTarget {
     },
 }
 
+impl From<PendingReferenceTarget> for MobilePendingReferenceTarget {
+    fn from(value: PendingReferenceTarget) -> Self {
+        match value {
+            PendingReferenceTarget::Enrolment {
+                face_reference_id,
+                student_id,
+                local_file_path,
+                face_box,
+            } => Self::Enrolment {
+                face_reference_id,
+                student_id,
+                local_file_path: local_file_path.to_string_lossy().into_owned(),
+                face_box: face_box.into(),
+            },
+            PendingReferenceTarget::Photo {
+                face_reference_id,
+                student_id,
+                photo_id,
+                local_file_path,
+                face_box,
+            } => Self::Photo {
+                face_reference_id,
+                student_id,
+                photo_id,
+                local_file_path: local_file_path.to_string_lossy().into_owned(),
+                face_box: face_box.into(),
+            },
+        }
+    }
+}
+
 /// Pending photo item returned in [`MobileActivityAnalysisPlan::pending_photos`] so the iOS
 /// runner can process an entire activity queue without re-querying `prepare_activity_face_analysis`
 /// after every single photo.
@@ -208,6 +236,17 @@ pub enum MobilePendingReferenceTarget {
 pub struct MobilePendingPhotoTarget {
     pub photo_id: String,
     pub local_file_path: Option<String>,
+}
+
+impl From<PendingPhotoTarget> for MobilePendingPhotoTarget {
+    fn from(value: PendingPhotoTarget) -> Self {
+        Self {
+            photo_id: value.photo_id,
+            local_file_path: value
+                .local_file_path
+                .map(|p| p.to_string_lossy().into_owned()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -290,45 +329,8 @@ pub struct MobileFaceCacheReconcileResult {
 }
 
 // ---------------------------------------------------------------------------
-// Path Resolution Helpers (strictly validated inside managed media subdirs)
+// Thin UniFFI Adapters over `cubby_core::face_analysis`
 // ---------------------------------------------------------------------------
-
-fn resolve_inference_media_path(
-    vault: &Vault,
-    relative_path: &str,
-    scope: VaultPathScope,
-) -> Option<String> {
-    vault
-        .resolve_existing_contained_blob_path(scope, relative_path)
-        .map(|p| p.to_string_lossy().into_owned())
-}
-
-fn ensure_compatible_model(
-    cache: &mut FaceCache,
-    active_model_id: &str,
-) -> Result<bool, CubbyFfiError> {
-    if cache.has_incompatible_model_embeddings(active_model_id)? {
-        let _ = cache.reset_for_model_version(active_model_id)?;
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-fn compute_activity_eligibility(
-    vault: &Vault,
-    activity_id: &str,
-) -> Result<(u32, u32, bool), CubbyFfiError> {
-    let consented = vault.list_consented_students_for_activity(activity_id)?;
-    let refs = vault.list_face_references_for_activity_roster(activity_id)?;
-    let students_with_refs: HashSet<&str> = refs.iter().map(|r| r.student_id.as_str()).collect();
-    let eligible_ref_student_count = u32_saturating(students_with_refs.len());
-    let is_eligible = !students_with_refs.is_empty();
-    Ok((
-        u32_saturating(consented.len()),
-        eligible_ref_student_count,
-        is_eligible,
-    ))
-}
 
 fn require_face_cache(vault: &Vault) -> Result<Arc<Mutex<FaceCache>>, CubbyFfiError> {
     vault.face_cache().ok_or_else(|| CubbyFfiError::Validation {
@@ -336,9 +338,13 @@ fn require_face_cache(vault: &Vault) -> Result<Arc<Mutex<FaceCache>>, CubbyFfiEr
     })
 }
 
-// ---------------------------------------------------------------------------
-// Core Operations
-// ---------------------------------------------------------------------------
+fn lock_face_cache<'a>(
+    cache_arc: &'a Arc<Mutex<FaceCache>>,
+) -> Result<std::sync::MutexGuard<'a, FaceCache>, CubbyFfiError> {
+    cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
+        message: "FaceCache mutex poisoned".to_string(),
+    })
+}
 
 pub fn get_activity_face_evaluation(
     vault: &Vault,
@@ -348,16 +354,12 @@ pub fn get_activity_face_evaluation(
     let cache_arc = require_face_cache(vault)?;
     let activity = vault.get_photo_activity(activity_id)?;
     let student_names = student_name_lookup(vault, &activity.class_id)?;
-    let (consented_count, eligible_ref_student_count, is_eligible) =
-        compute_activity_eligibility(vault, activity_id)?;
 
-    let eval = {
-        let mut cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
-            message: "FaceCache mutex poisoned".to_string(),
-        })?;
-        let _ = ensure_compatible_model(&mut cache, active_model_id)?;
-        cache.evaluate_activity_faces(vault, activity_id, active_model_id)?
+    let state = {
+        let cache = lock_face_cache(&cache_arc)?;
+        face_analysis::evaluate_activity_face_state(vault, &cache, activity_id, active_model_id)?
     };
+    let eval = state.evaluation;
 
     let suggestions = eval
         .suggestions
@@ -412,9 +414,9 @@ pub fn get_activity_face_evaluation(
     Ok(MobileActivityFaceEvaluation {
         activity_id: eval.activity_id,
         model_id: eval.model_id,
-        consented_student_count: consented_count,
-        eligible_reference_student_count: eligible_ref_student_count,
-        is_analysis_eligible: is_eligible,
+        consented_student_count: u32_saturating(state.consented_student_count),
+        eligible_reference_student_count: u32_saturating(state.consented_with_references_count),
+        is_analysis_eligible: state.eligible_for_analysis,
         suggestions,
         review_queue,
         job_progress: eval.job_progress.into(),
@@ -427,117 +429,26 @@ pub fn prepare_activity_face_analysis(
     active_model_id: &str,
 ) -> Result<MobileActivityAnalysisPlan, CubbyFfiError> {
     let cache_arc = require_face_cache(vault)?;
-    let _ = vault.get_photo_activity(activity_id)?;
-    let (_, _, is_eligible) = compute_activity_eligibility(vault, activity_id)?;
-
-    let (did_reset, missing_references, job_progress, pending_photo_ids) = {
-        let mut cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
-            message: "FaceCache mutex poisoned".to_string(),
-        })?;
-        let did_reset = ensure_compatible_model(&mut cache, active_model_id)?;
-        let (progress, pending_ids) =
-            cache.derive_activity_job_progress_and_pending_ids(vault, activity_id, active_model_id)?;
-
-        let mut missing = Vec::new();
-        if is_eligible {
-            let refs = vault.list_face_references_for_activity_roster(activity_id)?;
-            let mut seen_ref_photo_ids: HashSet<String> = HashSet::new();
-            for fref in refs {
-                if let (Some(ref rel_path), Some(ref sha)) =
-                    (&fref.enrolment_relative_path, &fref.enrolment_sha256)
-                {
-                    if !cache.has_cached_enrolment_embedding(
-                        &fref.id,
-                        sha,
-                        Some(active_model_id),
-                    )? {
-                        if let Some(local_file_path) = resolve_inference_media_path(
-                            vault,
-                            rel_path,
-                            VaultPathScope::FaceEnrolment,
-                        ) {
-                            missing.push(MobilePendingReferenceTarget::Enrolment {
-                                face_reference_id: fref.id,
-                                student_id: fref.student_id,
-                                local_file_path,
-                                face_box: fref.face_box.into(),
-                            });
-                        }
-                    }
-                } else if let Some(ref photo_id) = fref.photo_id {
-                    if let Ok(photo) = vault.get_classroom_photo(photo_id) {
-                        if let Some(matching_face_id) =
-                            cache.find_best_cached_photo_reference_face_id(
-                                &photo.id,
-                                &photo.content_sha256,
-                                fref.face_box,
-                                Some(active_model_id),
-                            )?
-                        {
-                            if !cache.has_photo_reference_link(&fref.id)? {
-                                cache.attach_photo_reference_link(
-                                    &matching_face_id,
-                                    &fref.student_id,
-                                    &fref.id,
-                                )?;
-                            }
-                        } else if seen_ref_photo_ids.insert(photo.id.clone()) {
-                            if let Some(local_file_path) = resolve_inference_media_path(
-                                vault,
-                                &photo.relative_path,
-                                VaultPathScope::ClassroomPhoto,
-                            ) {
-                                missing.push(MobilePendingReferenceTarget::Photo {
-                                    face_reference_id: fref.id,
-                                    student_id: fref.student_id,
-                                    photo_id: photo.id,
-                                    local_file_path,
-                                    face_box: fref.face_box.into(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        (did_reset, missing, progress, pending_ids)
+    let plan = {
+        let mut cache = lock_face_cache(&cache_arc)?;
+        face_analysis::plan_activity_face_analysis(vault, &mut cache, activity_id, active_model_id)?
     };
 
-    let pending_photos: Vec<MobilePendingPhotoTarget> = if is_eligible {
-        let photos = vault.list_classroom_photos_for_activity(activity_id)?;
-        let rel_path_by_id: HashMap<String, String> = photos
-            .into_iter()
-            .map(|p| (p.id, p.relative_path))
-            .collect();
-        pending_photo_ids
-            .into_iter()
-            .map(|pid| {
-                let local_file_path = rel_path_by_id.get(&pid).and_then(|rel_path| {
-                    resolve_inference_media_path(vault, rel_path, VaultPathScope::ClassroomPhoto)
-                });
-                MobilePendingPhotoTarget {
-                    photo_id: pid,
-                    local_file_path,
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let (next_photo_id, next_photo_local_path) = if let Some(first) = pending_photos.first() {
-        (Some(first.photo_id.clone()), first.local_file_path.clone())
-    } else {
-        (None, None)
+    let missing_references = plan.missing_references.into_iter().map(Into::into).collect();
+    let pending_photos: Vec<MobilePendingPhotoTarget> =
+        plan.pending_photos.into_iter().map(Into::into).collect();
+    let (next_photo_id, next_photo_local_path) = match pending_photos.first() {
+        Some(first) => (Some(first.photo_id.clone()), first.local_file_path.clone()),
+        None => (None, None),
     };
 
     Ok(MobileActivityAnalysisPlan {
-        activity_id: activity_id.to_string(),
-        model_id: active_model_id.to_string(),
-        is_eligible,
-        did_reset_incompatible_model: did_reset,
+        activity_id: plan.activity_id,
+        model_id: plan.model_id,
+        is_eligible: plan.is_eligible,
+        did_reset_incompatible_model: plan.did_reset_incompatible_model,
         missing_references,
-        job_progress: job_progress.into(),
+        job_progress: plan.job_progress.into(),
         next_photo_id,
         next_photo_local_path,
         pending_photos,
@@ -551,12 +462,10 @@ pub fn store_face_enrolment_embedding(
     embedding: Vec<f32>,
 ) -> Result<bool, CubbyFfiError> {
     let cache_arc = require_face_cache(vault)?;
-    let mut cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
-        message: "FaceCache mutex poisoned".to_string(),
-    })?;
-    let _ = ensure_compatible_model(&mut cache, &model_id)?;
-    let result = cache.store_enrolment_embedding(
+    let mut cache = lock_face_cache(&cache_arc)?;
+    let result = face_analysis::store_enrolment_embedding(
         vault,
+        &mut cache,
         StoreEnrolmentEmbeddingInput {
             face_reference_id,
             model_id,
@@ -585,12 +494,10 @@ pub fn record_photo_face_analysis(
         })
         .collect();
 
-    let mut cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
-        message: "FaceCache mutex poisoned".to_string(),
-    })?;
-    let _ = ensure_compatible_model(&mut cache, &model_id)?;
-    let res = cache.record_photo_analysis(
+    let mut cache = lock_face_cache(&cache_arc)?;
+    let res = face_analysis::record_photo_analysis(
         vault,
+        &mut cache,
         RecordPhotoAnalysisInput {
             photo_id,
             model_id,
@@ -615,10 +522,14 @@ pub fn mark_photo_face_unreadable(
     reason: String,
 ) -> Result<(), CubbyFfiError> {
     let cache_arc = require_face_cache(vault)?;
-    let mut cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
-        message: "FaceCache mutex poisoned".to_string(),
-    })?;
-    let _ = cache.mark_photo_unreadable(vault, &photo_id, model_id.as_deref(), &reason)?;
+    let mut cache = lock_face_cache(&cache_arc)?;
+    let _ = face_analysis::mark_photo_unreadable(
+        vault,
+        &mut cache,
+        &photo_id,
+        model_id.as_deref(),
+        &reason,
+    )?;
     Ok(())
 }
 
@@ -630,146 +541,50 @@ pub fn checkpoint_local_face_job(
     message: Option<String>,
 ) -> Result<MobileLocalFaceJob, CubbyFfiError> {
     let cache_arc = require_face_cache(vault)?;
-    let mut cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
-        message: "FaceCache mutex poisoned".to_string(),
-    })?;
-    let job = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
-        activity_id,
-        status: status.into(),
-        cursor_photo_id,
-        message,
-    })?;
+    let mut cache = lock_face_cache(&cache_arc)?;
+    let job = face_analysis::checkpoint_local_face_job(
+        &mut cache,
+        UpsertLocalFaceJobInput {
+            activity_id,
+            status: status.into(),
+            cursor_photo_id,
+            message,
+        },
+    )?;
     Ok(job.into())
 }
 
-/// Accepts a clear `Name ✓` chip or Review Queue pick (including `Not listed` roster picks):
-/// - Records `PhotoTag` provenance (`face chip` / `review queue`) with face box.
-/// - **Never** raises manual `activity_rosters.photo_count`.
-/// - Writes IoU-keyed `face_rejections` for any `reject_student_ids` (excluding `student_id`).
-/// - For opted-in students, auto-appends a quality-gated (`frontal`, `score >= 0.80`,
-///   `sharpness >= 40.0`), non-duplicate (`< 0.97`) photo-backed **Reference Gallery** entry up
-///   to the 20-slot cap (`GALLERY_CAP = 20`).
+/// Accepts a clear `Name ✓` chip or Review Queue pick (including `Not listed` roster picks).
 pub fn accept_face_suggestion(
     vault: &mut Vault,
     input: MobileAcceptFaceTagInput,
 ) -> Result<MobileAcceptFaceTagResult, CubbyFfiError> {
-    let face_box: NormalizedFaceBox = input.face_box.into();
-    face_box.validate()?;
+    let photo_id = input.photo_id.clone();
+    let cache_arc = vault.face_cache();
+    let outcome = {
+        let mut cache_guard = match cache_arc {
+            Some(ref arc) => Some(lock_face_cache(arc)?),
+            None => None,
+        };
+        face_analysis::accept_face_match_with_optional_cache(
+            vault,
+            cache_guard.as_deref_mut(),
+            AcceptFaceMatchInput {
+                photo_id: input.photo_id,
+                student_id: input.student_id,
+                face_id: input.face_id,
+                face_box: input.face_box.into(),
+                source: input.source.into(),
+                rejected_candidate_student_ids: input.reject_student_ids,
+            },
+        )?
+    };
 
-    // 1. Upsert face-bound PhotoTag (never alters manual activity_rosters.photo_count).
-    let _ = vault.upsert_photo_tag(UpsertPhotoTagInput {
-        photo_id: input.photo_id.clone(),
-        student_id: input.student_id.clone(),
-        source: input.source.into(),
-        face_box: Some(face_box),
-    })?;
-
-    // 2. Record IoU-keyed rejections for any rejected rival candidates (e.g. `Not listed`).
-    for reject_sid in &input.reject_student_ids {
-        if reject_sid != &input.student_id {
-            let _ = vault.add_face_rejection(AddFaceRejectionInput {
-                photo_id: input.photo_id.clone(),
-                student_id: reject_sid.clone(),
-                face_box,
-            })?;
-        }
-    }
-
-    // 3. Auto-append quality-gated, non-duplicate photo-backed reference up to 20 slots for
-    //    opted-in students when FaceCache holds the matching face embedding.
-    let mut appended_reference_id: Option<String> = None;
-    let mut triggered_analysis_reset = false;
-
-    let student = vault.get_student(&input.student_id)?;
-    if student.face_consent {
-        if let Some(cache_arc) = vault.face_cache() {
-            // Find matching cached face and check quality + gallery admission without holding the
-            // cache lock across Vault mutations.
-            let candidate_to_admit: Option<(String, NormalizedFaceBox, Vec<f32>, String)> = {
-                let cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
-                    message: "FaceCache mutex poisoned".to_string(),
-                })?;
-                let cached_faces = cache.list_cached_photo_faces(&input.photo_id)?;
-                let target_box = face_box.to_face_box();
-
-                let matched = input
-                    .face_id
-                    .as_deref()
-                    .and_then(|fid| cached_faces.iter().find(|f| f.id == fid))
-                    .or_else(|| {
-                        cached_faces
-                            .iter()
-                            .filter_map(|f| {
-                                let iou = bbox_iou(target_box, f.face_box.to_face_box());
-                                (iou >= IOU_MATCH).then_some((iou, f))
-                            })
-                            .max_by(|a, b| a.0.total_cmp(&b.0))
-                            .map(|(_, f)| f)
-                    });
-
-                if let Some(face) = matched {
-                    let passes_quality = face.frontal
-                        && face.pixel_width.is_finite()
-                        && face.pixel_width >= MIN_REF_WIDTH
-                        && face.score.is_finite()
-                        && face.score >= MIN_REF_SCORE
-                        && face.sharpness.is_finite()
-                        && face.sharpness >= MIN_REF_SHARPNESS;
-                    if passes_quality {
-                        let admission = cache.evaluate_photo_reference_admission(
-                            vault,
-                            &input.student_id,
-                            &face.embedding,
-                            &face.model_id,
-                        )?;
-                        if admission == GalleryAdmission::Admit {
-                            Some((
-                                face.id.clone(),
-                                face.face_box,
-                                face.embedding.clone(),
-                                face.model_id.clone(),
-                            ))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            };
-
-            if let Some((matched_face_id, matched_box, matched_embedding, matched_model_id)) =
-                candidate_to_admit
-            {
-                let new_ref = vault.add_photo_face_reference(AddPhotoFaceReferenceInput {
-                    student_id: input.student_id.clone(),
-                    photo_id: input.photo_id.clone(),
-                    face_box: matched_box,
-                })?;
-                let mut cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
-                    message: "FaceCache mutex poisoned".to_string(),
-                })?;
-                cache.attach_photo_reference_link(&matched_face_id, &input.student_id, &new_ref.id)?;
-                let reset = cache.on_photo_reference_added(
-                    vault,
-                    &input.student_id,
-                    &new_ref.id,
-                    &matched_embedding,
-                    &matched_model_id,
-                )?;
-                appended_reference_id = Some(new_ref.id);
-                triggered_analysis_reset = reset.triggered_analysis_reset;
-            }
-        }
-    }
-
-    let photo = build_classroom_photo_dto(vault, &input.photo_id)?;
+    let photo = build_classroom_photo_dto(vault, &photo_id)?;
     Ok(MobileAcceptFaceTagResult {
         photo,
-        appended_reference_id,
-        triggered_analysis_reset,
+        appended_reference_id: outcome.added_reference.map(|r| r.id),
+        triggered_analysis_reset: outcome.triggered_analysis_reset,
     })
 }
 
@@ -799,12 +614,7 @@ pub fn dismiss_face_box(
     Ok(())
 }
 
-/// Post-sync privacy purge & staleness reconciliation (`ADR-0019`, Ticket 07):
-/// 1. Purges all local cached vectors for any child whose `face_consent` was revoked or whose
-///    **Forget face data** synced from MacBook, plus orphaned refs/photos/jobs.
-/// 2. Detects newly synced `face_references` (enrolment or photo-backed) that are not yet embedded
-///    locally and marks affected rostered activities for on-demand local analysis.
-/// 3. Marks any `Completed` activity job with newly synced unanalysed photos back to `Pending`.
+/// Post-sync privacy purge & staleness reconciliation (`ADR-0019`, Ticket 07).
 pub fn reconcile_face_cache(
     vault: &Vault,
     active_model_id: Option<&str>,
@@ -812,114 +622,20 @@ pub fn reconcile_face_cache(
     let Some(cache_arc) = vault.face_cache() else {
         return Ok(MobileFaceCacheReconcileResult::default());
     };
-    let mut cache = cache_arc.lock().map_err(|_| CubbyFfiError::Internal {
-        message: "FaceCache mutex poisoned".to_string(),
-    })?;
-
-    let effective_model_id = active_model_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| cache.active_model_id().ok().flatten())
-        .unwrap_or_else(|| COREML_FACE_MODEL_ID.to_string());
-
-    let purge = cache.reconcile_privacy_with_vault(vault)?;
-
-    let mut reset_activity_ids: BTreeSet<String> = BTreeSet::new();
-    let mut reset_photo_count = 0usize;
-
-    // Detect consented students whose synced face_references are not yet embedded locally.
-    let classes = vault.list_classes(true)?;
-    let mut photo_sha_cache: HashMap<String, Option<String>> = HashMap::new();
-    for class in classes {
-        let students = vault.list_students(&class.id, true)?;
-        for student in students {
-            if !student.face_consent {
-                continue;
-            }
-            let refs = vault.list_face_references_for_student(&student.id)?;
-            if refs.is_empty() {
-                continue;
-            }
-            let mut has_uncached_ref = false;
-            for fref in &refs {
-                if let Some(ref sha) = fref.enrolment_sha256 {
-                    if !cache.has_cached_enrolment_embedding(
-                        &fref.id,
-                        sha,
-                        Some(&effective_model_id),
-                    )? {
-                        has_uncached_ref = true;
-                        break;
-                    }
-                } else if let Some(ref photo_id) = fref.photo_id {
-                    let expected_sha = if let Some(cached) = photo_sha_cache.get(photo_id) {
-                        cached.clone()
-                    } else {
-                        let sha = vault
-                            .get_classroom_photo(photo_id)
-                            .ok()
-                            .filter(|p| p.file_state == cubby_core::vault::PhotoFileState::Available)
-                            .map(|p| p.content_sha256);
-                        photo_sha_cache.insert(photo_id.clone(), sha.clone());
-                        sha
-                    };
-                    if let Some(sha) = expected_sha {
-                        if !cache.has_cached_photo_reference_face(
-                            photo_id,
-                            &sha,
-                            fref.face_box,
-                            Some(&effective_model_id),
-                        )? {
-                            has_uncached_ref = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if has_uncached_ref {
-                let reset = cache.reset_analysis_for_student_activities(
-                    vault,
-                    &student.id,
-                    Some("New face references synced"),
-                )?;
-                for act_id in reset.reset_activity_ids {
-                    reset_activity_ids.insert(act_id);
-                }
-                reset_photo_count += reset.reset_photo_count;
-            }
-        }
-    }
-
-    // Mark completed jobs back to pending whenever newly synced photos arrived for that Activity.
-    for job in cache.list_local_face_jobs()? {
-        if job.status == LocalFaceJobStatus::Completed {
-            if let Ok(progress) =
-                cache.derive_activity_job_progress(vault, &job.activity_id, &effective_model_id)
-            {
-                if progress.pending_photos > 0 {
-                    let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
-                        activity_id: job.activity_id.clone(),
-                        status: LocalFaceJobStatus::Pending,
-                        cursor_photo_id: None,
-                        message: Some("New photos synced".to_string()),
-                    })?;
-                    reset_activity_ids.insert(job.activity_id);
-                }
-            }
-        }
-    }
+    let mut cache = lock_face_cache(&cache_arc)?;
+    let res = face_analysis::reconcile_face_cache(vault, &mut cache, active_model_id)?;
 
     Ok(MobileFaceCacheReconcileResult {
-        purged_student_ids: purge.purged_student_ids,
-        deleted_photo_face_count: u32_saturating(purge.deleted_photo_face_count),
-        deleted_enrolment_embedding_count: u32_saturating(purge.deleted_enrolment_embedding_count),
-        deleted_orphaned_photo_state_count: u32_saturating(
-            purge.deleted_orphaned_photo_state_count,
+        purged_student_ids: res.purge.purged_student_ids,
+        deleted_photo_face_count: u32_saturating(res.purge.deleted_photo_face_count),
+        deleted_enrolment_embedding_count: u32_saturating(
+            res.purge.deleted_enrolment_embedding_count,
         ),
-        reset_activity_ids: reset_activity_ids.into_iter().collect(),
-        reset_photo_count: u32_saturating(reset_photo_count),
+        deleted_orphaned_photo_state_count: u32_saturating(
+            res.purge.deleted_orphaned_photo_state_count,
+        ),
+        reset_activity_ids: res.reset_activity_ids,
+        reset_photo_count: u32_saturating(res.reset_photo_count),
     })
 }
 
@@ -927,6 +643,7 @@ pub fn reconcile_face_cache(
 mod tests {
     use std::fs;
 
+    use cubby_core::face_inference::COREML_FACE_MODEL_ID;
     use cubby_core::face_matcher::EMBEDDING_DIM;
     use cubby_core::vault::{
         CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput, CreateStudentInput,

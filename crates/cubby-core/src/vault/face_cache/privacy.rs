@@ -1,10 +1,10 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::Utc;
 use rusqlite::{params, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
-use crate::vault::face_cache::FaceCache;
+use crate::vault::face_cache::{AnalysisResetResult, FaceCache};
 use crate::vault::photo_coverage::PhotoFileState;
 use crate::vault::sync::ApplySyncOpsResult;
 use crate::vault::{Vault, VaultError};
@@ -38,7 +38,7 @@ impl FaceCache {
     /// Immediately purges every cached photo face embedding and cached enrolment embedding
     /// associated with `student_id` in this `vault_id`, without affecting other opted-in
     /// students' independent cached embeddings (`ADR-0019`).
-    pub fn purge_student(&mut self, student_id: &str) -> Result<FaceCachePurgeResult, VaultError> {
+    pub(crate) fn purge_student(&mut self, student_id: &str) -> Result<FaceCachePurgeResult, VaultError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -104,7 +104,7 @@ impl FaceCache {
     }
 
     /// Removes a single cached enrolment embedding for `face_reference_id`.
-    pub fn delete_enrolment_embedding(
+    pub(crate) fn delete_enrolment_embedding(
         &mut self,
         face_reference_id: &str,
     ) -> Result<bool, VaultError> {
@@ -118,7 +118,7 @@ impl FaceCache {
 
     /// Removes `cached_photo_face_students` links referencing a deleted photo-backed
     /// `FaceReference` and prunes any `cached_photo_faces` rows left with zero remaining links.
-    pub fn delete_photo_reference_link(
+    pub(crate) fn delete_photo_reference_link(
         &mut self,
         face_reference_id: &str,
     ) -> Result<usize, VaultError> {
@@ -151,7 +151,7 @@ impl FaceCache {
     /// Resets a photo's cached analysis after its `activity_id` changes (move or activity delete),
     /// while preserving `cached_photo_faces` rows that back an accepted photo-backed
     /// **Reference Gallery** entry (`reference_id IS NOT NULL`).
-    pub fn reset_photo_after_activity_change(
+    pub(crate) fn reset_photo_after_activity_change(
         &mut self,
         photo_id: &str,
         is_unassigned: bool,
@@ -203,7 +203,7 @@ impl FaceCache {
     }
 
     /// Deletes the device-local face job entry for a deleted `PhotoActivity`.
-    pub fn delete_activity_face_job(&mut self, activity_id: &str) -> Result<bool, VaultError> {
+    pub(crate) fn delete_activity_face_job(&mut self, activity_id: &str) -> Result<bool, VaultError> {
         let deleted = self.conn.execute(
             "DELETE FROM local_face_jobs
              WHERE vault_id = ?1 AND activity_id = ?2",
@@ -214,7 +214,7 @@ impl FaceCache {
 
     /// Purges all cached faces and photo analysis state rows for a batch of `photo_ids`
     /// in this `vault_id`.
-    pub fn purge_photos(&mut self, photo_ids: &[String]) -> Result<FaceCachePurgeResult, VaultError> {
+    pub(crate) fn purge_photos(&mut self, photo_ids: &[String]) -> Result<FaceCachePurgeResult, VaultError> {
         if photo_ids.is_empty() {
             return Ok(FaceCachePurgeResult::default());
         }
@@ -246,7 +246,7 @@ impl FaceCache {
     /// for this `vault_id` and compacts the SQLite file with `VACUUM` (`ADR-0019`, `ADR-0020`).
     ///
     /// Has zero impact on `vault.db`, `students.face_consent`, or synced `face_references`.
-    pub fn clear_local_face_cache(&mut self) -> Result<ClearLocalFaceCacheResult, VaultError> {
+    pub(crate) fn clear_local_face_cache(&mut self) -> Result<ClearLocalFaceCacheResult, VaultError> {
         let bytes_before = self.disk_size_bytes()?;
         let tx = self
             .conn
@@ -295,7 +295,7 @@ impl FaceCache {
     /// - Runs a full [`FaceCache::reconcile_privacy_with_vault`] sweep to catch any remaining
     ///   unconsented, missing, or zero-reference students or orphaned photo entries.
     /// - Resets activity analysis for any student who newly opted into `face_consent` remotely.
-    pub fn reconcile_after_sync(
+    pub(crate) fn reconcile_after_sync(
         &mut self,
         vault: &Vault,
         apply_result: &ApplySyncOpsResult,
@@ -371,7 +371,7 @@ impl FaceCache {
     /// - Deletes any `cached_enrolment_embeddings` whose `face_references` row was removed.
     /// - Deletes any `cached_photo_faces` / `cached_photo_state` whose `classroom_photos` row was
     ///   deleted.
-    pub fn reconcile_privacy_with_vault(
+    pub(crate) fn reconcile_privacy_with_vault(
         &mut self,
         vault: &Vault,
     ) -> Result<FaceCachePurgeResult, VaultError> {
@@ -463,34 +463,13 @@ impl FaceCache {
         })
     }
 
-    /// Fast post-sync / external-DB-update hygiene pass invoked after `vault_db_watcher` or LAN
-    /// sync updates:
-    /// 1. Runs [`FaceCache::reconcile_privacy_with_vault`] to purge vectors for revoked consent /
-    ///    **Forget face data** and clean up deleted photos/references/activities.
-    /// 2. Marks rostered activities pending (idempotently) for any consented student who gained a
-    ///    newly synced `face_references` entry not yet hydrated in this device's `FaceCache`.
-    pub fn reconcile_post_sync(
-        &mut self,
-        vault: &Vault,
-    ) -> Result<FaceCachePurgeResult, VaultError> {
-        let purge = self.reconcile_privacy_with_vault(vault)?;
-
-        // Check for consented students with live face_references not yet hydrated locally.
-        let unhydrated_students = self.find_students_with_unhydrated_references(vault)?;
-        for student_id in unhydrated_students {
-            let _ = self.reset_analysis_for_student_activities_if_analysed(
-                vault,
-                &student_id,
-                "New synced face reference arrived",
-            )?;
-        }
-
-        Ok(purge)
-    }
-
-    fn find_students_with_unhydrated_references(
+    /// Finds consented students who hold at least one synced `face_references` entry (enrolment
+    /// or `Available` photo-backed) that is not yet hydrated in this `FaceCache` under
+    /// `active_model_id`, using a single SQL JOIN over `face_references` + `students`.
+    pub(crate) fn find_students_with_unhydrated_references(
         &self,
         vault: &Vault,
+        active_model_id: &str,
     ) -> Result<Vec<String>, VaultError> {
         let mut stmt = vault.conn.prepare(
             "SELECT fr.id, fr.student_id, fr.photo_id, fr.enrolment_sha256
@@ -511,46 +490,68 @@ impl FaceCache {
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
 
+        let mut photo_sha_cache: HashMap<String, Option<String>> = HashMap::new();
         let mut students = BTreeSet::new();
         for (ref_id, student_id, photo_id, enrol_sha) in rows {
+            if students.contains(&student_id) {
+                continue;
+            }
             if let Some(expected_sha) = enrol_sha {
-                let hydrated = self
-                    .get_cached_enrolment_embedding(&ref_id)?
-                    .is_some_and(|cached| cached.content_sha256 == expected_sha);
-                if !hydrated {
+                if !self.has_cached_enrolment_embedding(
+                    &ref_id,
+                    &expected_sha,
+                    Some(active_model_id),
+                )? {
                     students.insert(student_id);
                 }
             } else if let Some(ref photo_id) = photo_id {
-                let photo_available = vault
-                    .get_classroom_photo(photo_id)
-                    .ok()
-                    .is_some_and(|p| p.file_state == PhotoFileState::Available);
-                if photo_available && !self.has_photo_reference_link(&ref_id)? {
-                    students.insert(student_id);
+                let expected_sha = if let Some(cached) = photo_sha_cache.get(photo_id) {
+                    cached.clone()
+                } else {
+                    let sha = vault
+                        .get_classroom_photo(photo_id)
+                        .ok()
+                        .filter(|p| p.file_state == PhotoFileState::Available)
+                        .map(|p| p.content_sha256);
+                    photo_sha_cache.insert(photo_id.clone(), sha.clone());
+                    sha
+                };
+                if let Some(expected_sha) = expected_sha {
+                    if !self.has_linked_photo_reference_face(
+                        &ref_id,
+                        photo_id,
+                        &expected_sha,
+                        active_model_id,
+                    )? {
+                        students.insert(student_id);
+                    }
                 }
             }
         }
         Ok(students.into_iter().collect())
     }
 
-    fn reset_analysis_for_student_activities_if_analysed(
+    /// Resets `cached_photo_state` (only for already-`analysed` photos) and resets matching
+    /// `local_face_jobs` (preserving `Paused` jobs) for activities where `student_id` is rostered.
+    pub(crate) fn reset_analysis_for_student_activities_if_analysed(
         &mut self,
         vault: &Vault,
         student_id: &str,
         reason: &str,
-    ) -> Result<usize, VaultError> {
+    ) -> Result<AnalysisResetResult, VaultError> {
         let activity_ids = crate::vault::face_cache::store::list_activity_ids_for_student(
             vault,
             student_id,
         )?;
         if activity_ids.is_empty() {
-            return Ok(0);
+            return Ok(AnalysisResetResult::default());
         }
         let now = Utc::now().to_rfc3339();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut reset_photos = 0usize;
+        let mut reset_activity_ids = Vec::new();
+        let mut reset_photo_count = 0usize;
         for act_id in &activity_ids {
             let photos = vault.list_classroom_photos_for_activity(act_id)?;
             let mut act_had_reset = false;
@@ -565,7 +566,7 @@ impl FaceCache {
                     params![self.vault_id, photo.id, now],
                 )?;
                 if updated > 0 {
-                    reset_photos += updated;
+                    reset_photo_count += updated;
                     act_had_reset = true;
                 }
             }
@@ -580,10 +581,14 @@ impl FaceCache {
                          updated_at = excluded.updated_at",
                     params![self.vault_id, act_id, reason, now],
                 )?;
+                reset_activity_ids.push(act_id.clone());
             }
         }
         tx.commit()?;
-        Ok(reset_photos)
+        Ok(AnalysisResetResult {
+            reset_activity_ids,
+            reset_photo_count,
+        })
     }
 
     fn delete_photo_cache_rows_counted(&mut self, photo_id: &str) -> Result<(usize, usize), VaultError> {

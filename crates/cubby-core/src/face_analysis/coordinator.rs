@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,14 +8,14 @@ use crate::face_inference::{
     FaceInferenceError, FaceInferencePort, InferredFace, COREML_FACE_MODEL_ID,
 };
 use crate::vault::{
-    DetectedFaceObservation, LocalFaceJobStatus, NormalizedFaceBox, RecordPhotoAnalysisInput,
+    DetectedFaceObservation, LocalFaceJobStatus, RecordPhotoAnalysisInput,
     StoreEnrolmentEmbeddingInput, UpsertLocalFaceJobInput, Vault, VaultError,
 };
 
 use super::enrolment::{map_inference_error, pick_face_matching_box};
 use super::{
-    activity_eligibility, checkpoint_after_photo, get_activity_face_state, pause_activity_face_job,
-    ActivityFaceState,
+    checkpoint_after_photo, evaluate_activity_face_state, pause_activity_face_job,
+    plan_activity_face_analysis, ActivityFaceState, PendingReferenceTarget,
 };
 
 /// Minimum interval between mid-run progress notifications emitted by [`FaceAnalysisCoordinator`].
@@ -112,7 +111,7 @@ impl FaceAnalysisCoordinator {
             let model_id = cache
                 .active_model_id()?
                 .unwrap_or_else(|| COREML_FACE_MODEL_ID.to_string());
-            get_activity_face_state(vault, &cache, activity_id, &model_id)?
+            evaluate_activity_face_state(vault, &cache, activity_id, &model_id)?
         };
         self.emit_progress(activity_id);
         Ok(state)
@@ -139,20 +138,15 @@ impl FaceAnalysisCoordinator {
                 VaultError::Validation("Device-local FaceCache is not initialized.".to_string())
             })?;
             let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
-            let (eligible, _, _) = activity_eligibility(vault, activity_id)?;
-            if !eligible {
-                let state = get_activity_face_state(vault, &cache, activity_id, &model_id)?;
+            let plan = plan_activity_face_analysis(vault, &mut cache, activity_id, &model_id)?;
+            if !plan.is_eligible {
+                let state = evaluate_activity_face_state(vault, &cache, activity_id, &model_id)?;
                 return Ok(state);
             }
 
-            if cache.has_incompatible_model_embeddings(&model_id)? {
-                let _ = cache.reset_for_model_version(&model_id)?;
-            }
-
-            let progress = cache.derive_activity_job_progress(vault, activity_id, &model_id)?;
-            let has_pending = progress.next_photo_id.is_some();
+            let has_pending = !plan.pending_photos.is_empty();
             if has_pending {
-                let cursor = progress.job.and_then(|j| j.cursor_photo_id);
+                let cursor = plan.job_progress.job.and_then(|j| j.cursor_photo_id);
                 let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
                     activity_id: activity_id.to_string(),
                     status: LocalFaceJobStatus::Running,
@@ -167,8 +161,8 @@ impl FaceAnalysisCoordinator {
                     message: None,
                 })?;
             }
-            let state = get_activity_face_state(vault, &cache, activity_id, &model_id)?;
-            (eligible, has_pending, state)
+            let state = evaluate_activity_face_state(vault, &cache, activity_id, &model_id)?;
+            (plan.is_eligible, has_pending, state)
         };
 
         if !eligible || !has_pending {
@@ -318,12 +312,6 @@ fn run_background_worker_loop(
                 return;
             };
 
-            let Ok((eligible, _, _)) = activity_eligibility(vault, &activity_id) else {
-                return;
-            };
-            if !eligible {
-                return;
-            }
             if cache
                 .get_local_face_job(&activity_id)
                 .ok()
@@ -333,14 +321,14 @@ fn run_background_worker_loop(
                 return;
             }
 
-            let Ok((_, pending_ids)) = cache.derive_activity_job_progress_and_pending_ids(
-                vault,
-                &activity_id,
-                &model_id,
-            ) else {
+            let Ok(plan) = plan_activity_face_analysis(vault, &mut cache, &activity_id, &model_id)
+            else {
                 return;
             };
-            if pending_ids.is_empty() {
+            if !plan.is_eligible {
+                return;
+            }
+            if plan.pending_photos.is_empty() {
                 let _ = cache.upsert_local_face_job(UpsertLocalFaceJobInput {
                     activity_id: activity_id.clone(),
                     status: LocalFaceJobStatus::Completed,
@@ -352,11 +340,11 @@ fn run_background_worker_loop(
                 let galleries = cache
                     .build_activity_galleries_strict(vault, &activity_id, &model_id)
                     .unwrap_or_default();
-                let mut queue = Vec::with_capacity(pending_ids.len());
-                for pid in pending_ids {
-                    let path = vault.resolve_classroom_photo_path(&pid).ok().flatten();
-                    queue.push((pid, path));
-                }
+                let queue = plan
+                    .pending_photos
+                    .into_iter()
+                    .map(|p| (p.photo_id, p.local_file_path))
+                    .collect();
                 Some((queue, galleries))
             }
         };
@@ -532,19 +520,7 @@ fn hydrate_references_unlocked(
     pause_flag: &Arc<AtomicBool>,
     cancel_flag: &Arc<AtomicBool>,
 ) -> Result<(), VaultError> {
-    enum PendingRefTask {
-        Enrolment {
-            reference_id: String,
-            face_box: NormalizedFaceBox,
-            path: PathBuf,
-        },
-        Photo {
-            photo_id: String,
-            path: PathBuf,
-        },
-    }
-
-    let tasks: Vec<PendingRefTask> = {
+    let tasks: Vec<PendingReferenceTarget> = {
         let guard = vault_mutex.lock().map_err(|_| VaultError::LockPoisoned)?;
         let Some(vault) = guard.as_ref() else {
             return Ok(());
@@ -553,54 +529,7 @@ fn hydrate_references_unlocked(
             return Ok(());
         };
         let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
-        let refs = vault.list_face_references_for_activity_roster(activity_id)?;
-        let mut out = Vec::new();
-        let mut seen_photos = HashSet::new();
-
-        for fref in refs {
-            if let Some(ref enrol_sha) = fref.enrolment_sha256 {
-                let cached = cache
-                    .get_cached_enrolment_embedding(&fref.id)?
-                    .is_some_and(|c| c.content_sha256 == *enrol_sha && c.model_id == model_id);
-                if !cached {
-                    if let Some(path) = vault.resolve_face_enrolment_path(&fref.id)? {
-                        out.push(PendingRefTask::Enrolment {
-                            reference_id: fref.id,
-                            face_box: fref.face_box,
-                            path,
-                        });
-                    }
-                }
-            } else if let Some(ref photo_id) = fref.photo_id {
-                if seen_photos.contains(photo_id) {
-                    continue;
-                }
-                let Ok(photo) = vault.get_classroom_photo(photo_id) else {
-                    continue;
-                };
-                if let Some(matching_face_id) = cache.find_best_cached_photo_reference_face_id(
-                    photo_id,
-                    &photo.content_sha256,
-                    fref.face_box,
-                    Some(model_id),
-                )? {
-                    if !cache.has_photo_reference_link(&fref.id)? {
-                        cache.attach_photo_reference_link(
-                            &matching_face_id,
-                            &fref.student_id,
-                            &fref.id,
-                        )?;
-                    }
-                } else if let Some(path) = vault.resolve_classroom_photo_path(photo_id)? {
-                    seen_photos.insert(photo_id.clone());
-                    out.push(PendingRefTask::Photo {
-                        photo_id: photo_id.clone(),
-                        path,
-                    });
-                }
-            }
-        }
-        out
+        plan_activity_face_analysis(vault, &mut cache, activity_id, model_id)?.missing_references
     };
 
     for task in tasks {
@@ -612,12 +541,13 @@ fn hydrate_references_unlocked(
         }
 
         match task {
-            PendingRefTask::Enrolment {
-                reference_id,
+            PendingReferenceTarget::Enrolment {
+                face_reference_id,
+                local_file_path,
                 face_box,
-                path,
+                ..
             } => {
-                let inferred = match inference.detect_and_embed_enrolment(&path) {
+                let inferred = match inference.detect_and_embed_enrolment(&local_file_path) {
                     Ok(res) => res,
                     Err(FaceInferenceError::UnreadableImage { .. }) => continue,
                     Err(err) => return Err(map_inference_error(err)),
@@ -630,7 +560,7 @@ fn hydrate_references_unlocked(
                             let _ = cache.store_enrolment_embedding_for_hydration(
                                 vault,
                                 StoreEnrolmentEmbeddingInput {
-                                    face_reference_id: reference_id,
+                                    face_reference_id,
                                     model_id: inferred.model_id,
                                     embedding: face.embedding.clone(),
                                 },
@@ -639,8 +569,12 @@ fn hydrate_references_unlocked(
                     }
                 }
             }
-            PendingRefTask::Photo { photo_id, path } => {
-                let inferred = match inference.detect_and_embed_photo(&path) {
+            PendingReferenceTarget::Photo {
+                photo_id,
+                local_file_path,
+                ..
+            } => {
+                let inferred = match inference.detect_and_embed_photo(&local_file_path) {
                     Ok(res) => res,
                     Err(FaceInferenceError::UnreadableImage { .. }) => continue,
                     Err(err) => return Err(map_inference_error(err)),

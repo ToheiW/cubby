@@ -74,6 +74,9 @@ pub struct CommitEnrolmentFaceReferenceResult {
 pub struct AcceptFaceMatchInput {
     pub photo_id: String,
     pub student_id: String,
+    /// Optional device-local `FaceCache` face ID to match directly before falling back to IoU.
+    #[serde(skip)]
+    pub face_id: Option<String>,
     pub face_box: NormalizedFaceBox,
     pub source: PhotoTagSource,
     /// Optional rival candidates to reject for this `(photo_id, face_box)` (used by `Not listed`).
@@ -91,6 +94,9 @@ pub struct AcceptFaceMatchResult {
     pub added_reference: Option<FaceReference>,
     pub gallery_admission: Option<GalleryAdmission>,
     pub rejected_count: usize,
+    /// Whether admitting a new photo-backed reference triggered an activity analysis reset.
+    #[serde(skip)]
+    pub triggered_analysis_reset: bool,
 }
 
 /// Clear teacher-facing quality-gate feedback citing exact Photo Coverage thresholds.
@@ -318,12 +324,24 @@ pub fn commit_enrolment_face_reference(
 /// Accepts a clear face chip, review queue pick, or `Not listed` pick:
 /// - Writes the face-bound **Photo Tag** with exact provenance (`face chip` / `review queue` /
 ///   `backfill`) and **never** raises manual `activity_rosters.photo_count`.
-/// - Writes IoU-keyed `face_rejections` for any `rejected_candidate_student_ids`.
-/// - When the student has `face_consent == true`, automatically appends a high-quality,
+/// - Writes deduplicated IoU-keyed `face_rejections` for any `rejected_candidate_student_ids`.
+/// - When the student has `face_consent == true`, matches the cached face by `face_id` first
+///   (falling back to best IoU >= `IOU_MATCH`) and automatically appends a quality-gated,
 ///   non-duplicate (`< 0.97`) photo-backed **Reference Gallery** entry up to `GALLERY_CAP = 20`.
 pub fn accept_face_match(
     vault: &mut Vault,
     cache: &mut FaceCache,
+    input: AcceptFaceMatchInput,
+) -> Result<AcceptFaceMatchResult, VaultError> {
+    accept_face_match_with_optional_cache(vault, Some(cache), input)
+}
+
+/// Variant of [`accept_face_match`] that still writes the **Photo Tag** and deduplicated
+/// rejections when no device-local [`FaceCache`] is attached yet (skipping Reference Gallery
+/// auto-append).
+pub fn accept_face_match_with_optional_cache(
+    vault: &mut Vault,
+    cache: Option<&mut FaceCache>,
     input: AcceptFaceMatchInput,
 ) -> Result<AcceptFaceMatchResult, VaultError> {
     input.face_box.validate()?;
@@ -353,38 +371,41 @@ pub fn accept_face_match(
 
     let mut added_reference = None;
     let mut gallery_admission = None;
+    let mut triggered_analysis_reset = false;
 
-    let student = vault.get_student(&input.student_id)?;
-    if student.face_consent {
-        let existing_refs = vault.list_face_references_for_student(&student.id)?;
-        let cached_faces = cache.list_cached_photo_faces(&input.photo_id)?;
-        let candidate_boxes: Vec<FaceBox> = cached_faces
-            .iter()
-            .map(|f| f.face_box.to_face_box())
-            .collect();
+    if let Some(cache) = cache {
+        let student = vault.get_student(&input.student_id)?;
+        if student.face_consent {
+            let cached_faces = cache.list_cached_photo_faces(&input.photo_id)?;
+            let matched_face = input
+                .face_id
+                .as_deref()
+                .and_then(|fid| cached_faces.iter().find(|f| f.id == fid))
+                .or_else(|| {
+                    let candidate_boxes: Vec<FaceBox> = cached_faces
+                        .iter()
+                        .map(|f| f.face_box.to_face_box())
+                        .collect();
+                    find_best_iou_match(input.face_box.to_face_box(), &candidate_boxes)
+                        .map(|m| &cached_faces[m.detected_index])
+                });
 
-        if let Some(matched) = find_best_iou_match(input.face_box.to_face_box(), &candidate_boxes) {
-            let face = &cached_faces[matched.detected_index];
-            let passes_photo_ref_quality = face.frontal
-                && face.pixel_width.is_finite()
-                && face.pixel_width >= MIN_REF_WIDTH
-                && face.score.is_finite()
-                && face.score >= MIN_REF_SCORE
-                && face.sharpness.is_finite()
-                && face.sharpness >= MIN_REF_SHARPNESS;
+            if let Some(face) = matched_face {
+                let passes_photo_ref_quality = face.frontal
+                    && face.pixel_width.is_finite()
+                    && face.pixel_width >= MIN_REF_WIDTH
+                    && face.score.is_finite()
+                    && face.score >= MIN_REF_SCORE
+                    && face.sharpness.is_finite()
+                    && face.sharpness >= MIN_REF_SHARPNESS;
 
-            if passes_photo_ref_quality {
-                if existing_refs.len() >= GALLERY_CAP {
-                    gallery_admission = Some(GalleryAdmission::SkipGalleryFull);
-                } else {
-                    let existing_embeddings = cache.list_student_reference_embeddings_for_admission(
+                if passes_photo_ref_quality {
+                    let admission = cache.evaluate_photo_reference_admission(
                         vault,
                         &student.id,
-                        None,
+                        &face.embedding,
                         &face.model_id,
                     )?;
-                    let admission =
-                        evaluate_gallery_admission(&face.embedding, &existing_embeddings);
                     gallery_admission = Some(admission);
 
                     if admission == GalleryAdmission::Admit {
@@ -394,13 +415,14 @@ pub fn accept_face_match(
                             face_box: face.face_box,
                         })?;
                         cache.attach_photo_reference_link(&face.id, &student.id, &new_ref.id)?;
-                        let _ = cache.on_photo_reference_added(
+                        let reset = cache.on_photo_reference_added(
                             vault,
                             &student.id,
                             &new_ref.id,
                             &face.embedding,
                             &face.model_id,
                         )?;
+                        triggered_analysis_reset = reset.triggered_analysis_reset;
                         added_reference = Some(new_ref);
                     }
                 }
@@ -413,6 +435,7 @@ pub fn accept_face_match(
         added_reference,
         gallery_admission,
         rejected_count,
+        triggered_analysis_reset,
     })
 }
 

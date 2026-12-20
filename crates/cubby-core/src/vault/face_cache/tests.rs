@@ -2359,7 +2359,7 @@ fn reconcile_post_sync_skips_unhydrated_photo_references_for_offloaded_or_pruned
         .expect("complete job");
 
     // Reconcile must NOT reset act_cur because the unhydrated photo reference points to an offloaded photo.
-    let _ = cache.reconcile_post_sync(&vault).expect("reconcile");
+    let _ = crate::face_analysis::reconcile_face_cache(&vault, &mut cache, None).expect("reconcile");
     let cur_state = cache
         .get_cached_photo_state(&p_cur.id)
         .expect("state")

@@ -89,7 +89,7 @@ impl FaceCache {
     ///   have `face_consent`.
     /// - Refuses to score mixed or incompatible `model_id` embeddings (returning
     ///   [`VaultError::Validation`]).
-    pub fn evaluate_activity_faces(
+    pub(crate) fn evaluate_activity_faces(
         &self,
         vault: &Vault,
         activity_id: &str,
@@ -269,7 +269,7 @@ impl FaceCache {
 
     /// Returns `true` if `FaceCache` holds any cached photo faces, cached enrolment embeddings,
     /// or analysed photo states produced by a `model_id` incompatible with `active_model_id`.
-    pub fn has_incompatible_model_embeddings(
+    pub(crate) fn has_incompatible_model_embeddings(
         &self,
         active_model_id: &str,
     ) -> Result<bool, VaultError> {
@@ -303,7 +303,7 @@ impl FaceCache {
     /// Invalidates all cached embeddings, analysis states, and resumable job cursors belonging to
     /// any model version other than `new_model_id`, recording `new_model_id` as the active model
     /// for a clean rebuild.
-    pub fn reset_for_model_version(
+    pub(crate) fn reset_for_model_version(
         &mut self,
         new_model_id: &str,
     ) -> Result<ModelRebuildResetResult, VaultError> {
@@ -365,7 +365,8 @@ impl FaceCache {
 
     /// Resets cached photo analysis state and job cursors across every **Photo Activity** where
     /// `student_id` is rostered after the student opts into `face_consent`.
-    pub fn on_student_opt_in(
+    #[cfg(test)]
+    pub(crate) fn on_student_opt_in(
         &mut self,
         vault: &Vault,
         student_id: &str,
@@ -387,7 +388,7 @@ impl FaceCache {
     /// Evaluates whether a candidate photo-backed reference embedding for an opted-in student
     /// passes the 20-slot Reference Gallery cap (`GALLERY_CAP`) and near-duplicate threshold
     /// (`DUPLICATE_SIMILARITY = 0.97`) *before* inserting a synced `face_references` row.
-    pub fn evaluate_photo_reference_admission(
+    pub(crate) fn evaluate_photo_reference_admission(
         &self,
         vault: &Vault,
         student_id: &str,
@@ -416,7 +417,7 @@ impl FaceCache {
     /// Evaluates whether a newly accepted photo-backed Reference Gallery entry is a non-duplicate
     /// addition (`GalleryAdmission::Admit`) against `student_id`'s other cached references under
     /// `model_id`, and resets rostered activity analysis when admitted.
-    pub fn on_photo_reference_added(
+    pub(crate) fn on_photo_reference_added(
         &mut self,
         vault: &Vault,
         student_id: &str,

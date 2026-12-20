@@ -238,7 +238,7 @@ impl FaceCache {
     /// student's existing Reference Gallery embeddings for `model_id`; when the new embedding is a
     /// non-duplicate addition (`GalleryAdmission::Admit`), automatically resets cached analysis
     /// state and jobs for every **Photo Activity** on which the student is rostered.
-    pub fn store_enrolment_embedding(
+    pub(crate) fn store_enrolment_embedding(
         &mut self,
         vault: &Vault,
         input: StoreEnrolmentEmbeddingInput,
@@ -403,7 +403,8 @@ impl FaceCache {
     }
 
     /// Loads a single cached enrolment embedding by `face_reference_id`.
-    pub fn get_cached_enrolment_embedding(
+    #[cfg(test)]
+    pub(crate) fn get_cached_enrolment_embedding(
         &self,
         face_reference_id: &str,
     ) -> Result<Option<CachedEnrolmentEmbedding>, VaultError> {
@@ -421,7 +422,7 @@ impl FaceCache {
 
     /// Hydrates a missing cached enrolment embedding for an already-synced `face_references` row
     /// without resetting currently running activity jobs.
-    pub fn store_enrolment_embedding_for_hydration(
+    pub(crate) fn store_enrolment_embedding_for_hydration(
         &mut self,
         vault: &Vault,
         input: StoreEnrolmentEmbeddingInput,
@@ -490,7 +491,7 @@ impl FaceCache {
     }
 
     /// Associates a cached detected photo face with an accepted photo-backed `face_references` row.
-    pub fn attach_photo_reference_link(
+    pub(crate) fn attach_photo_reference_link(
         &mut self,
         face_id: &str,
         student_id: &str,
@@ -507,7 +508,7 @@ impl FaceCache {
     }
 
     /// Returns `true` when `reference_id` has an active link in `cached_photo_face_students`.
-    pub fn has_photo_reference_link(&self, reference_id: &str) -> Result<bool, VaultError> {
+    pub(crate) fn has_photo_reference_link(&self, reference_id: &str) -> Result<bool, VaultError> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM cached_photo_face_students
              WHERE vault_id = ?1 AND reference_id = ?2",
@@ -517,10 +518,41 @@ impl FaceCache {
         Ok(count > 0)
     }
 
+    /// Returns `true` when `reference_id` is linked to a cached photo face on `photo_id`
+    /// matching `expected_sha256` and `active_model_id`.
+    pub(crate) fn has_linked_photo_reference_face(
+        &self,
+        reference_id: &str,
+        photo_id: &str,
+        expected_sha256: &str,
+        active_model_id: &str,
+    ) -> Result<bool, VaultError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM cached_photo_face_students s
+             INNER JOIN cached_photo_faces f ON f.id = s.face_id
+             WHERE s.vault_id = ?1
+               AND f.vault_id = ?1
+               AND s.reference_id = ?2
+               AND f.photo_id = ?3
+               AND f.content_sha256 = ?4
+               AND f.model_id = ?5",
+            params![
+                self.vault_id,
+                reference_id,
+                photo_id,
+                expected_sha256,
+                active_model_id
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     /// Returns deduplicated cached Reference Gallery embeddings for `student_id` under `model_id`
     /// so admission gating (`GALLERY_CAP = 20`, `DUPLICATE_SIMILARITY = 0.97`) can run prior to
     /// persisting a new `face_references` row.
-    pub fn list_student_reference_embeddings_for_admission(
+    pub(crate) fn list_student_reference_embeddings_for_admission(
         &self,
         vault: &Vault,
         student_id: &str,
@@ -538,7 +570,7 @@ impl FaceCache {
     }
 
     /// Lists all `cached_photo_state` rows currently marked `unreadable` for photos in `activity_id`.
-    pub fn list_unreadable_photo_states_for_activity(
+    pub(crate) fn list_unreadable_photo_states_for_activity(
         &self,
         vault: &Vault,
         activity_id: &str,
@@ -571,7 +603,7 @@ impl FaceCache {
     ///    photo-backed **Reference Gallery** entry on this photo, discarding all non-matching face
     ///    embeddings immediately.
     /// 4. Updates `cached_photo_state` to `analysed` with `analysed_model = model_id`.
-    pub fn record_photo_analysis(
+    pub(crate) fn record_photo_analysis(
         &mut self,
         vault: &mut Vault,
         input: RecordPhotoAnalysisInput,
@@ -582,7 +614,7 @@ impl FaceCache {
     /// Variant of [`Self::record_photo_analysis`] that accepts a prebuilt activity
     /// [`StudentGallery`] slice to avoid rebuilding and deduplicating all rostered students'
     /// reference embeddings from SQLite on every photo during a batch activity analysis run.
-    pub fn record_photo_analysis_with_galleries(
+    pub(crate) fn record_photo_analysis_with_galleries(
         &mut self,
         vault: &mut Vault,
         input: RecordPhotoAnalysisInput,
@@ -837,7 +869,7 @@ impl FaceCache {
 
     /// Marks a **Classroom Photo** as `unreadable` in device-local `cached_photo_state` and clears
     /// any previously cached faces for it.
-    pub fn mark_photo_unreadable(
+    pub(crate) fn mark_photo_unreadable(
         &mut self,
         vault: &Vault,
         photo_id: &str,
@@ -1084,7 +1116,8 @@ impl FaceCache {
         Ok(out)
     }
 
-    pub fn get_cached_photo_state(
+    #[cfg(test)]
+    pub(crate) fn get_cached_photo_state(
         &self,
         photo_id: &str,
     ) -> Result<Option<CachedPhotoState>, VaultError> {
@@ -1100,7 +1133,7 @@ impl FaceCache {
             .map_err(VaultError::from)
     }
 
-    pub fn upsert_local_face_job(
+    pub(crate) fn upsert_local_face_job(
         &mut self,
         input: UpsertLocalFaceJobInput,
     ) -> Result<LocalFaceJob, VaultError> {
@@ -1147,7 +1180,7 @@ impl FaceCache {
         })
     }
 
-    pub fn get_local_face_job(&self, activity_id: &str) -> Result<Option<LocalFaceJob>, VaultError> {
+    pub(crate) fn get_local_face_job(&self, activity_id: &str) -> Result<Option<LocalFaceJob>, VaultError> {
         self.conn
             .query_row(
                 "SELECT activity_id, status, cursor_photo_id, message, updated_at
@@ -1160,15 +1193,7 @@ impl FaceCache {
             .map_err(VaultError::from)
     }
 
-    pub fn clear_local_face_job(&mut self, activity_id: &str) -> Result<bool, VaultError> {
-        let deleted = self.conn.execute(
-            "DELETE FROM local_face_jobs WHERE vault_id = ?1 AND activity_id = ?2",
-            params![self.vault_id, activity_id],
-        )?;
-        Ok(deleted > 0)
-    }
-
-    pub fn list_local_face_jobs(&self) -> Result<Vec<LocalFaceJob>, VaultError> {
+    pub(crate) fn list_local_face_jobs(&self) -> Result<Vec<LocalFaceJob>, VaultError> {
         let mut stmt = self.conn.prepare(
             "SELECT activity_id, status, cursor_photo_id, message, updated_at
              FROM local_face_jobs
@@ -1182,7 +1207,7 @@ impl FaceCache {
 
     /// Finds the best-IoU cached face on `photo_id` matching `expected_sha256`, `target_box`
     /// (`IoU >= IOU_MATCH`), and `active_model_id` (when supplied), returning its `face_id`.
-    pub fn find_best_cached_photo_reference_face_id(
+    pub(crate) fn find_best_cached_photo_reference_face_id(
         &self,
         photo_id: &str,
         expected_sha256: &str,
@@ -1216,7 +1241,7 @@ impl FaceCache {
     /// Returns `true` if `FaceCache` already holds a cached enrolment embedding for
     /// `face_reference_id` matching `expected_sha256` (and compatible with `active_model_id` when
     /// supplied).
-    pub fn has_cached_enrolment_embedding(
+    pub(crate) fn has_cached_enrolment_embedding(
         &self,
         face_reference_id: &str,
         expected_sha256: &str,
@@ -1246,28 +1271,9 @@ impl FaceCache {
         Ok(true)
     }
 
-    /// Returns `true` if `FaceCache` already holds a cached face on `photo_id` matching
-    /// `expected_sha256`, `target_box` (`IoU >= IOU_MATCH`), and `active_model_id` (when supplied).
-    pub fn has_cached_photo_reference_face(
-        &self,
-        photo_id: &str,
-        expected_sha256: &str,
-        target_box: NormalizedFaceBox,
-        active_model_id: Option<&str>,
-    ) -> Result<bool, VaultError> {
-        Ok(self
-            .find_best_cached_photo_reference_face_id(
-                photo_id,
-                expected_sha256,
-                target_box,
-                active_model_id,
-            )?
-            .is_some())
-    }
-
     /// Derives resumable job progress for `activity_id` from the activity's live `classroom_photos`,
     /// `cached_photo_state`, and `local_face_jobs.cursor_photo_id` (Photo Coverage `ADR-0006`).
-    pub fn derive_activity_job_progress(
+    pub(crate) fn derive_activity_job_progress(
         &self,
         vault: &Vault,
         activity_id: &str,
@@ -1284,7 +1290,7 @@ impl FaceCache {
     /// Derives both [`ActivityFaceJobProgress`] and the full ordered list of pending photo IDs
     /// (starting immediately after `cursor_photo_id` and wrapping around) using a single batch
     /// `cached_photo_state` query.
-    pub fn derive_activity_job_progress_and_pending_ids(
+    pub(crate) fn derive_activity_job_progress_and_pending_ids(
         &self,
         vault: &Vault,
         activity_id: &str,
@@ -1389,7 +1395,7 @@ impl FaceCache {
     /// Resets `cached_photo_state` and `local_face_jobs` for every **Photo Activity** on which
     /// `student_id` is currently rostered (used when a student opts in to `face_consent` or adds a
     /// non-duplicate Reference Gallery entry).
-    pub fn reset_analysis_for_student_activities(
+    pub(crate) fn reset_analysis_for_student_activities(
         &mut self,
         vault: &Vault,
         student_id: &str,
@@ -1454,7 +1460,7 @@ impl FaceCache {
     /// Assembles per-student deduplicated/capped [`StudentGallery`] lists for all opted-in
     /// rostered students on `activity_id`, strictly refusing any cached embedding produced by a
     /// different `model_id`.
-    pub fn build_activity_galleries_strict(
+    pub(crate) fn build_activity_galleries_strict(
         &self,
         vault: &Vault,
         activity_id: &str,

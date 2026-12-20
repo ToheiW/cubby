@@ -384,7 +384,7 @@ fn analysis_is_strictly_gated_on_consent_and_references_and_handles_pause_resume
             if photo_id == &p3.id
         ));
 
-        let state = get_activity_face_state(
+        let state = evaluate_activity_face_state(
             &fx.vault,
             &cache,
             &fx.activity_id,
@@ -599,7 +599,7 @@ fn enrolment_quality_gates_multi_face_picker_auto_gallery_growth_iou_suppression
         )
         .expect("run analysis");
 
-        let state = get_activity_face_state(
+        let state = evaluate_activity_face_state(
             &fx.vault,
             &cache,
             &fx.activity_id,
@@ -619,6 +619,7 @@ fn enrolment_quality_gates_multi_face_picker_auto_gallery_growth_iou_suppression
             AcceptFaceMatchInput {
                 photo_id: group_photo.id.clone(),
                 student_id: fx.maya_id.clone(),
+                face_id: None,
                 face_box: face_a_box,
                 source: PhotoTagSource::FaceChip,
                 rejected_candidate_student_ids: Vec::new(),
@@ -641,7 +642,7 @@ fn enrolment_quality_gates_multi_face_picker_auto_gallery_growth_iou_suppression
                 face_box: face_b_box,
             })
             .expect("dismiss face b");
-        let state_after_dismiss = get_activity_face_state(
+        let state_after_dismiss = evaluate_activity_face_state(
             &fx.vault,
             &cache,
             &fx.activity_id,
@@ -766,9 +767,11 @@ fn post_sync_reconcile_purges_remotely_revoked_student_and_deleted_photos() {
             .len(),
         1
     );
-    let purge = reconcile_face_cache(&fx.vault, &mut cache).expect("reconcile post sync");
-    assert_eq!(purge.purged_student_ids, vec![fx.maya_id.clone()]);
-    assert_eq!(purge.deleted_enrolment_embedding_count, 1);
+    let reconciled =
+        reconcile_face_cache(&fx.vault, &mut cache, Some(COREML_FACE_MODEL_ID))
+            .expect("reconcile post sync");
+    assert_eq!(reconciled.purge.purged_student_ids, vec![fx.maya_id.clone()]);
+    assert_eq!(reconciled.purge.deleted_enrolment_embedding_count, 1);
     assert!(cache
         .list_cached_enrolment_embeddings_for_student(&fx.maya_id)
         .unwrap()
@@ -926,7 +929,7 @@ fn background_coordinator_runs_off_thread_notifies_and_enforces_gallery_cap() {
         let guard = vault_mutex.lock().unwrap();
         let vault = guard.as_ref().unwrap();
         let cache = fx.cache.lock().unwrap();
-        let state = get_activity_face_state(
+        let state = evaluate_activity_face_state(
             vault,
             &cache,
             &fx.activity_id,
@@ -1070,7 +1073,8 @@ fn hydrate_photo_backed_reference_attaches_link_on_already_cached_face_preventin
         );
 
         // First post-sync reconcile resets the activity because the new reference isn't linked yet.
-        let _ = cache.reconcile_post_sync(&fx.vault).expect("first reconcile");
+        let _ = reconcile_face_cache(&fx.vault, &mut cache, Some(COREML_FACE_MODEL_ID))
+            .expect("first reconcile");
         assert_eq!(
             cache
                 .get_local_face_job(&fx.activity_id)
@@ -1109,7 +1113,8 @@ fn hydrate_photo_backed_reference_attaches_link_on_already_cached_face_preventin
             }
         }
 
-        let _ = cache.reconcile_post_sync(&fx.vault).expect("second reconcile");
+        let _ = reconcile_face_cache(&fx.vault, &mut cache, Some(COREML_FACE_MODEL_ID))
+            .expect("second reconcile");
         assert_eq!(
             cache
                 .get_local_face_job(&fx.activity_id)
@@ -1222,6 +1227,7 @@ fn accept_face_match_rejects_narrow_background_face_below_min_ref_width() {
         AcceptFaceMatchInput {
             photo_id: photo.id.clone(),
             student_id: fx.maya_id.clone(),
+            face_id: None,
             face_box: small_box,
             source: PhotoTagSource::FaceChip,
             rejected_candidate_student_ids: vec![],
@@ -1232,5 +1238,417 @@ fn accept_face_match_rejects_narrow_background_face_below_min_ref_width() {
     assert!(
         accepted.added_reference.is_none(),
         "tiny face (< 80px wide) must NOT be auto-appended into Reference Gallery"
+    );
+}
+
+#[test]
+fn accept_face_match_matches_by_face_id_first_falls_back_to_iou_and_deduplicates_rejections() {
+    let mut fx = setup_fixture();
+    fx.vault
+        .set_student_face_consent(&fx.maya_id, true)
+        .expect("consent maya");
+    fx.vault
+        .set_student_face_consent(&fx.leo_id, true)
+        .expect("consent leo");
+
+    let maya_enrol = write_fixture_image(&fx.src_dir, "maya_fid.jpg", b"maya-fid");
+    fx.inference.set_enrolment_result(
+        &maya_enrol,
+        Ok(EnrolmentInferenceResult {
+            model_id: COREML_FACE_MODEL_ID.to_string(),
+            image_width: 400,
+            image_height: 400,
+            faces: vec![make_face(
+                0.2,
+                0.2,
+                0.4,
+                0.4,
+                160.0,
+                0.96,
+                90.0,
+                true,
+                basis_embedding(0),
+            )],
+        }),
+    );
+    {
+        let mut cache = fx.cache.lock().unwrap();
+        commit_enrolment_face_reference(
+            &mut fx.vault,
+            &mut cache,
+            fx.inference.as_ref(),
+            CommitEnrolmentFaceReferenceInput {
+                student_id: fx.maya_id.clone(),
+                source_path: maya_enrol.to_string_lossy().into_owned(),
+                face_index: None,
+            },
+        )
+        .expect("enrol maya");
+    }
+
+    let p_src = write_fixture_image(&fx.src_dir, "pair_fid.jpg", b"pair-fid-photo");
+    let photo = fx
+        .vault
+        .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+            source_path: p_src,
+            activity_id: Some(fx.activity_id.clone()),
+            captured_at: None,
+        })
+        .expect("import photo");
+    let photo_path = fx
+        .vault
+        .resolve_classroom_photo_path(&photo.id)
+        .unwrap()
+        .unwrap();
+
+    let box_left = NormalizedFaceBox {
+        x: 0.1,
+        y: 0.1,
+        w: 0.25,
+        h: 0.25,
+    };
+    let box_disjoint = NormalizedFaceBox {
+        x: 0.7,
+        y: 0.7,
+        w: 0.2,
+        h: 0.2,
+    };
+    let mut distinct_maya = basis_embedding(0);
+    distinct_maya[2] = 0.45; // distinct (< 0.97) while matching Maya (> 0.60)
+    fx.inference.set_photo_result(
+        &photo_path,
+        Ok(PhotoInferenceResult {
+            model_id: COREML_FACE_MODEL_ID.to_string(),
+            image_width: 800,
+            image_height: 600,
+            faces: vec![make_face(
+                box_left.x,
+                box_left.y,
+                box_left.w,
+                box_left.h,
+                150.0,
+                0.95,
+                85.0,
+                true,
+                distinct_maya,
+            )],
+        }),
+    );
+
+    let mut cache = fx.cache.lock().unwrap();
+    let _ = step_activity_face_analysis(
+        &mut fx.vault,
+        &mut cache,
+        fx.inference.as_ref(),
+        &fx.activity_id,
+    )
+    .expect("analyse photo");
+
+    let cached_faces = cache.list_cached_photo_faces(&photo.id).expect("cached faces");
+    assert_eq!(cached_faces.len(), 1);
+    let cached_face_id = cached_faces[0].id.clone();
+
+    // Pass a disjoint face_box alongside the exact cached `face_id`: `face_id` match wins,
+    // admits the photo-backed reference, triggers analysis reset, and deduplicates rival rejections
+    // while ignoring the accepted student's own ID.
+    let accepted = accept_face_match(
+        &mut fx.vault,
+        &mut cache,
+        AcceptFaceMatchInput {
+            photo_id: photo.id.clone(),
+            student_id: fx.maya_id.clone(),
+            face_id: Some(cached_face_id),
+            face_box: box_disjoint,
+            source: PhotoTagSource::ReviewQueue,
+            rejected_candidate_student_ids: vec![
+                fx.maya_id.clone(),
+                fx.leo_id.clone(),
+                fx.leo_id.clone(),
+            ],
+        },
+    )
+    .expect("accept by face_id");
+
+    assert_eq!(accepted.rejected_count, 1, "self-id ignored and duplicates deduplicated");
+    assert_eq!(accepted.gallery_admission, Some(GalleryAdmission::Admit));
+    assert!(accepted.added_reference.is_some());
+    assert!(
+        accepted.triggered_analysis_reset,
+        "admitting a distinct photo reference should report triggered_analysis_reset"
+    );
+    let rejections = fx
+        .vault
+        .list_face_rejections_for_photo(&photo.id)
+        .expect("list rejections");
+    assert_eq!(rejections.len(), 1);
+    assert_eq!(rejections[0].student_id, fx.leo_id);
+}
+
+#[test]
+fn reconcile_face_cache_is_model_aware_and_reopens_completed_jobs_for_newly_synced_photos() {
+    let mut fx = setup_fixture();
+    fx.vault
+        .set_student_face_consent(&fx.maya_id, true)
+        .expect("consent maya");
+
+    let maya_enrol = write_fixture_image(&fx.src_dir, "maya_rec.jpg", b"maya-rec");
+    fx.inference.set_enrolment_result(
+        &maya_enrol,
+        Ok(EnrolmentInferenceResult {
+            model_id: COREML_FACE_MODEL_ID.to_string(),
+            image_width: 400,
+            image_height: 400,
+            faces: vec![make_face(
+                0.2,
+                0.2,
+                0.4,
+                0.4,
+                160.0,
+                0.96,
+                90.0,
+                true,
+                basis_embedding(0),
+            )],
+        }),
+    );
+
+    let p1_src = write_fixture_image(&fx.src_dir, "rec_p1.jpg", b"rec-p1");
+    let p1 = fx
+        .vault
+        .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+            source_path: p1_src,
+            activity_id: Some(fx.activity_id.clone()),
+            captured_at: None,
+        })
+        .expect("p1");
+    let p1_path = fx.vault.resolve_classroom_photo_path(&p1.id).unwrap().unwrap();
+    fx.inference.set_photo_result(
+        &p1_path,
+        Ok(PhotoInferenceResult {
+            model_id: COREML_FACE_MODEL_ID.to_string(),
+            image_width: 800,
+            image_height: 600,
+            faces: vec![],
+        }),
+    );
+
+    let mut cache = fx.cache.lock().unwrap();
+    commit_enrolment_face_reference(
+        &mut fx.vault,
+        &mut cache,
+        fx.inference.as_ref(),
+        CommitEnrolmentFaceReferenceInput {
+            student_id: fx.maya_id.clone(),
+            source_path: maya_enrol.to_string_lossy().into_owned(),
+            face_index: None,
+        },
+    )
+    .expect("enrol maya");
+
+    let progress = run_activity_face_analysis_sync(
+        &mut fx.vault,
+        &mut cache,
+        fx.inference.as_ref(),
+        &fx.activity_id,
+    )
+    .expect("run sync");
+    assert_eq!(
+        progress.job.as_ref().map(|j| j.status),
+        Some(LocalFaceJobStatus::Completed)
+    );
+
+    // 1. Reconcile with the SAME model and no new photos is a no-op.
+    let noop = reconcile_face_cache(&fx.vault, &mut cache, Some(COREML_FACE_MODEL_ID))
+        .expect("reconcile same model");
+    assert!(noop.reset_activity_ids.is_empty());
+    assert_eq!(noop.reset_photo_count, 0);
+
+    // 2. Simulate a newly synced Available photo arriving for this Completed activity ->
+    //    reconcile_face_cache MUST reopen the Completed job to Pending!
+    let p2_src = write_fixture_image(&fx.src_dir, "rec_p2.jpg", b"rec-p2");
+    let p2 = fx
+        .vault
+        .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+            source_path: p2_src,
+            activity_id: Some(fx.activity_id.clone()),
+            captured_at: None,
+        })
+        .expect("p2");
+    let p2_path = fx.vault.resolve_classroom_photo_path(&p2.id).unwrap().unwrap();
+    fx.inference.set_photo_result(
+        &p2_path,
+        Ok(PhotoInferenceResult {
+            model_id: COREML_FACE_MODEL_ID.to_string(),
+            image_width: 800,
+            image_height: 600,
+            faces: vec![],
+        }),
+    );
+
+    let reopened = reconcile_face_cache(&fx.vault, &mut cache, Some(COREML_FACE_MODEL_ID))
+        .expect("reconcile new photo");
+    assert_eq!(reopened.reset_activity_ids, vec![fx.activity_id.clone()]);
+    assert_eq!(
+        cache
+            .get_local_face_job(&fx.activity_id)
+            .unwrap()
+            .map(|j| j.status),
+        Some(LocalFaceJobStatus::Pending)
+    );
+
+    // Finish analysing p2 so the job returns to Completed.
+    let progress2 = run_activity_face_analysis_sync(
+        &mut fx.vault,
+        &mut cache,
+        fx.inference.as_ref(),
+        &fx.activity_id,
+    )
+    .expect("run sync 2");
+    assert_eq!(
+        progress2.job.as_ref().map(|j| j.status),
+        Some(LocalFaceJobStatus::Completed)
+    );
+
+    // 3. Reconcile with a NEW model_id detects unhydrated enrolment refs under the new model
+    //    and resets the analysed photos + Completed job!
+    let model_upgrade = reconcile_face_cache(&fx.vault, &mut cache, Some("coreml-sface-v2"))
+        .expect("reconcile upgraded model");
+    assert_eq!(model_upgrade.reset_activity_ids, vec![fx.activity_id.clone()]);
+    assert_eq!(model_upgrade.reset_photo_count, 2);
+    assert_eq!(
+        cache
+            .get_local_face_job(&fx.activity_id)
+            .unwrap()
+            .map(|j| j.status),
+        Some(LocalFaceJobStatus::Pending)
+    );
+}
+
+#[test]
+fn evaluate_activity_face_state_is_non_mutating_on_model_mismatch_and_plan_performs_explicit_reset() {
+    let mut fx = setup_fixture();
+    fx.vault
+        .set_student_face_consent(&fx.maya_id, true)
+        .expect("consent maya");
+
+    // Consented student with 0 references is NOT eligible.
+    {
+        let cache = fx.cache.lock().unwrap();
+        let state_no_refs = evaluate_activity_face_state(
+            &fx.vault,
+            &cache,
+            &fx.activity_id,
+            COREML_FACE_MODEL_ID,
+        )
+        .expect("state no refs");
+        assert!(!state_no_refs.eligible_for_analysis);
+        assert_eq!(state_no_refs.consented_student_count, 1);
+        assert_eq!(state_no_refs.consented_with_references_count, 0);
+    }
+
+    let maya_enrol = write_fixture_image(&fx.src_dir, "maya_eval.jpg", b"maya-eval");
+    fx.inference.set_enrolment_result(
+        &maya_enrol,
+        Ok(EnrolmentInferenceResult {
+            model_id: COREML_FACE_MODEL_ID.to_string(),
+            image_width: 400,
+            image_height: 400,
+            faces: vec![make_face(
+                0.2,
+                0.2,
+                0.4,
+                0.4,
+                160.0,
+                0.96,
+                90.0,
+                true,
+                basis_embedding(0),
+            )],
+        }),
+    );
+
+    let p1_src = write_fixture_image(&fx.src_dir, "eval_p1.jpg", b"eval-p1");
+    let p1 = fx
+        .vault
+        .import_classroom_photo_from_file(ImportClassroomPhotoInput {
+            source_path: p1_src,
+            activity_id: Some(fx.activity_id.clone()),
+            captured_at: None,
+        })
+        .expect("p1");
+    let p1_path = fx.vault.resolve_classroom_photo_path(&p1.id).unwrap().unwrap();
+    fx.inference.set_photo_result(
+        &p1_path,
+        Ok(PhotoInferenceResult {
+            model_id: COREML_FACE_MODEL_ID.to_string(),
+            image_width: 800,
+            image_height: 600,
+            faces: vec![make_face(
+                0.15,
+                0.15,
+                0.3,
+                0.3,
+                150.0,
+                0.95,
+                85.0,
+                true,
+                basis_embedding(0),
+            )],
+        }),
+    );
+
+    let mut cache = fx.cache.lock().unwrap();
+    commit_enrolment_face_reference(
+        &mut fx.vault,
+        &mut cache,
+        fx.inference.as_ref(),
+        CommitEnrolmentFaceReferenceInput {
+            student_id: fx.maya_id.clone(),
+            source_path: maya_enrol.to_string_lossy().into_owned(),
+            face_index: None,
+        },
+    )
+    .expect("enrol maya");
+    let _ = run_activity_face_analysis_sync(
+        &mut fx.vault,
+        &mut cache,
+        fx.inference.as_ref(),
+        &fx.activity_id,
+    )
+    .expect("run analysis");
+
+    // Read-only evaluation under a newer model MUST NOT wipe cached v1 embeddings or mutate cache.
+    let v2_state =
+        evaluate_activity_face_state(&fx.vault, &cache, &fx.activity_id, "coreml-sface-v2")
+            .expect("eval v2");
+    assert!(v2_state.eligible_for_analysis);
+    assert!(v2_state.evaluation.suggestions.is_empty());
+    assert!(v2_state.evaluation.review_queue.is_empty());
+    assert_eq!(v2_state.evaluation.job_progress.stale_model_photos, 1);
+    assert_eq!(v2_state.evaluation.job_progress.pending_photos, 1);
+    assert_eq!(
+        cache
+            .list_cached_enrolment_embeddings_for_student(&fx.maya_id)
+            .unwrap()
+            .len(),
+        1,
+        "read-only evaluate_activity_face_state must not wipe cached embeddings on model mismatch"
+    );
+
+    // Explicit planning step performs the model rebuild reset and surfaces missing refs + pending photos.
+    let plan = plan_activity_face_analysis(&fx.vault, &mut cache, &fx.activity_id, "coreml-sface-v2")
+        .expect("plan v2");
+    assert!(plan.is_eligible);
+    assert!(plan.did_reset_incompatible_model);
+    assert_eq!(plan.missing_references.len(), 1);
+    assert_eq!(plan.pending_photos.len(), 1);
+    assert_eq!(plan.pending_photos[0].photo_id, p1.id);
+    assert!(plan.pending_photos[0].local_file_path.is_some());
+    assert!(
+        cache
+            .list_cached_enrolment_embeddings_for_student(&fx.maya_id)
+            .unwrap()
+            .is_empty(),
+        "plan_activity_face_analysis resets incompatible embeddings for rebuild"
     );
 }

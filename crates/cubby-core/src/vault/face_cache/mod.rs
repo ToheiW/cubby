@@ -261,7 +261,8 @@ impl FaceCache {
         &self.vault_id
     }
 
-    pub fn migration_version(&self) -> Result<i64, VaultError> {
+    #[cfg(test)]
+    pub(crate) fn migration_version(&self) -> Result<i64, VaultError> {
         let version = self.conn.query_row(
             "SELECT COALESCE(MAX(version), 0) FROM face_cache_migrations",
             [],

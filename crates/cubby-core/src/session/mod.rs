@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::face_analysis::{
-    accept_face_match, commit_enrolment_face_reference, get_activity_face_state,
+    accept_face_match, commit_enrolment_face_reference, evaluate_activity_face_state,
     inspect_enrolment_image, reconcile_face_cache, FaceAnalysisCoordinator, FaceProgressCallback,
     UnavailableFaceInferencePort,
 };
@@ -173,12 +173,14 @@ impl VaultSession {
     }
 
     pub fn reconcile_face_cache(&self) -> Result<FaceCachePurgeResult, VaultError> {
+        let active_model_id = self.face_inference.model_id().ok();
         self.with_vault(|vault| {
             let Some(cache_arc) = vault.face_cache() else {
                 return Ok(FaceCachePurgeResult::default());
             };
             let mut cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
-            reconcile_face_cache(vault, &mut cache)
+            reconcile_face_cache(vault, &mut cache, active_model_id.as_deref())
+                .map(|result| result.purge)
         })
     }
 
@@ -330,7 +332,7 @@ impl VaultSession {
                         )
                     })?;
                     let cache = cache_arc.lock().map_err(|_| VaultError::LockPoisoned)?;
-                    get_activity_face_state(vault, &cache, &activity_id, &model_id)
+                    evaluate_activity_face_state(vault, &cache, &activity_id, &model_id)
                 })
                 .map(|data| VaultQueryReply::GetActivityFaceState { data })
             }
