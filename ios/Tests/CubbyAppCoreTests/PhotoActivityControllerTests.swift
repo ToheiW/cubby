@@ -255,6 +255,87 @@ struct PhotoActivityControllerTests {
         #expect(controller.detailLoadCount == 3)
     }
 
+    @Test("Concurrent store revision during mutation or import triggers a catch-up reload")
+    func concurrentStoreRevisionDuringMutationOrImportTriggersCatchUpReload() async throws {
+        let fx = try await makeFixture(prefix: "cubby-ctrl-concurrent-rev")
+        defer { fx.tempDir.cleanup() }
+
+        _ = try await fx.store.stageAndImportPhotos(
+            activityId: fx.activity.id,
+            payloads: [
+                StagedPhotoPayload(filename: "p1.jpg", data: Data("img-1".utf8)),
+                StagedPhotoPayload(filename: "p2.jpg", data: Data("img-2".utf8)),
+            ]
+        )
+
+        let controller = PhotoActivityController(
+            activitySummary: fx.activity,
+            store: fx.store,
+            faceAnalysisStore: fx.faceStore
+        )
+        await controller.onAppear()
+        #expect(controller.detailLoadCount == 1)
+
+        let maya = try #require(controller.roster.first(where: { $0.shortName == "Maya" }))
+        let leo = try #require(controller.roster.first(where: { $0.shortName == "Leo" }))
+        let p1 = try #require(controller.allPhotos.first)
+        let p2 = try #require(controller.allPhotos.last)
+
+        // 1. Store revision arriving while importing is deferred until import ends, then catches up.
+        controller.setImportProgress(.init(completed: 0, total: 1))
+        _ = try await fx.client.setClassroomPhotoTag(
+            photoId: p2.id,
+            studentId: leo.studentId,
+            tagged: true
+        )
+        await fx.store.refresh()
+        await controller.handleStoreRevisionChanged(fx.store.refreshRevision)
+        #expect(controller.detailLoadCount == 1)
+        #expect(controller.photosById[p2.id]?.tags.contains(where: { $0.studentId == leo.studentId }) == false)
+
+        controller.setImportProgress(nil)
+        for _ in 0..<200 where controller.detailLoadCount < 2 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(controller.detailLoadCount == 2)
+        #expect(controller.photosById[p2.id]?.tags.contains(where: { $0.studentId == leo.studentId }) == true)
+
+        // 2. Normal mutation with no concurrent revision still performs exactly 1 reload.
+        let taggedNormal = await controller.toggleManualTag(photo: p1, student: maya, currentlyTagged: false)
+        #expect(taggedNormal)
+        #expect(controller.detailLoadCount == 3)
+        await controller.handleStoreRevisionChanged(fx.store.refreshRevision)
+        #expect(controller.detailLoadCount == 3)
+
+        // 3. External sync arriving while a mutation is in flight is never silently dropped.
+        var externalSyncTask: Task<Void, Never>?
+        fx.store.onVaultDidMutate = {
+            fx.store.onVaultDidMutate = nil
+            externalSyncTask = Task { @MainActor in
+                _ = try? await fx.client.setClassroomPhotoTag(
+                    photoId: p2.id,
+                    studentId: leo.studentId,
+                    tagged: false
+                )
+                await fx.store.refresh()
+                await controller.handleStoreRevisionChanged(fx.store.refreshRevision)
+            }
+        }
+        let taggedWithConcurrentSync = await controller.toggleManualTag(
+            photo: p1,
+            student: maya,
+            currentlyTagged: true
+        )
+        #expect(taggedWithConcurrentSync)
+        await externalSyncTask?.value
+        for _ in 0..<200 where controller.photosById[p2.id]?.tags.contains(where: { $0.studentId == leo.studentId }) == true {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(controller.photosById[p1.id]?.tags.contains(where: { $0.studentId == maya.studentId }) == false)
+        #expect(controller.photosById[p2.id]?.tags.contains(where: { $0.studentId == leo.studentId }) == false)
+        #expect(controller.detailLoadCount >= 4)
+    }
+
     @Test("Manual tag, 4th-photo report confirmation, cover, move, delete, and lightbox removal advance")
     func fullPhotoMutationAndLightboxRemovalWorkflow() async throws {
         let fx = try await makeFixture(prefix: "cubby-ctrl-mutations")

@@ -357,6 +357,52 @@ struct GeminiRecoveryTests {
         #expect(transport.pdfModels == [GeminiDefaults.defaultPDFModel])
     }
 
+    @Test func `background PDF falls back to standard generatePDF when 404 model restart returns 400 unsupported`() async throws {
+        let workspace = try await GeminiTestWorkspace.create(prefix: "cubby-bg-pdf-404-400")
+        defer { workspace.cleanup() }
+
+        let pdfBytes = makeTestA4PDF(marker: "fallback-404-then-400-standard")
+        let pdfCall = GeminiFunctionCall(
+            id: "fb-404-400",
+            name: GeminiMCPHost.generatePDFToolName,
+            argumentsJSON: #"{"title":"Fallback Sheet","brief":"Draw 4 triangles.","filename":"triangles.pdf"}"#
+        )
+        let transport = ScriptedGeminiTransport(
+            turns: [.events([.functionCall(pdfCall), .completed(finishReason: "STOP")])],
+            supportsBackgroundPDF: true,
+            backgroundStarts: [
+                .fail(.httpStatus(404, "Model not found")),
+                .fail(.httpStatus(400, "Background mode is not supported for this model")),
+            ],
+            standardPDFResults: [.data(pdfBytes)]
+        )
+
+        let store = GeminiStore(
+            client: workspace.client,
+            transport: transport,
+            keychain: InMemoryGeminiKeychainStore(initialAPIKey: "secret"),
+            pdfRenderer: StubA4PdfRenderer(),
+            chatDatabase: workspace.chatDatabase,
+            retryPolicy: Self.fastRecoveryPolicy()
+        )
+        await store.load()
+        await store.sendPrompt("Make a triangles worksheet")
+
+        #expect(store.turnState == .idle)
+        #expect(transport.startedBackgroundPDFs.map(\.model) == [
+            GeminiDefaults.defaultPDFModel,
+            GeminiDefaults.defaultModel,
+        ])
+        #expect(transport.polledInteractionIds.isEmpty)
+        #expect(transport.pdfModels == [GeminiDefaults.defaultModel])
+        #expect(try await workspace.client.library().assets.isEmpty)
+        let reply = try #require(store.messages.last(where: { $0.role == .model }))
+        let materialId = try #require(reply.previewMaterialIds.first)
+        let version = try #require(store.previewMaterial(id: materialId)?.displayedVersion)
+        #expect(try await store.previewPDFData(for: version) == pdfBytes)
+        #expect(try await workspace.chatDatabase.loadJob(scope: store.jobScope) == nil)
+    }
+
     @Test func `cancelling a background PDF cancels the remote interaction and stays cancelled after reopen`() async throws {
         let workspace = try await GeminiTestWorkspace.create(prefix: "cubby-bg-pdf-cancel")
         defer { workspace.cleanup() }

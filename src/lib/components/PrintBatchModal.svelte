@@ -17,9 +17,9 @@
   import { useShellModals } from '$lib/context/shellModals';
   import {
     FOCUS_RING,
-    PrintBatchSession,
     WEEKDAY_SHORT_LABELS,
-  } from '$lib/store/printBatchSession.svelte';
+  } from '$lib/store/printBatchCalculations';
+  import { PrintBatchSession } from '$lib/store/printBatchSession.svelte';
   import type { PrintBatchSlotContext, ResolvePrintBatchInput } from '$lib/types';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { formatWeekDateRange } from '$lib/utils/timetableDate';
@@ -65,14 +65,9 @@
   }
 
   function requestClose() {
-    if (session.isBusy) {
-      return;
+    if (session.requestClose() === 'close') {
+      onClose();
     }
-    if (session.canRetryRemaining) {
-      session.pendingDiscardConfirm = true;
-      return;
-    }
-    onClose();
   }
 
   function handleKeydown(event: KeyboardEvent) {
@@ -85,12 +80,8 @@
       if (session.isBusy) {
         return;
       }
-      if (session.pendingDiscardConfirm) {
-        session.cancelDiscardConfirm();
-        return;
-      }
-      if (session.pendingLargeBatchConfirm) {
-        session.cancelLargeBatchConfirm();
+      if (session.pendingConfirm !== null) {
+        session.dismissConfirm();
         return;
       }
       requestClose();
@@ -617,7 +608,7 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        {#if session.pendingDiscardConfirm && session.canRetryRemaining}
+        {#if session.pendingConfirm === 'discard' && session.canRetryRemaining}
           <div
             data-testid="discard-remaining-confirm"
             class="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs text-amber-900"
@@ -625,7 +616,7 @@
             <span class="font-medium">Discard remaining unsent jobs?</span>
             <button
               type="button"
-              onclick={() => session.cancelDiscardConfirm()}
+              onclick={() => session.dismissConfirm()}
               class="lv-press rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50 {FOCUS_RING}"
             >
               Keep open
@@ -638,7 +629,7 @@
               Discard &amp; close
             </button>
           </div>
-        {:else if session.pendingLargeBatchConfirm && !session.canRetryRemaining && !session.isBatchCompleted}
+        {:else if session.pendingConfirm === 'largeBatch' && !session.canRetryRemaining && !session.isBatchCompleted}
           <div
             data-testid="large-batch-confirm"
             class="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs text-amber-900"
@@ -648,7 +639,7 @@
             </span>
             <button
               type="button"
-              onclick={() => session.cancelLargeBatchConfirm()}
+              onclick={() => session.dismissConfirm()}
               class="lv-press rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 {FOCUS_RING}"
             >
               Cancel

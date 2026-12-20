@@ -9,10 +9,8 @@
     XCircle,
   } from 'lucide-svelte';
   import type { PrinterConfig } from '$lib/types';
-  import {
-    formatFriendlyQueueName,
-    type PrinterSettingsSession,
-  } from '$lib/store/printerSettingsSession.svelte';
+  import { formatFriendlyQueueName } from '$lib/store/printerSettingsHelpers';
+  import type { PrinterSettingsSession } from '$lib/store/printerSettingsSession.svelte';
   import InlineConfirmBanner from './InlineConfirmBanner.svelte';
   import PrinterStatusBanner from './PrinterStatusBanner.svelte';
 

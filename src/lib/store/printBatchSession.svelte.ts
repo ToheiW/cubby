@@ -1,287 +1,55 @@
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
 import type { VaultStore } from '$lib/store/vaultStore.svelte';
 import type {
-  BatchItemInput,
   BatchItemOutcome,
   BatchPlan,
   BatchSubmitReport,
-  PrepPrintState,
-  PrintBatchSlotContext,
   PrintProfile,
   PrintSettings,
-  PrintSettingsPatch,
   PrinterConfig,
   PrinterPreflightDiagnostics,
   PrinterStatus,
   ResolvePrintBatchInput,
-  ResolvedPrintBatchItem,
   ResolvedVaultPrintBatch,
-  ScalingMode,
 } from '$lib/types';
+import { validateCopies, validatePageRange } from '$lib/utils/printValidation';
 import {
-  validateCopies,
-  validatePageRange,
-  type CopiesValidationResult,
-  type PageRangeValidationResult,
-} from '$lib/utils/printValidation';
+  LARGE_BATCH_SHEET_THRESHOLD,
+  buildBatchItemInputs,
+  computeOverridesPatch,
+  estimateRowSheets,
+  getKnownMaxPages,
+  getRowValidation,
+  isAlreadyPreppedState,
+  isSafetyCapError,
+  type EditableBatchRow,
+  type PrintExecutionPhase,
+  type SkippedDisplayItem,
+} from './printBatchCalculations';
 
-export interface EditableBatchRow {
-  assetId: string;
-  title: string;
-  filename: string | null;
-  kind: ResolvedPrintBatchItem['kind'];
-  filePath: string;
-  estimatedPages: number;
-  slotContexts: PrintBatchSlotContext[];
-  prepPrintState: PrepPrintState;
-  inAlreadyPreppedGroup: boolean;
-  checked: boolean;
-  printProfileId: string | null;
-  settings: PrintSettings;
-  copiesText: string;
-  savedProfileId: string | null;
-  savedSettings: PrintSettings;
-  isSavingDefault: boolean;
-  savedDefaultFeedback: boolean;
-}
+export {
+  FOCUS_RING,
+  LARGE_BATCH_SHEET_THRESHOLD,
+  WEEKDAY_SHORT_LABELS,
+  buildBatchItemInputs,
+  computeOverridesPatch,
+  defaultScalingForKind,
+  estimateRowSheets,
+  getKnownMaxPages,
+  getPrepPrintStateBadge,
+  getRowValidation,
+  hasUnknownPageCount,
+  isAlreadyPreppedState,
+  isProfileEdited,
+  isRowDirty,
+  isSafetyCapError,
+  settingsEqual,
+  type EditableBatchRow,
+  type PrintExecutionPhase,
+  type SkippedDisplayItem,
+} from './printBatchCalculations';
 
-export interface SkippedDisplayItem {
-  assetId: string;
-  title: string;
-  reason: string;
-  fileExists: boolean;
-  slotContexts: PrintBatchSlotContext[];
-}
-
-export type PrintExecutionPhase = 'idle' | 'preparing' | 'submitting' | 'done';
-
-export const FOCUS_RING =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/40 focus-visible:ring-offset-1';
-
-export const LARGE_BATCH_SHEET_THRESHOLD = 50;
-
-export const WEEKDAY_SHORT_LABELS: Record<number, string> = {
-  1: 'Mon',
-  2: 'Tue',
-  3: 'Wed',
-  4: 'Thu',
-  5: 'Fri',
-  6: 'Sat',
-  7: 'Sun',
-};
-
-export function isAlreadyPreppedState(state: PrepPrintState): boolean {
-  return (
-    state === 'alreadyPrinted' || state === 'alreadyMade' || state === 'noPrintNeeded'
-  );
-}
-
-export function getKnownMaxPages(row: EditableBatchRow): number | null {
-  if (row.kind === 'office') {
-    return null;
-  }
-  if (row.kind === 'pdf' && row.estimatedPages <= 1) {
-    return null;
-  }
-  return Math.max(1, row.estimatedPages);
-}
-
-export function hasUnknownPageCount(row: EditableBatchRow): boolean {
-  return row.kind === 'office';
-}
-
-export function getRowValidation(row: EditableBatchRow): {
-  page: PageRangeValidationResult;
-  copies: CopiesValidationResult;
-  hasError: boolean;
-} {
-  const page = validatePageRange(
-    row.settings.pageRange,
-    getKnownMaxPages(row),
-    Math.max(1, row.estimatedPages)
-  );
-  const copies = validateCopies(row.copiesText);
-  return {
-    page,
-    copies,
-    hasError: !page.valid || !copies.valid,
-  };
-}
-
-export function estimateRowSheets(row: EditableBatchRow): number {
-  const pageCheck = validatePageRange(
-    row.settings.pageRange,
-    getKnownMaxPages(row),
-    Math.max(1, row.estimatedPages)
-  );
-  const pages = pageCheck.pages;
-  const sheetsPerCopy =
-    row.settings.duplexMode === 'oneSided' ? pages : Math.ceil(pages / 2);
-  const copiesCheck = validateCopies(row.copiesText);
-  const copies = copiesCheck.valid
-    ? copiesCheck.copies
-    : Math.max(1, Math.trunc(Number(row.settings.copies) || 1));
-  return sheetsPerCopy * copies;
-}
-
-export function settingsEqual(a: PrintSettings, b: PrintSettings): boolean {
-  return (
-    a.paperSize === b.paperSize &&
-    a.paperSource === b.paperSource &&
-    a.copies === b.copies &&
-    a.colorMode === b.colorMode &&
-    a.duplexMode === b.duplexMode &&
-    (a.pageRange ?? '').trim() === (b.pageRange ?? '').trim() &&
-    a.scalingMode === b.scalingMode &&
-    a.collate === b.collate
-  );
-}
-
-export function isRowDirty(row: EditableBatchRow): boolean {
-  return (
-    row.printProfileId !== row.savedProfileId ||
-    row.copiesText.trim() !== String(row.savedSettings.copies) ||
-    !settingsEqual(row.settings, row.savedSettings)
-  );
-}
-
-export function isProfileEdited(
-  row: EditableBatchRow,
-  printProfiles: PrintProfile[]
-): boolean {
-  if (!row.printProfileId) {
-    return false;
-  }
-  const profile = printProfiles.find((p) => p.id === row.printProfileId);
-  if (!profile) {
-    return false;
-  }
-  return (
-    row.settings.paperSize !== profile.paperSize ||
-    row.settings.paperSource !== profile.paperSource ||
-    row.settings.copies !== profile.copies ||
-    row.copiesText.trim() !== String(profile.copies) ||
-    row.settings.colorMode !== profile.colorMode ||
-    row.settings.duplexMode !== profile.duplexMode ||
-    row.settings.scalingMode !== profile.scalingMode ||
-    (row.settings.pageRange ?? '').trim().length > 0
-  );
-}
-
-export function defaultScalingForKind(kind: EditableBatchRow['kind']): ScalingMode {
-  return kind === 'image' ? 'fitToPage' : 'actualSize';
-}
-
-export function computeOverridesPatch(
-  row: EditableBatchRow,
-  profile: PrintProfile | undefined
-): PrintSettingsPatch | null {
-  const base: PrintSettings = profile
-    ? {
-        paperSize: profile.paperSize,
-        paperSource: profile.paperSource,
-        copies: profile.copies,
-        colorMode: profile.colorMode,
-        duplexMode: profile.duplexMode,
-        pageRange: null,
-        scalingMode: profile.scalingMode,
-        collate: true,
-      }
-    : {
-        paperSize: 'a4',
-        paperSource: 'auto',
-        copies: 1,
-        colorMode: 'color',
-        duplexMode: 'oneSided',
-        pageRange: null,
-        scalingMode: defaultScalingForKind(row.kind),
-        collate: true,
-      };
-
-  const patch: PrintSettingsPatch = {};
-  if (row.settings.paperSize !== base.paperSize) {
-    patch.paperSize = row.settings.paperSize;
-  }
-  if (row.settings.paperSource !== base.paperSource) {
-    patch.paperSource = row.settings.paperSource;
-  }
-  if (row.settings.copies !== base.copies) {
-    patch.copies = row.settings.copies;
-  }
-  if (row.settings.colorMode !== base.colorMode) {
-    patch.colorMode = row.settings.colorMode;
-  }
-  if (row.settings.duplexMode !== base.duplexMode) {
-    patch.duplexMode = row.settings.duplexMode;
-  }
-  const trimmedRange = (row.settings.pageRange ?? '').trim();
-  if (trimmedRange) {
-    patch.pageRange = trimmedRange;
-  }
-  if (row.settings.scalingMode !== base.scalingMode) {
-    patch.scalingMode = row.settings.scalingMode;
-  }
-  if (row.settings.collate !== base.collate) {
-    patch.collate = row.settings.collate;
-  }
-  return Object.keys(patch).length > 0 ? patch : null;
-}
-
-export function buildBatchItemInputs(targetRows: EditableBatchRow[]): BatchItemInput[] {
-  return targetRows.map((row) => {
-    const parsedCopies = validateCopies(row.copiesText);
-    const copies = parsedCopies.valid
-      ? parsedCopies.copies
-      : Math.max(1, Math.min(999, Math.trunc(Number(row.settings.copies) || 1)));
-    return {
-      id: row.assetId,
-      label: row.title,
-      filePath: row.filePath,
-      settings: {
-        ...row.settings,
-        copies,
-        pageRange: row.settings.pageRange?.trim() ? row.settings.pageRange.trim() : null,
-      },
-    };
-  });
-}
-
-export function isSafetyCapError(message: string): boolean {
-  return /safety cap|safety limit|max(?:imum)?\s+(?:copies|sheets)|exceeds.*(?:limit|cap|maximum)/i.test(
-    message
-  );
-}
-
-export function getPrepPrintStateBadge(
-  state: PrepPrintState
-): { label: string; classes: string; icon: 'printed' | 'alreadyMade' | null; title: string } | null {
-  switch (state) {
-    case 'alreadyPrinted':
-      return {
-        label: 'Already printed',
-        classes: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80',
-        icon: 'printed',
-        title: 'Printed for this Timetable Week',
-      };
-    case 'alreadyMade':
-      return {
-        label: 'Already Made',
-        classes: 'bg-sky-50 text-sky-800 ring-1 ring-sky-200/80',
-        icon: 'alreadyMade',
-        title: 'Physical copy kept ready in the classroom (Vault-wide)',
-      };
-    case 'noPrintNeeded':
-      return {
-        label: 'No print needed',
-        classes: 'bg-slate-100 text-slate-600 ring-1 ring-slate-200/80',
-        icon: null,
-        title: 'Marked as no print needed',
-      };
-    case 'needsPrint':
-    default:
-      return null;
-  }
-}
+export type PrintBatchPendingConfirm = 'discard' | 'largeBatch' | null;
 
 export interface PrintBatchSessionDeps {
   vaultStore: VaultStore;
@@ -322,16 +90,20 @@ export class PrintBatchSession {
   expandedRowIds = $state<Record<string, boolean>>({});
   alreadyPreppedExpanded = $state(false);
   phase1SkippedNoticeCount = $state(0);
-  pendingDiscardConfirm = $state(false);
-  pendingLargeBatchConfirm = $state(false);
+  pendingConfirm = $state<PrintBatchPendingConfirm>(null);
   confirmedLargeBatchSheets = $state<number | null>(null);
   safetyCapErrorMessage = $state<string | null>(null);
   safetyCapErrorForRetry = $state(false);
 
   private statusRefreshSeq = 0;
   private loadSeq = 0;
+  private loadedVaultGeneration: number | null = null;
   private printersRefreshSeq = 0;
   private pendingPrintersRefresh = false;
+
+  private isStale(seq: number, vaultGen: number): boolean {
+    return seq !== this.loadSeq || vaultGen !== this.vaultStore.vaultGeneration;
+  }
 
   get printProfiles(): PrintProfile[] {
     return this.vaultStore.printProfiles;
@@ -614,6 +386,10 @@ export class PrintBatchSession {
 
   async refreshPrinterStatus(printer: PrinterConfig | null): Promise<void> {
     const seq = ++this.statusRefreshSeq;
+    const vaultGeneration = this.vaultStore.vaultGeneration;
+    const isStatusStale = () =>
+      seq !== this.statusRefreshSeq || vaultGeneration !== this.vaultStore.vaultGeneration;
+
     if (!printer) {
       this.printerStatus = null;
       this.printerPreflight = null;
@@ -625,12 +401,12 @@ export class PrintBatchSession {
     const preflightPromise = this.desktopShell
       .inspectPrinterPreflight(printer)
       .then((diag) => {
-        if (seq === this.statusRefreshSeq) {
+        if (!isStatusStale()) {
           this.printerPreflight = diag;
         }
       })
       .catch(() => {
-        if (seq === this.statusRefreshSeq) {
+        if (!isStatusStale()) {
           this.printerPreflight = null;
         }
       });
@@ -646,17 +422,17 @@ export class PrintBatchSession {
     this.statusError = null;
     try {
       const nextStatus = await this.desktopShell.getPrinterStatus(printer);
-      if (seq === this.statusRefreshSeq) {
+      if (!isStatusStale()) {
         this.printerStatus = nextStatus;
       }
     } catch (err) {
-      if (seq === this.statusRefreshSeq) {
+      if (!isStatusStale()) {
         this.printerStatus = null;
         this.statusError = err instanceof Error ? err.message : String(err);
       }
     } finally {
       await preflightPromise;
-      if (seq === this.statusRefreshSeq) {
+      if (!isStatusStale()) {
         this.isCheckingStatus = false;
       }
     }
@@ -675,20 +451,37 @@ export class PrintBatchSession {
   }
 
   handlePrintersRefreshed(): void {
+    if (
+      this.loadedVaultGeneration !== null &&
+      this.loadedVaultGeneration !== this.vaultStore.vaultGeneration
+    ) {
+      return;
+    }
     this.reconcileRowsPrintProfiles();
     void this.refreshPrintersList();
   }
 
   async refreshPrintersList(): Promise<void> {
+    if (
+      this.loadedVaultGeneration !== null &&
+      this.loadedVaultGeneration !== this.vaultStore.vaultGeneration
+    ) {
+      return;
+    }
     if (this.isLoading) {
       this.pendingPrintersRefresh = true;
       return;
     }
     const seq = ++this.printersRefreshSeq;
     const activeLoadSeq = this.loadSeq;
+    const vaultGeneration = this.vaultStore.vaultGeneration;
     try {
       const loadedPrinters = await this.desktopShell.listPrinters();
-      if (seq !== this.printersRefreshSeq || activeLoadSeq !== this.loadSeq || this.isLoading) {
+      if (
+        seq !== this.printersRefreshSeq ||
+        this.isStale(activeLoadSeq, vaultGeneration) ||
+        this.isLoading
+      ) {
         return;
       }
       this.printers = loadedPrinters;
@@ -725,6 +518,8 @@ export class PrintBatchSession {
     this.input = targetInput;
 
     const seq = ++this.loadSeq;
+    const vaultGeneration = this.vaultStore.vaultGeneration;
+    this.loadedVaultGeneration = vaultGeneration;
     this.statusRefreshSeq += 1;
     this.printersRefreshSeq += 1;
     this.pendingPrintersRefresh = false;
@@ -745,7 +540,7 @@ export class PrintBatchSession {
         this.vaultStore.resolvePrintBatch(targetInput),
         this.desktopShell.listPrinters(),
       ]);
-      if (seq !== this.loadSeq) {
+      if (this.isStale(seq, vaultGeneration)) {
         return;
       }
       this.batch = resolved;
@@ -789,17 +584,17 @@ export class PrintBatchSession {
         defaultPrinter && !resolved.isDayOff && resolved.printableItems.length > 0
       );
     } catch (err) {
-      if (seq !== this.loadSeq) {
+      if (this.isStale(seq, vaultGeneration)) {
         return;
       }
       this.loadError = err instanceof Error ? err.message : String(err);
     } finally {
-      if (seq === this.loadSeq) {
+      if (!this.isStale(seq, vaultGeneration)) {
         this.isLoading = false;
       }
     }
 
-    if (seq !== this.loadSeq) {
+    if (this.isStale(seq, vaultGeneration)) {
       return;
     }
 
@@ -825,8 +620,7 @@ export class PrintBatchSession {
     this.executionPhase = 'idle';
     this.executionError = null;
     this.phase1SkippedNoticeCount = 0;
-    this.pendingDiscardConfirm = false;
-    this.pendingLargeBatchConfirm = false;
+    this.pendingConfirm = null;
     this.confirmedLargeBatchSheets = null;
     this.safetyCapErrorMessage = null;
     this.safetyCapErrorForRetry = false;
@@ -836,7 +630,9 @@ export class PrintBatchSession {
     if (row) {
       row.savedDefaultFeedback = false;
     }
-    this.pendingLargeBatchConfirm = false;
+    if (this.pendingConfirm === 'largeBatch') {
+      this.pendingConfirm = null;
+    }
     this.confirmedLargeBatchSheets = null;
     this.safetyCapErrorMessage = null;
     this.safetyCapErrorForRetry = false;
@@ -914,6 +710,7 @@ export class PrintBatchSession {
       return;
     }
     const activeLoadSeq = this.loadSeq;
+    const vaultGeneration = this.vaultStore.vaultGeneration;
     const profile = row.printProfileId
       ? this.vaultStore.printProfiles.find((p) => p.id === row.printProfileId)
       : undefined;
@@ -927,7 +724,7 @@ export class PrintBatchSession {
         printProfileId: row.printProfileId,
         printOverrides: patch,
       });
-      if (activeLoadSeq !== this.loadSeq) {
+      if (this.isStale(activeLoadSeq, vaultGeneration)) {
         return;
       }
       if (updated) {
@@ -941,7 +738,9 @@ export class PrintBatchSession {
           this.vaultStore.errorMessage ?? 'Failed to save default print settings.';
       }
     } finally {
-      row.isSavingDefault = false;
+      if (!this.isStale(activeLoadSeq, vaultGeneration)) {
+        row.isSavingDefault = false;
+      }
     }
   }
 
@@ -967,25 +766,32 @@ export class PrintBatchSession {
       this.totalEstimatedSheets >= LARGE_BATCH_SHEET_THRESHOLD &&
       this.confirmedLargeBatchSheets !== this.totalEstimatedSheets
     ) {
-      this.pendingLargeBatchConfirm = true;
+      this.pendingConfirm = 'largeBatch';
       return;
     }
-    this.pendingLargeBatchConfirm = false;
+    this.pendingConfirm = null;
     void this.submit(false);
   }
 
   confirmLargeBatchAndPrint(): void {
     this.confirmedLargeBatchSheets = this.totalEstimatedSheets;
-    this.pendingLargeBatchConfirm = false;
+    this.pendingConfirm = null;
     void this.submit(false);
   }
 
-  cancelLargeBatchConfirm(): void {
-    this.pendingLargeBatchConfirm = false;
+  requestClose(): 'close' | 'confirm-discard' | 'blocked' {
+    if (this.isBusy) {
+      return 'blocked';
+    }
+    if (this.canRetryRemaining) {
+      this.pendingConfirm = 'discard';
+      return 'confirm-discard';
+    }
+    return 'close';
   }
 
-  cancelDiscardConfirm(): void {
-    this.pendingDiscardConfirm = false;
+  dismissConfirm(): void {
+    this.pendingConfirm = null;
   }
 
   requestSafetyCapOverride(): void {
@@ -1056,7 +862,14 @@ export class PrintBatchSession {
     }
   }
 
-  private async markSubmittedAssetsPrinted(report: BatchSubmitReport): Promise<void> {
+  private async markSubmittedAssetsPrinted(
+    report: BatchSubmitReport,
+    activeLoadSeq: number,
+    vaultGeneration: number
+  ): Promise<void> {
+    if (this.isStale(activeLoadSeq, vaultGeneration)) {
+      return;
+    }
     const targetWeekStart = this.batch?.weekStartDate;
     if (!targetWeekStart) {
       return;
@@ -1079,6 +892,9 @@ export class PrintBatchSession {
       eligibleIds,
       targetWeekStart
     );
+    if (this.isStale(activeLoadSeq, vaultGeneration)) {
+      return;
+    }
     if (updatedChecklist) {
       this.prepSyncWarning = null;
       this.prepMarkedAssetIds = Array.from(new Set([...this.prepMarkedAssetIds, ...eligibleIds]));
@@ -1099,6 +915,8 @@ export class PrintBatchSession {
     rows: EditableBatchRow[];
     overrideSafetyCaps: boolean;
     isRetry: boolean;
+    activeLoadSeq: number;
+    vaultGeneration: number;
   }): Promise<BatchPlan | null> {
     this.executionPhase = 'preparing';
     const plan = await this.desktopShell.preparePrintBatch({
@@ -1107,6 +925,9 @@ export class PrintBatchSession {
       overrideSafetyCaps: options.overrideSafetyCaps,
       skipPreflight: false,
     });
+    if (this.isStale(options.activeLoadSeq, options.vaultGeneration)) {
+      return null;
+    }
     if (!options.isRetry) {
       this.lastPlan = plan;
     }
@@ -1151,12 +972,12 @@ export class PrintBatchSession {
     }
 
     const activeLoadSeq = this.loadSeq;
-    this.pendingDiscardConfirm = false;
+    const vaultGeneration = this.vaultStore.vaultGeneration;
+    this.pendingConfirm = null;
     this.safetyCapErrorMessage = null;
     this.safetyCapErrorForRetry = false;
     this.executionError = null;
     if (!isRetry) {
-      this.pendingLargeBatchConfirm = false;
       this.outcomesById = {};
       this.lastReport = null;
       this.remainingEditedSincePlan = false;
@@ -1172,8 +993,10 @@ export class PrintBatchSession {
           rows: targetRows,
           overrideSafetyCaps,
           isRetry,
+          activeLoadSeq,
+          vaultGeneration,
         });
-        if (!plan || activeLoadSeq !== this.loadSeq) {
+        if (!plan || this.isStale(activeLoadSeq, vaultGeneration)) {
           return;
         }
       } else {
@@ -1198,7 +1021,7 @@ export class PrintBatchSession {
         plan,
         overridePreflight: this.overridePreflight,
       });
-      if (activeLoadSeq !== this.loadSeq) {
+      if (this.isStale(activeLoadSeq, vaultGeneration)) {
         return;
       }
       this.lastPlan = plan;
@@ -1213,12 +1036,12 @@ export class PrintBatchSession {
       }
       this.outcomesById = nextOutcomes;
 
-      await this.markSubmittedAssetsPrinted(report);
-      if (activeLoadSeq === this.loadSeq) {
+      await this.markSubmittedAssetsPrinted(report, activeLoadSeq, vaultGeneration);
+      if (!this.isStale(activeLoadSeq, vaultGeneration)) {
         this.executionPhase = 'done';
       }
     } catch (err) {
-      if (activeLoadSeq !== this.loadSeq) {
+      if (this.isStale(activeLoadSeq, vaultGeneration)) {
         return;
       }
       const message = err instanceof Error ? err.message : String(err);

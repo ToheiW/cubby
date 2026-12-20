@@ -29,6 +29,7 @@ use axum::routing::{get, head, post};
 use axum::{Json, Router};
 use bytes::Bytes;
 use cubby_core::face_analysis;
+use cubby_core::vault::blob_store::{BlobKind, ClassroomMediaKind};
 use cubby_core::vault::trash::TrashAdapter;
 use cubby_core::vault::{
     compute_file_sha256, encode_bootstrap_frame_header, resolve_contained_file,
@@ -825,9 +826,35 @@ async fn handle_put_blob(
     let state_clone = state.clone();
     let active = staged.take().expect("staged blob install present");
     let installed = tokio::task::spawn_blocking(move || {
-        active
+        let installed = active
             .finish_with_inbox_vault(|| open_server_vault(&state_clone).map_err(|e| e.message))
-            .map_err(map_blob_install_error)
+            .map_err(map_blob_install_error)?;
+
+        let is_face_relevant_blob = installed.kind == BlobKind::ClassroomPhoto
+            && matches!(
+                installed.classroom_kind,
+                Some(ClassroomMediaKind::Photo | ClassroomMediaKind::Enrolment)
+            );
+        if is_face_relevant_blob {
+            if let Some(ref face_cache_path) = state_clone.face_cache_path {
+                let reconcile_res = open_server_vault(&state_clone)
+                    .map_err(|e| e.message)
+                    .and_then(|vault| {
+                        let mut cache = FaceCache::open_for_vault(face_cache_path, &vault)
+                            .map_err(|e| format!("Failed to open FaceCache: {e}"))?;
+                        face_analysis::reconcile_face_cache(&vault, &mut cache, None)
+                            .map_err(|e| format!("FaceCache reconcile failed: {e}"))
+                    });
+                if let Err(err) = reconcile_res {
+                    eprintln!(
+                        "Warning: post-blob FaceCache reconcile failed after installing '{}': {err}",
+                        installed.relative_path
+                    );
+                }
+            }
+        }
+
+        Ok::<_, ApiError>(installed)
     })
     .await
     .map_err(|e| ApiError::internal(format!("Finalize blob upload task panicked: {e}")))??;

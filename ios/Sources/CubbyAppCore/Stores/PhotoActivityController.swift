@@ -457,7 +457,19 @@ public final class PhotoActivityController {
     }
 
     public func setImportProgress(_ progress: PhotoImportProgress?) {
+        let wasImporting = importProgress != nil
         importProgress = progress
+        if wasImporting,
+           progress == nil,
+           hasCompletedInitialAppear,
+           inFlightMutationDepth == 0,
+           !store.isImporting,
+           store.refreshRevision != lastSeenStoreRevision
+        {
+            Task { [weak self] in
+                await self?.reloadIfStoreRevisionAdvanced()
+            }
+        }
     }
 
     public func showToast(_ message: String) {
@@ -710,24 +722,22 @@ public final class PhotoActivityController {
         student: MobileActivityRosterStudent,
         currentlyTagged: Bool
     ) async -> Bool {
-        inFlightMutationDepth += 1
-        isMutating = true
-        lightboxErrorMessage = nil
-        defer {
-            isMutating = false
-            inFlightMutationDepth -= 1
-        }
-        do {
-            _ = try await store.setPhotoTag(
-                photoId: photo.id,
-                studentId: student.studentId,
-                tagged: !currentlyTagged
-            )
-            await loadDetail()
-            return true
-        } catch {
-            lightboxErrorMessage = error.localizedDescription
-            return false
+        await withMutationScope {
+            isMutating = true
+            lightboxErrorMessage = nil
+            defer { isMutating = false }
+            do {
+                _ = try await store.setPhotoTag(
+                    photoId: photo.id,
+                    studentId: student.studentId,
+                    tagged: !currentlyTagged
+                )
+                await loadDetail()
+                return true
+            } catch {
+                lightboxErrorMessage = error.localizedDescription
+                return false
+            }
         }
     }
 
@@ -737,45 +747,43 @@ public final class PhotoActivityController {
         student: MobileActivityRosterStudent,
         currentlyStarred: Bool
     ) async -> ReportStarOutcome {
-        inFlightMutationDepth += 1
-        isMutating = true
-        lightboxErrorMessage = nil
-        defer {
-            isMutating = false
-            inFlightMutationDepth -= 1
-        }
-        do {
-            if currentlyStarred {
-                _ = try await store.deselectPhotoForReport(
-                    studentId: student.studentId,
-                    photoId: photo.id
-                )
-                await loadDetail()
-                return .unselected
-            } else {
-                let outcome = try await store.selectPhotoForReport(
-                    studentId: student.studentId,
-                    photoId: photo.id,
-                    confirmFourthPhoto: false
-                )
-                switch outcome {
-                case .selected, .alreadySelected:
-                    await loadDetail()
-                    return .selected
-                case .needsFourthPhotoConfirmation(_, let currentCount):
-                    lastSeenStoreRevision = store.refreshRevision
-                    pendingFourthConfirm = FourthPhotoConfirmRequest(
-                        photoId: photo.id,
+        await withMutationScope {
+            isMutating = true
+            lightboxErrorMessage = nil
+            defer { isMutating = false }
+            do {
+                if currentlyStarred {
+                    _ = try await store.deselectPhotoForReport(
                         studentId: student.studentId,
-                        studentName: student.shortName,
-                        currentCount: currentCount
+                        photoId: photo.id
                     )
-                    return .needsFourthPhotoConfirmation
+                    await loadDetail()
+                    return .unselected
+                } else {
+                    let outcome = try await store.selectPhotoForReport(
+                        studentId: student.studentId,
+                        photoId: photo.id,
+                        confirmFourthPhoto: false
+                    )
+                    switch outcome {
+                    case .selected, .alreadySelected:
+                        await loadDetail()
+                        return .selected
+                    case .needsFourthPhotoConfirmation(_, let currentCount):
+                        lastSeenStoreRevision = store.refreshRevision
+                        pendingFourthConfirm = FourthPhotoConfirmRequest(
+                            photoId: photo.id,
+                            studentId: student.studentId,
+                            studentName: student.shortName,
+                            currentCount: currentCount
+                        )
+                        return .needsFourthPhotoConfirmation
+                    }
                 }
+            } catch {
+                lightboxErrorMessage = error.localizedDescription
+                return .failed
             }
-        } catch {
-            lightboxErrorMessage = error.localizedDescription
-            return .failed
         }
     }
 
@@ -784,25 +792,23 @@ public final class PhotoActivityController {
         photoId: String,
         studentId: String
     ) async -> Bool {
-        inFlightMutationDepth += 1
-        isMutating = true
-        lightboxErrorMessage = nil
-        defer {
-            isMutating = false
-            inFlightMutationDepth -= 1
-        }
-        do {
-            _ = try await store.selectPhotoForReport(
-                studentId: studentId,
-                photoId: photoId,
-                confirmFourthPhoto: true
-            )
-            pendingFourthConfirm = nil
-            await loadDetail()
-            return true
-        } catch {
-            lightboxErrorMessage = error.localizedDescription
-            return false
+        await withMutationScope {
+            isMutating = true
+            lightboxErrorMessage = nil
+            defer { isMutating = false }
+            do {
+                _ = try await store.selectPhotoForReport(
+                    studentId: studentId,
+                    photoId: photoId,
+                    confirmFourthPhoto: true
+                )
+                pendingFourthConfirm = nil
+                await loadDetail()
+                return true
+            } catch {
+                lightboxErrorMessage = error.localizedDescription
+                return false
+            }
         }
     }
 
@@ -811,34 +817,34 @@ public final class PhotoActivityController {
         _ photo: MobileClassroomPhoto,
         fromLightbox: Bool = false
     ) async -> Bool {
-        inFlightMutationDepth += 1
-        if fromLightbox {
-            isMutating = true
-            lightboxErrorMessage = nil
-        } else {
-            errorMessage = nil
-        }
-        defer {
-            if fromLightbox { isMutating = false }
-            inFlightMutationDepth -= 1
-        }
-        do {
-            _ = try await store.setActivityCover(activityId: activeActivity.id, fromPhotoId: photo.id)
-            currentCoverPhotoId = photo.id
-            await loadDetail()
+        await withMutationScope {
             if fromLightbox {
-                showLightboxToast("Set as Activity cover")
+                isMutating = true
+                lightboxErrorMessage = nil
             } else {
-                showToast("Updated Activity cover")
+                errorMessage = nil
             }
-            return true
-        } catch {
-            if fromLightbox {
-                lightboxErrorMessage = error.localizedDescription
-            } else {
-                errorMessage = error.localizedDescription
+            defer {
+                if fromLightbox { isMutating = false }
             }
-            return false
+            do {
+                _ = try await store.setActivityCover(activityId: activeActivity.id, fromPhotoId: photo.id)
+                currentCoverPhotoId = photo.id
+                await loadDetail()
+                if fromLightbox {
+                    showLightboxToast("Set as Activity cover")
+                } else {
+                    showToast("Updated Activity cover")
+                }
+                return true
+            } catch {
+                if fromLightbox {
+                    lightboxErrorMessage = error.localizedDescription
+                } else {
+                    errorMessage = error.localizedDescription
+                }
+                return false
+            }
         }
     }
 
@@ -849,57 +855,57 @@ public final class PhotoActivityController {
         fromLightbox: Bool = false
     ) async -> MoveOutcome {
         guard !photoIds.isEmpty else { return .failed }
-        inFlightMutationDepth += 1
-        if fromLightbox {
-            isMutating = true
-            lightboxErrorMessage = nil
-        } else {
-            errorMessage = nil
-        }
-        defer {
-            if fromLightbox { isMutating = false }
-            inFlightMutationDepth -= 1
-        }
-        do {
-            let result = try await store.movePhotos(
-                photoIds: photoIds,
-                toActivityId: destinationActivityId
-            )
-            if result.movedCount == 0 && result.skippedDuplicateCount > 0 {
-                lastSeenStoreRevision = store.refreshRevision
+        return await withMutationScope {
+            if fromLightbox {
+                isMutating = true
+                lightboxErrorMessage = nil
+            } else {
+                errorMessage = nil
+            }
+            defer {
+                if fromLightbox { isMutating = false }
+            }
+            do {
+                let result = try await store.movePhotos(
+                    photoIds: photoIds,
+                    toActivityId: destinationActivityId
+                )
+                if result.movedCount == 0 && result.skippedDuplicateCount > 0 {
+                    lastSeenStoreRevision = store.refreshRevision
+                    if fromLightbox {
+                        showLightboxToast("Photo is already in that Activity")
+                    } else {
+                        showToast(
+                            photoIds.count == 1
+                                ? "Photo is already in that Activity"
+                                : "Selected photos are already in that Activity"
+                        )
+                    }
+                    return .alreadyInDestination
+                }
+                if !fromLightbox && selectionMode == .manageBatch {
+                    exitSelectionMode()
+                }
+                await loadDetail()
                 if fromLightbox {
-                    showLightboxToast("Photo is already in that Activity")
+                    removePhotosFromLightbox(photoIds)
                 } else {
+                    let moved = Int(result.movedCount)
                     showToast(
-                        photoIds.count == 1
-                            ? "Photo is already in that Activity"
-                            : "Selected photos are already in that Activity"
+                        destinationActivityId == nil
+                            ? "Moved \(moved) photo\(moved == 1 ? "" : "s") to Unassigned"
+                            : "Moved \(moved) photo\(moved == 1 ? "" : "s")"
                     )
                 }
-                return .alreadyInDestination
+                return .moved(count: Int(result.movedCount), toUnassigned: destinationActivityId == nil)
+            } catch {
+                if fromLightbox {
+                    lightboxErrorMessage = error.localizedDescription
+                } else {
+                    errorMessage = error.localizedDescription
+                }
+                return .failed
             }
-            if !fromLightbox && selectionMode == .manageBatch {
-                exitSelectionMode()
-            }
-            await loadDetail()
-            if fromLightbox {
-                removePhotosFromLightbox(photoIds)
-            } else {
-                let moved = Int(result.movedCount)
-                showToast(
-                    destinationActivityId == nil
-                        ? "Moved \(moved) photo\(moved == 1 ? "" : "s") to Unassigned"
-                        : "Moved \(moved) photo\(moved == 1 ? "" : "s")"
-                )
-            }
-            return .moved(count: Int(result.movedCount), toUnassigned: destinationActivityId == nil)
-        } catch {
-            if fromLightbox {
-                lightboxErrorMessage = error.localizedDescription
-            } else {
-                errorMessage = error.localizedDescription
-            }
-            return .failed
         }
     }
 
@@ -909,67 +915,86 @@ public final class PhotoActivityController {
         fromLightbox: Bool = false
     ) async -> Int? {
         guard !photoIds.isEmpty else { return nil }
-        inFlightMutationDepth += 1
-        if fromLightbox {
-            isMutating = true
-            lightboxErrorMessage = nil
-        } else {
-            errorMessage = nil
-        }
-        defer {
-            if fromLightbox { isMutating = false }
-            inFlightMutationDepth -= 1
-        }
-        do {
-            let deleted = Int(try await store.deletePhotos(photoIds: photoIds))
-            if !fromLightbox && selectionMode == .manageBatch {
-                exitSelectionMode()
-            }
-            await loadDetail()
+        return await withMutationScope {
             if fromLightbox {
-                removePhotosFromLightbox(photoIds)
+                isMutating = true
+                lightboxErrorMessage = nil
             } else {
-                showToast("Deleted \(deleted) photo\(deleted == 1 ? "" : "s")")
+                errorMessage = nil
             }
-            return deleted
-        } catch {
-            if fromLightbox {
-                lightboxErrorMessage = error.localizedDescription
-            } else {
-                errorMessage = error.localizedDescription
+            defer {
+                if fromLightbox { isMutating = false }
             }
-            return nil
+            do {
+                let deleted = Int(try await store.deletePhotos(photoIds: photoIds))
+                if !fromLightbox && selectionMode == .manageBatch {
+                    exitSelectionMode()
+                }
+                await loadDetail()
+                if fromLightbox {
+                    removePhotosFromLightbox(photoIds)
+                } else {
+                    showToast("Deleted \(deleted) photo\(deleted == 1 ? "" : "s")")
+                }
+                return deleted
+            } catch {
+                if fromLightbox {
+                    lightboxErrorMessage = error.localizedDescription
+                } else {
+                    errorMessage = error.localizedDescription
+                }
+                return nil
+            }
         }
     }
 
     /// Runs a single-pass detail reload after a completed photo import without double reloading
     /// on the `store.refreshRevision` bump caused by `importStagedPhotoFiles`.
     public func finishImport(importedCount: Int, skippedDuplicateCount: Int) async {
-        inFlightMutationDepth += 1
-        defer { inFlightMutationDepth -= 1 }
-        if importedCount > 0 {
-            await loadDetail()
-            if skippedDuplicateCount > 0 {
+        await withMutationScope {
+            if importedCount > 0 {
+                await loadDetail()
+                if skippedDuplicateCount > 0 {
+                    showToast(
+                        "Imported \(importedCount) photo\(importedCount == 1 ? "" : "s") (\(skippedDuplicateCount) duplicate\(skippedDuplicateCount == 1 ? "" : "s") skipped)"
+                    )
+                } else {
+                    showToast("Imported \(importedCount) photo\(importedCount == 1 ? "" : "s")")
+                }
+            } else if skippedDuplicateCount > 0 {
+                lastSeenStoreRevision = store.refreshRevision
                 showToast(
-                    "Imported \(importedCount) photo\(importedCount == 1 ? "" : "s") (\(skippedDuplicateCount) duplicate\(skippedDuplicateCount == 1 ? "" : "s") skipped)"
+                    skippedDuplicateCount == 1
+                        ? "Skipped 1 duplicate photo already in this Activity"
+                        : "Skipped \(skippedDuplicateCount) duplicate photos already in this Activity"
                 )
             } else {
-                showToast("Imported \(importedCount) photo\(importedCount == 1 ? "" : "s")")
+                lastSeenStoreRevision = store.refreshRevision
+                errorMessage = "Couldn’t import the selected photos."
             }
-        } else if skippedDuplicateCount > 0 {
-            lastSeenStoreRevision = store.refreshRevision
-            showToast(
-                skippedDuplicateCount == 1
-                    ? "Skipped 1 duplicate photo already in this Activity"
-                    : "Skipped \(skippedDuplicateCount) duplicate photos already in this Activity"
-            )
-        } else {
-            lastSeenStoreRevision = store.refreshRevision
-            errorMessage = "Couldn’t import the selected photos."
         }
     }
 
     // MARK: - Private Helpers
+
+    private func withMutationScope<T>(_ body: () async -> T) async -> T {
+        inFlightMutationDepth += 1
+        let result = await body()
+        inFlightMutationDepth -= 1
+        await reloadIfStoreRevisionAdvanced()
+        return result
+    }
+
+    private func reloadIfStoreRevisionAdvanced() async {
+        guard hasCompletedInitialAppear,
+              inFlightMutationDepth == 0,
+              !isImportingPhotos,
+              store.refreshRevision != lastSeenStoreRevision
+        else {
+            return
+        }
+        await loadDetail()
+    }
 
     private func applyLoadedDetail(_ loaded: PhotoActivityDetailView) {
         detail = loaded
@@ -990,21 +1015,19 @@ public final class PhotoActivityController {
         onFacePhotoId photoId: String,
         _ operation: () async throws -> Void
     ) async -> Bool {
-        inFlightMutationDepth += 1
-        isMutating = true
-        lightboxErrorMessage = nil
-        defer {
-            isMutating = false
-            inFlightMutationDepth -= 1
-        }
-        do {
-            try await operation()
-            await loadDetail()
-            advanceAfterFaceMutation(on: photoId)
-            return true
-        } catch {
-            lightboxErrorMessage = error.localizedDescription
-            return false
+        await withMutationScope {
+            isMutating = true
+            lightboxErrorMessage = nil
+            defer { isMutating = false }
+            do {
+                try await operation()
+                await loadDetail()
+                advanceAfterFaceMutation(on: photoId)
+                return true
+            } catch {
+                lightboxErrorMessage = error.localizedDescription
+                return false
+            }
         }
     }
 

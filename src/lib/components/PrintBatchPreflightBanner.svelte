@@ -1,6 +1,7 @@
 <script lang="ts">
   import { AlertTriangle, Loader2, RefreshCw, Settings, XCircle } from 'lucide-svelte';
-  import { FOCUS_RING, type PrintBatchSession } from '$lib/store/printBatchSession.svelte';
+  import { FOCUS_RING } from '$lib/store/printBatchCalculations';
+  import type { PrintBatchSession } from '$lib/store/printBatchSession.svelte';
   import PrinterStatusBanner from './PrinterStatusBanner.svelte';
 
   interface Props {

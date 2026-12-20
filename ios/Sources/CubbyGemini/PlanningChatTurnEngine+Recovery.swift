@@ -314,32 +314,11 @@ extension PlanningChatTurnEngine {
 
             if useStoredPDF, job.interaction == nil {
                 do {
-                    job.interaction = try await GeminiRetry.run(
-                        policy: retryPolicy,
-                        status: status,
-                        previousAttempts: job.attempts,
-                        schedule: recordRetryDelay
-                    ) {
-                        try await self.transport.startBackgroundPDF(
-                            apiKey: apiKey,
-                            model: pdfModel,
-                            brief: brief,
-                            includeStdoutFallback: needsFallback,
-                            thinkingLevel: pdfThinking
-                        )
-                    }
-                    job.attempts = 0
-                    job.retryAt = nil
-                    try await checkpoint(job)
-                } catch GeminiTransportError.httpStatus(404, _) where pdfModel != job.model {
-                    pdfModel = job.model
-                    needsFallback = pdfStdoutFallbackModels.contains(pdfModel)
-                    useStoredPDF = canUseStoredPDF(pdfModel, job)
-                    if useStoredPDF {
+                    do {
                         job.interaction = try await GeminiRetry.run(
                             policy: retryPolicy,
                             status: status,
-                            previousAttempts: 0,
+                            previousAttempts: job.attempts,
                             schedule: recordRetryDelay
                         ) {
                             try await self.transport.startBackgroundPDF(
@@ -353,6 +332,29 @@ extension PlanningChatTurnEngine {
                         job.attempts = 0
                         job.retryAt = nil
                         try await checkpoint(job)
+                    } catch GeminiTransportError.httpStatus(404, _) where pdfModel != job.model {
+                        pdfModel = job.model
+                        needsFallback = pdfStdoutFallbackModels.contains(pdfModel)
+                        useStoredPDF = canUseStoredPDF(pdfModel, job)
+                        if useStoredPDF {
+                            job.interaction = try await GeminiRetry.run(
+                                policy: retryPolicy,
+                                status: status,
+                                previousAttempts: 0,
+                                schedule: recordRetryDelay
+                            ) {
+                                try await self.transport.startBackgroundPDF(
+                                    apiKey: apiKey,
+                                    model: pdfModel,
+                                    brief: brief,
+                                    includeStdoutFallback: needsFallback,
+                                    thinkingLevel: pdfThinking
+                                )
+                            }
+                            job.attempts = 0
+                            job.retryAt = nil
+                            try await checkpoint(job)
+                        }
                     }
                 } catch GeminiTransportError.httpStatus(400, let detail)
                     where detail.localizedCaseInsensitiveContains("not support")

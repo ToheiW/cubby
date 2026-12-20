@@ -32,8 +32,8 @@
     isProfileEdited,
     isRowDirty,
     type EditableBatchRow,
-    type PrintBatchSession,
-  } from '$lib/store/printBatchSession.svelte';
+  } from '$lib/store/printBatchCalculations';
+  import type { PrintBatchSession } from '$lib/store/printBatchSession.svelte';
 
   interface Props {
     session: PrintBatchSession;

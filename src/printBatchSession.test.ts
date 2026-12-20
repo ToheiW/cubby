@@ -605,14 +605,161 @@ describe('PrintBatchSession (headless, real Rust VaultClient)', () => {
     session.updateRowCopies(row, '50');
     expect(session.totalEstimatedSheets).toBeGreaterThanOrEqual(50);
     session.triggerPrintFlow();
-    expect(session.pendingLargeBatchConfirm).toBe(true);
+    expect(session.pendingConfirm).toBe('largeBatch');
     expect(ctx.shell.getSubmitPrintBatchCalls()).toHaveLength(0);
 
     session.confirmLargeBatchAndPrint();
     await vi.waitFor(() => {
       expect(session.isBatchCompleted).toBe(true);
     });
-    expect(session.pendingLargeBatchConfirm).toBe(false);
+    expect(session.pendingConfirm).toBeNull();
     expect(ctx.shell.getSubmitPrintBatchCalls()).toHaveLength(1);
+  });
+
+  it('aborts state mutations and skips markWeekAssetsPrinted if vaultGeneration bumps mid-execution', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'SessionVaultGenGuard',
+      seed: {
+        fileAssets: [
+          { key: 'a', filename: 'a.pdf', title: 'Alpha Sheet' },
+          { key: 'b', filename: 'b.pdf', title: 'Beta Sheet' },
+        ],
+      },
+    });
+    const weekStart = await seedPrintableWeek(ctx, ['a', 'b']);
+    ctx.shell.setPrinters([SCHOOL_PRINTER]);
+    ctx.shell.setPrinterPreflight(makeAuthDiag('ready'));
+    ctx.shell.setPrinterStatus(READY_STATUS);
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+    const session = new PrintBatchSession({ vaultStore: store, desktopShell: ctx.shell });
+    await session.load({ kind: 'timetableWeek', weekStartDate: weekStart });
+
+    const markSpy = vi.spyOn(store.timetable, 'markWeekAssetsPrinted');
+
+    // Case 1: Vault generation bumps while preparePrintBatch is in flight
+    let resolvePrepare!: (plan: BatchPlan) => void;
+    ctx.shell.setPreparePrintBatchHandler(
+      () =>
+        new Promise<BatchPlan>((resolve) => {
+          resolvePrepare = resolve;
+        })
+    );
+
+    const initialRowIds = session.rows.map((r) => r.assetId);
+    const submitPromise1 = session.submit(false);
+    await vi.waitFor(() => expect(resolvePrepare).toBeDefined());
+
+    // Bump vaultGeneration via initialize() without calling session.load()
+    const reinit1 = store.initialize();
+    await vi.waitFor(() => expect(store.vaultGeneration).toBeGreaterThan(1));
+    const genAfterSwitch1 = store.vaultGeneration;
+
+    resolvePrepare(
+      makePlanFromInput(
+        SCHOOL_PRINTER,
+        [{ id: ctx.assets.a.id, label: 'Alpha Sheet', filePath: 'a.pdf', settings: session.rows[0].settings }],
+        {
+          printerStatus: BLOCKED_STATUS,
+          skippedItems: [
+            {
+              id: ctx.assets.b.id,
+              label: 'Beta Sheet',
+              sourcePath: 'b.pdf',
+              kind: 'conversionFailed',
+              reason: 'Stale skip',
+              fileExists: true,
+            },
+          ],
+        }
+      )
+    );
+    await submitPromise1;
+    await reinit1;
+
+    expect(session.lastPlan).toBeNull();
+    expect(session.printerStatus).not.toEqual(BLOCKED_STATUS);
+    expect(session.rows.map((r) => r.assetId)).toEqual(initialRowIds);
+    expect(session.skippedItems).toEqual([]);
+    expect(ctx.shell.getSubmitPrintBatchCalls()).toHaveLength(0);
+    expect(markSpy).not.toHaveBeenCalled();
+
+    // Case 2: Vault generation bumps while submitPrintBatch is in flight
+    ctx.shell.setPreparePrintBatchHandler((input) => makePlanFromInput(input.printer, input.items));
+    let resolveSubmit!: (report: BatchSubmitReport) => void;
+    const submitSpy = vi.spyOn(ctx.shell, 'submitPrintBatch').mockImplementationOnce(
+      () =>
+        new Promise<BatchSubmitReport>((resolve) => {
+          resolveSubmit = resolve;
+        })
+    );
+
+    await session.load({ kind: 'timetableWeek', weekStartDate: weekStart });
+    const submitPromise2 = session.submit(false);
+    await vi.waitFor(() => expect(resolveSubmit).toBeDefined());
+
+    const reinit2 = store.initialize();
+    await vi.waitFor(() => expect(store.vaultGeneration).toBeGreaterThan(genAfterSwitch1));
+
+    resolveSubmit({
+      printerId: SCHOOL_PRINTER.id,
+      printerName: SCHOOL_PRINTER.name,
+      haltedOnError: false,
+      outcomes: [
+        { id: ctx.assets.a.id, label: 'Alpha Sheet', status: 'submitted', cupsJobId: 'J-99', error: null },
+        { id: ctx.assets.b.id, label: 'Beta Sheet', status: 'submitted', cupsJobId: 'J-100', error: null },
+      ],
+    });
+    await submitPromise2;
+    await reinit2;
+
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+    expect(session.lastReport).toBeNull();
+    expect(session.outcomesById).toEqual({});
+    expect(session.prepMarkedAssetIds).toEqual([]);
+    expect(markSpy).not.toHaveBeenCalled();
+  });
+
+  it('coordinates close confirmation through pendingConfirm union', async () => {
+    const ctx = await createTestVault({
+      vaultName: 'SessionConfirmUnionVault',
+      seed: {
+        fileAssets: [
+          { key: 'a', filename: 'a.pdf', title: 'Alpha' },
+          { key: 'b', filename: 'b.pdf', title: 'Beta' },
+        ],
+      },
+    });
+    const weekStart = await seedPrintableWeek(ctx, ['a', 'b']);
+    ctx.shell.setPrinters([SCHOOL_PRINTER]);
+    ctx.shell.setPrinterPreflight(makeAuthDiag('ready'));
+    ctx.shell.setPrinterStatus(READY_STATUS);
+
+    const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
+    await store.initialize();
+    const session = new PrintBatchSession({ vaultStore: store, desktopShell: ctx.shell });
+    await session.load({ kind: 'timetableWeek', weekStartDate: weekStart });
+
+    expect(session.requestClose()).toBe('close');
+    expect(session.pendingConfirm).toBeNull();
+
+    // Halted batch requires discard confirmation
+    vi.spyOn(ctx.shell, 'submitPrintBatch').mockResolvedValueOnce({
+      printerId: SCHOOL_PRINTER.id,
+      printerName: SCHOOL_PRINTER.name,
+      haltedOnError: true,
+      outcomes: [
+        { id: ctx.assets.a.id, label: 'Alpha', status: 'submitted', cupsJobId: 'J-1', error: null },
+        { id: ctx.assets.b.id, label: 'Beta', status: 'failed', cupsJobId: null, error: 'Jam' },
+      ],
+    });
+    await session.submit(false);
+
+    expect(session.requestClose()).toBe('confirm-discard');
+    expect(session.pendingConfirm).toBe('discard');
+
+    session.dismissConfirm();
+    expect(session.pendingConfirm).toBeNull();
   });
 });

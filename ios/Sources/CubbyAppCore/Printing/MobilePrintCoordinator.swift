@@ -390,64 +390,60 @@ public nonisolated final class MobilePrintCoordinator: MobilePrintHostCallback, 
 
     // MARK: - Path Confinement & Office SHA-256 Verification
 
-    private func confinedLocalPreviewPdfURL(rawPath: String?, title: String) throws -> URL {
+    private func confinedExistingFileURL(
+        candidate rawPath: String?,
+        underRoot rootURL: URL,
+        requiredExtension: String? = nil,
+        title: String
+    ) throws -> URL {
         guard let rawPath, !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw MobilePrintError.fileMissing(title)
         }
-        guard let allowedRoot = allowedLocalPdfRootURL else {
-            throw MobilePrintError.fileMissing(title)
-        }
         let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath()
-        let canonicalRoot = allowedRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let canonicalRoot = rootURL.standardizedFileURL.resolvingSymlinksInPath()
         let rootPrefix = canonicalRoot.path.hasSuffix("/")
             ? canonicalRoot.path
             : canonicalRoot.path + "/"
         var isDirectory: ObjCBool = false
+        let matchesExtension = requiredExtension.map {
+            candidate.pathExtension.lowercased() == $0.lowercased()
+        } ?? true
         guard candidate.path.hasPrefix(rootPrefix),
-              candidate.pathExtension.lowercased() == "pdf",
+              matchesExtension,
               FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
               !isDirectory.boolValue
         else {
             throw MobilePrintError.fileMissing(title)
         }
         return candidate
+    }
+
+    private func confinedLocalPreviewPdfURL(rawPath: String?, title: String) throws -> URL {
+        guard let allowedRoot = allowedLocalPdfRootURL else {
+            throw MobilePrintError.fileMissing(title)
+        }
+        return try confinedExistingFileURL(
+            candidate: rawPath,
+            underRoot: allowedRoot,
+            requiredExtension: "pdf",
+            title: title
+        )
     }
 
     private func confinedVaultInboxFileURL(rawPath: String?, title: String) throws -> URL {
-        guard let rawPath, !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw MobilePrintError.fileMissing(title)
-        }
-        let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath()
-        let inboxRoot = client.vaultURL
-            .appendingPathComponent("inbox", isDirectory: true)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-        let rootPrefix = inboxRoot.path.hasSuffix("/") ? inboxRoot.path : inboxRoot.path + "/"
-        var isDirectory: ObjCBool = false
-        guard candidate.path.hasPrefix(rootPrefix),
-              FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue
-        else {
-            throw MobilePrintError.fileMissing(title)
-        }
-        return candidate
+        try confinedExistingFileURL(
+            candidate: rawPath,
+            underRoot: client.vaultURL.appendingPathComponent("inbox", isDirectory: true),
+            title: title
+        )
     }
 
     private func confinedVaultFileURL(rawPath: String, title: String) throws -> URL {
-        guard !rawPath.isEmpty else {
-            throw MobilePrintError.fileMissing(title)
-        }
-        let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath()
-        let vaultRoot = client.vaultURL.standardizedFileURL.resolvingSymlinksInPath()
-        let rootPrefix = vaultRoot.path.hasSuffix("/") ? vaultRoot.path : vaultRoot.path + "/"
-        var isDirectory: ObjCBool = false
-        guard candidate.path.hasPrefix(rootPrefix),
-              FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue
-        else {
-            throw MobilePrintError.fileMissing(title)
-        }
-        return candidate
+        try confinedExistingFileURL(
+            candidate: rawPath,
+            underRoot: client.vaultURL,
+            title: title
+        )
     }
 
     /// Computes the live lowercase 64-character SHA-256 hex digest of an Office Asset's source

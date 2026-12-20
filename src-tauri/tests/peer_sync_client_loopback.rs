@@ -2532,3 +2532,230 @@ async fn phase7_face_cache_reconciliation_executes_atomically_on_both_mac_server
         );
     }
 }
+
+#[tokio::test]
+async fn pushed_classroom_photo_blob_reopens_completed_mac_face_job_to_pending() {
+    use cubby_core::face_analysis;
+    use cubby_core::face_inference::COREML_FACE_MODEL_ID;
+    use cubby_core::face_matcher::{l2_normalize, EMBEDDING_DIM};
+    use cubby_core::vault::{
+        ActivityCategory, CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput,
+        CreateStudentInput, DetectedFaceObservation, FaceCache, ImportClassroomPhotoBytesInput,
+        LocalFaceJobStatus, NormalizedFaceBox, RecordPhotoAnalysisInput,
+        StoreEnrolmentEmbeddingInput, UpsertLocalFaceJobInput,
+    };
+
+    let dir = TempDir::new().expect("tempdir");
+    let config_dir = dir.path().join("app_config");
+    let mac_root = dir.path().join("MacPostBlobVault");
+    let ios_root = dir.path().join("IosPostBlobVault");
+    let mac_face_cache_path = dir.path().join("MacLocalCache").join("face_cache.db");
+
+    let mut unit_vec = vec![0.0_f32; EMBEDDING_DIM];
+    unit_vec[0] = 1.0;
+    let unit_vec = l2_normalize(&unit_vec).expect("unit vec");
+
+    let activity_id = {
+        let mut mac = Vault::create(&mac_root)
+            .expect("create mac")
+            .with_trash_adapter(Arc::new(FakeTrashAdapter));
+        let cls = mac
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let sem = mac
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                ..Default::default()
+            })
+            .expect("sem");
+        let maya = mac
+            .create_student(CreateStudentInput {
+                class_id: cls.id.clone(),
+                full_name: "Maya Chen".to_string(),
+                short_name: "Maya".to_string(),
+                face_consent: Some(true),
+                ..Default::default()
+            })
+            .expect("maya");
+        let act = mac
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: cls.id,
+                semester_id: sem.id,
+                name: "Garden Walk".to_string(),
+                activity_date: "2026-10-20".to_string(),
+                category: Some(ActivityCategory::Art),
+                description: None,
+            })
+            .expect("act");
+        let box_a = NormalizedFaceBox::new(0.1, 0.1, 0.3, 0.3);
+        let maya_ref = mac
+            .add_enrolment_face_reference_from_bytes(&maya.id, "maya.jpg", b"maya-ref", box_a)
+            .expect("maya ref");
+        let initial_photo = mac
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                activity_id: Some(act.id.clone()),
+                filename: "garden-1.jpg".to_string(),
+                bytes: b"mac-garden-photo-1".to_vec(),
+                captured_at: None,
+            })
+            .expect("initial photo");
+
+        // Mark MacBook's FaceCache analysis for this Photo Activity as Completed.
+        let mut mac_cache =
+            FaceCache::open_for_vault(&mac_face_cache_path, &mac).expect("mac face cache");
+        face_analysis::store_enrolment_embedding(
+            &mac,
+            &mut mac_cache,
+            StoreEnrolmentEmbeddingInput {
+                face_reference_id: maya_ref.id,
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                embedding: unit_vec.clone(),
+            },
+        )
+        .expect("mac maya emb");
+        face_analysis::record_photo_analysis(
+            &mut mac,
+            &mut mac_cache,
+            RecordPhotoAnalysisInput {
+                photo_id: initial_photo.id,
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                faces: vec![DetectedFaceObservation {
+                    face_box: box_a,
+                    pixel_width: 120.0,
+                    score: 0.95,
+                    sharpness: 85.0,
+                    frontal: true,
+                    embedding: unit_vec,
+                }],
+            },
+        )
+        .expect("mac photo analysis");
+        face_analysis::checkpoint_local_face_job(
+            &mut mac_cache,
+            UpsertLocalFaceJobInput {
+                activity_id: act.id.clone(),
+                status: LocalFaceJobStatus::Completed,
+                cursor_photo_id: None,
+                message: None,
+            },
+        )
+        .expect("mark mac face job completed");
+
+        let before_state = face_analysis::evaluate_activity_face_state(
+            &mac,
+            &mac_cache,
+            &act.id,
+            COREML_FACE_MODEL_ID,
+        )
+        .expect("evaluate before state");
+        let before_job = before_state
+            .evaluation
+            .job_progress
+            .job
+            .expect("job exists");
+        assert_eq!(before_job.status, LocalFaceJobStatus::Completed);
+        assert_eq!(before_state.evaluation.job_progress.pending_photos, 0);
+
+        act.id
+    };
+
+    let manager = start_sync_manager(config_dir).with_face_cache_path(mac_face_cache_path.clone());
+    let status = manager.enable_for_vault(&mac_root).expect("enable server");
+    let qr = status.qr_payload.expect("qr");
+    let port = manager.bound_addr().expect("addr").port();
+
+    let client = PeerSyncClient::new();
+    let paired = client
+        .pair(
+            "127.0.0.1".to_string(),
+            port,
+            qr.cert_fingerprint.clone(),
+            qr.pairing_code,
+            "ios-post-blob".to_string(),
+            "Teacher iPhone".to_string(),
+        )
+        .await
+        .expect("pair");
+
+    let cfg = PeerSyncConfig {
+        host: "127.0.0.1".to_string(),
+        port,
+        cert_fingerprint: qr.cert_fingerprint,
+        bearer_token: paired.bearer_token,
+        device_id: "ios-post-blob".to_string(),
+        device_name: "Teacher iPhone".to_string(),
+        expected_vault_id: Some(paired.vault_id),
+        oversized_inbox_threshold_bytes: None,
+        auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
+    };
+
+    // 1. Bootstrap iPhone Vault from MacBook.
+    let boot = client
+        .sync_with_peer(
+            ios_root.to_string_lossy().into_owned(),
+            cfg.clone(),
+            None,
+            None,
+        )
+        .await
+        .expect("bootstrap");
+    assert!(boot.did_bootstrap);
+
+    // 2. Capture a new Classroom Photo on iPhone for the already-Completed Photo Activity.
+    let pushed_photo = {
+        let mut ios = Vault::open(&ios_root).expect("open ios");
+        ios.import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+            activity_id: Some(activity_id.clone()),
+            filename: "garden-2.jpg".to_string(),
+            bytes: b"iphone-garden-photo-2".to_vec(),
+            captured_at: None,
+        })
+        .expect("ios import photo")
+    };
+
+    // 3. Incremental sync pushes the `classroom_photos` op first (`POST /sync/ops`) and then
+    //    uploads the blob (`PUT /sync/blobs/{sha}`). Post-blob FaceCache reconciliation in
+    //    `handle_put_blob` MUST reopen MacBook's Completed face job to Pending once the blob lands!
+    let inc = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg, None, None)
+        .await
+        .expect("incremental sync");
+    assert!(!inc.did_bootstrap);
+    assert!(inc.pushed_ops > 0);
+    assert_eq!(inc.uploaded_blobs, 1);
+
+    let mac = Vault::open(&mac_root).expect("reopen mac");
+    let synced_photo = mac
+        .get_classroom_photo(&pushed_photo.id)
+        .expect("mac has pushed photo");
+    assert_eq!(
+        fs::read(mac_root.join(&synced_photo.relative_path)).expect("mac photo blob on disk"),
+        b"iphone-garden-photo-2"
+    );
+
+    let mac_cache = FaceCache::open_for_vault(&mac_face_cache_path, &mac).expect("mac cache");
+    let after_state = face_analysis::evaluate_activity_face_state(
+        &mac,
+        &mac_cache,
+        &activity_id,
+        COREML_FACE_MODEL_ID,
+    )
+    .expect("evaluate after state");
+    let progress = after_state.evaluation.job_progress;
+    let reopened_job = progress.job.expect("job exists");
+    assert_eq!(
+        reopened_job.status,
+        LocalFaceJobStatus::Pending,
+        "MacBook Completed face job must reopen to Pending after pushed ClassroomPhoto blob uploads"
+    );
+    assert_eq!(reopened_job.message.as_deref(), Some("New photos synced"));
+    assert_eq!(progress.total_photos, 2);
+    assert_eq!(progress.analysed_photos, 1);
+    assert_eq!(progress.pending_photos, 1);
+    assert_eq!(progress.next_photo_id.as_deref(), Some(pushed_photo.id.as_str()));
+}

@@ -177,21 +177,6 @@ fn error_chain(err: &reqwest::Error) -> String {
     chain
 }
 
-pub(super) fn classify_reqwest_error(
-    err: reqwest::Error,
-    pin_mismatch: &AtomicBool,
-) -> CubbyFfiError {
-    let chain = error_chain(&err);
-    if pin_mismatch.load(Ordering::SeqCst) {
-        return CubbyFfiError::TlsPinMismatch {
-            message: format!(
-                "Server TLS certificate does not match pinned SHA-256 fingerprint: {chain}"
-            ),
-        };
-    }
-    CubbyFfiError::Network { message: chain }
-}
-
 fn classify_reqwest_sync_error(err: reqwest::Error, pin_mismatch: &AtomicBool) -> PeerSyncError {
     let chain = error_chain(&err);
     if pin_mismatch.load(Ordering::SeqCst) {
@@ -202,7 +187,14 @@ fn classify_reqwest_sync_error(err: reqwest::Error, pin_mismatch: &AtomicBool) -
     PeerSyncError::Network(chain)
 }
 
-async fn parse_http_error_parts(resp: Response) -> (StatusCode, Option<String>, String) {
+pub(super) fn classify_reqwest_error(
+    err: reqwest::Error,
+    pin_mismatch: &AtomicBool,
+) -> CubbyFfiError {
+    classify_reqwest_sync_error(err, pin_mismatch).into()
+}
+
+async fn map_http_sync_error(resp: Response) -> PeerSyncError {
     let status = resp.status();
     let body_text = resp.text().await.unwrap_or_default();
     let parsed = serde_json::from_str::<SyncErrorResponse>(&body_text).ok();
@@ -217,28 +209,6 @@ async fn parse_http_error_parts(resp: Response) -> (StatusCode, Option<String>, 
             (None, msg)
         }
     };
-    (status, code, message)
-}
-
-pub(super) async fn map_http_error(resp: Response) -> CubbyFfiError {
-    let (status, code, message) = parse_http_error_parts(resp).await;
-    match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => CubbyFfiError::Unauthorized { message },
-        StatusCode::CONFLICT => CubbyFfiError::VaultMismatch { message },
-        StatusCode::NOT_FOUND => CubbyFfiError::NotFound { message },
-        StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE => {
-            if code.as_deref() == Some("sha256_mismatch") {
-                CubbyFfiError::IntegrityError { message }
-            } else {
-                CubbyFfiError::Validation { message }
-            }
-        }
-        _ => CubbyFfiError::Network { message },
-    }
-}
-
-async fn map_http_sync_error(resp: Response) -> PeerSyncError {
-    let (status, code, message) = parse_http_error_parts(resp).await;
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => PeerSyncError::Unauthorized(message),
         StatusCode::CONFLICT => PeerSyncError::VaultMismatch(message),
@@ -254,15 +224,42 @@ async fn map_http_sync_error(resp: Response) -> PeerSyncError {
     }
 }
 
+pub(super) async fn map_http_error(resp: Response) -> CubbyFfiError {
+    map_http_sync_error(resp).await.into()
+}
+
+fn check_cancelled_sync(cancel: Option<&Arc<SyncCancellationToken>>) -> Result<(), PeerSyncError> {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
+        return Err(PeerSyncError::Cancelled("Sync cancelled".to_string()));
+    }
+    Ok(())
+}
+
 pub(super) fn check_cancelled(
     cancel: Option<&Arc<SyncCancellationToken>>,
 ) -> Result<(), CubbyFfiError> {
-    if cancel.is_some_and(|c| c.is_cancelled()) {
-        return Err(CubbyFfiError::Cancelled {
-            message: "Sync cancelled".to_string(),
-        });
+    check_cancelled_sync(cancel).map_err(CubbyFfiError::from)
+}
+
+async fn run_cancellable_with<T, E, Fut>(
+    cancel: Option<&Arc<SyncCancellationToken>>,
+    fut: Fut,
+) -> Result<T, E>
+where
+    E: From<PeerSyncError>,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    check_cancelled_sync(cancel)?;
+    match cancel {
+        Some(token) => {
+            tokio::select! {
+                biased;
+                _ = token.wait_cancelled() => Err(PeerSyncError::Cancelled("Sync cancelled".to_string()).into()),
+                res = fut => res,
+            }
+        }
+        None => fut.await,
     }
-    Ok(())
 }
 
 pub(super) async fn run_cancellable<T, Fut>(
@@ -272,41 +269,7 @@ pub(super) async fn run_cancellable<T, Fut>(
 where
     Fut: std::future::Future<Output = Result<T, CubbyFfiError>>,
 {
-    check_cancelled(cancel)?;
-    match cancel {
-        Some(token) => {
-            tokio::select! {
-                biased;
-                _ = token.wait_cancelled() => Err(CubbyFfiError::Cancelled {
-                    message: "Sync cancelled".to_string(),
-                }),
-                res = fut => res,
-            }
-        }
-        None => fut.await,
-    }
-}
-
-async fn run_cancellable_sync<T, Fut>(
-    cancel: Option<&Arc<SyncCancellationToken>>,
-    fut: Fut,
-) -> Result<T, PeerSyncError>
-where
-    Fut: std::future::Future<Output = Result<T, PeerSyncError>>,
-{
-    if cancel.is_some_and(|c| c.is_cancelled()) {
-        return Err(PeerSyncError::Cancelled("Sync cancelled".to_string()));
-    }
-    match cancel {
-        Some(token) => {
-            tokio::select! {
-                biased;
-                _ = token.wait_cancelled() => Err(PeerSyncError::Cancelled("Sync cancelled".to_string())),
-                res = fut => res,
-            }
-        }
-        None => fut.await,
-    }
+    run_cancellable_with(cancel, fut).await
 }
 
 /// Pinned-TLS `reqwest` implementation of [`PeerSyncTransport`] executed from a Tokio blocking
@@ -322,7 +285,7 @@ struct ReqwestPeerSyncTransport {
 
 impl PeerSyncTransport for ReqwestPeerSyncTransport {
     fn handshake(&self, req: &HandshakeRequest) -> Result<HandshakeResponse, PeerSyncError> {
-        self.rt_handle.block_on(run_cancellable_sync(
+        self.rt_handle.block_on(run_cancellable_with(
             self.cancel.as_ref(),
             async {
                 let resp = self
@@ -348,7 +311,7 @@ impl PeerSyncTransport for ReqwestPeerSyncTransport {
         on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), PeerSyncError>,
     ) -> Result<(), PeerSyncError> {
         self.rt_handle.block_on(async {
-            let resp = run_cancellable_sync(self.cancel.as_ref(), async {
+            let resp = run_cancellable_with(self.cancel.as_ref(), async {
                 let resp = self
                     .client
                     .get(format!("{}/sync/bootstrap", self.base_url))
@@ -365,7 +328,7 @@ impl PeerSyncTransport for ReqwestPeerSyncTransport {
 
             let mut stream = resp.bytes_stream();
             loop {
-                let next_chunk = run_cancellable_sync(self.cancel.as_ref(), async {
+                let next_chunk = run_cancellable_with(self.cancel.as_ref(), async {
                     match stream.next().await {
                         Some(Ok(bytes)) => Ok(Some(bytes)),
                         Some(Err(e)) => Err(classify_reqwest_sync_error(e, &self.pin_mismatch)),
@@ -384,7 +347,7 @@ impl PeerSyncTransport for ReqwestPeerSyncTransport {
     }
 
     fn push_ops(&self, req: &SyncOpsPushRequest) -> Result<SyncOpsPushResponse, PeerSyncError> {
-        self.rt_handle.block_on(run_cancellable_sync(
+        self.rt_handle.block_on(run_cancellable_with(
             self.cancel.as_ref(),
             async {
                 let resp = self
@@ -406,7 +369,7 @@ impl PeerSyncTransport for ReqwestPeerSyncTransport {
     }
 
     fn pull_ops(&self, since_seq: i64) -> Result<SyncOpsPullResponse, PeerSyncError> {
-        self.rt_handle.block_on(run_cancellable_sync(
+        self.rt_handle.block_on(run_cancellable_with(
             self.cancel.as_ref(),
             async {
                 let resp = self
@@ -429,7 +392,7 @@ impl PeerSyncTransport for ReqwestPeerSyncTransport {
     fn head_blob(&self, sha256: &str, vault_relative_path: &str) -> Result<bool, PeerSyncError> {
         let encoded_path = percent_encode_query_value(vault_relative_path);
         let head_url = format!("{}/sync/blobs/{sha256}?path={encoded_path}", self.base_url);
-        self.rt_handle.block_on(run_cancellable_sync(
+        self.rt_handle.block_on(run_cancellable_with(
             self.cancel.as_ref(),
             async {
                 let resp = self
@@ -469,7 +432,7 @@ impl PeerSyncTransport for ReqwestPeerSyncTransport {
                 .len();
 
             let stream = ReaderStream::with_capacity(file, STREAM_CHUNK_BYTES);
-            run_cancellable_sync(self.cancel.as_ref(), async {
+            run_cancellable_with(self.cancel.as_ref(), async {
                 let resp = self
                     .client
                     .put(&url)
@@ -497,7 +460,7 @@ impl PeerSyncTransport for ReqwestPeerSyncTransport {
     ) -> Result<(), PeerSyncError> {
         let url = format!("{}/sync/blobs/{sha256}", self.base_url);
         self.rt_handle.block_on(async {
-            let resp = run_cancellable_sync(self.cancel.as_ref(), async {
+            let resp = run_cancellable_with(self.cancel.as_ref(), async {
                 let resp = self
                     .client
                     .get(&url)
@@ -516,7 +479,7 @@ impl PeerSyncTransport for ReqwestPeerSyncTransport {
 
             let mut stream = resp.bytes_stream();
             loop {
-                let next_chunk = run_cancellable_sync(self.cancel.as_ref(), async {
+                let next_chunk = run_cancellable_with(self.cancel.as_ref(), async {
                     match stream.next().await {
                         Some(Ok(bytes)) => Ok(Some(bytes)),
                         Some(Err(e)) => Err(classify_reqwest_sync_error(e, &self.pin_mismatch)),
@@ -571,16 +534,16 @@ impl PeerSyncClient {
             })
             .send()
             .await
-            .map_err(|e| classify_reqwest_error(e, &pin_mismatch))?;
+            .map_err(|e| classify_reqwest_sync_error(e, &pin_mismatch))?;
 
         if !resp.status().is_success() {
-            return Err(map_http_error(resp).await);
+            return Err(map_http_sync_error(resp).await.into());
         }
 
         let paired = resp
             .json::<PairResponse>()
             .await
-            .map_err(|e| classify_reqwest_error(e, &pin_mismatch))?;
+            .map_err(|e| classify_reqwest_sync_error(e, &pin_mismatch))?;
 
         Ok(MobilePairResult {
             protocol_version: paired.protocol_version,
@@ -602,7 +565,7 @@ impl PeerSyncClient {
         cancel_token: Option<Arc<SyncCancellationToken>>,
     ) -> Result<SyncSummary, CubbyFfiError> {
         init_process_hygiene();
-        check_cancelled(cancel_token.as_ref())?;
+        check_cancelled_sync(cancel_token.as_ref())?;
 
         let trimmed_path = vault_path.trim();
         if trimmed_path.is_empty() {

@@ -15,8 +15,8 @@
     CUSTOM_QUEUE_SENTINEL,
     formatFriendlyQueueName,
     type PrinterFormFocusTarget,
-    type PrinterSettingsSession,
-  } from '$lib/store/printerSettingsSession.svelte';
+  } from '$lib/store/printerSettingsHelpers';
+  import type { PrinterSettingsSession } from '$lib/store/printerSettingsSession.svelte';
   import InlineConfirmBanner from './InlineConfirmBanner.svelte';
   import PrinterStatusBanner from './PrinterStatusBanner.svelte';
 
