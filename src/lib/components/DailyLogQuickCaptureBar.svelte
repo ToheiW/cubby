@@ -31,9 +31,9 @@
     : controller.observedDate || 'Now');
 
   $effect(() => {
-    const prefill = classroom.inlineComposerPrefill;
+    const prefill = classroom.dailyLog.inlineComposerPrefill;
     if (!prefill || controller.isSaving) return;
-    classroom.consumeInlineComposerPrefill(prefill.seq);
+    classroom.dailyLog.consumeInlineComposerPrefill(prefill.seq);
     expanded = true;
     if (untrack(() => dirty)) {
       pendingMention = prefill.text;

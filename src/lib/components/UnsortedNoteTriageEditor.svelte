@@ -236,7 +236,7 @@
           ? 'Converted Unsorted Note to Observation'
           : `Split Unsorted Note into ${payloadDrafts.length} Observations`;
 
-      const created = await classroom.triageUnsortedNote(targetNoteId, payloadDrafts, {
+      const created = await classroom.dailyLog.triageUnsortedNote(targetNoteId, payloadDrafts, {
         toastLabel,
       });
       if (

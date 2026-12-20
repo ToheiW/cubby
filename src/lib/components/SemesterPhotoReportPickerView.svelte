@@ -36,7 +36,7 @@
   let expanded = $state<Record<string, boolean>>({});
   const detail = $derived(
     reports.pickerDetail?.student.id === reports.selectedStudentId &&
-      reports.pickerDetail?.semester.id === reports.activeSemester?.id
+      reports.pickerDetail?.semester.id === classroom.activeSemester?.id
       ? reports.pickerDetail
       : null
   );
@@ -76,7 +76,7 @@
   $effect(() => {
     // Reset per-student display expansions when switching students
     void reports.selectedStudentId;
-    void reports.activeSemester?.id;
+    void classroom.activeSemester?.id;
     preview = null;
     showSelectedPhotos = false;
     expanded = {};
@@ -402,7 +402,7 @@
     <div role="status" class="flex flex-1 items-center justify-center text-sm text-slate-500">
       Loading photos for {stepperEntries[currentIndex]?.student.fullName ?? 'student'}…
     </div>
-  {:else if !detail && reports.selectedStudentId && reports.activeSemester}
+  {:else if !detail && reports.selectedStudentId && classroom.activeSemester}
     <div class="m-auto text-center text-sm">
       <p>
         Couldn’t open the report for {stepperEntries[currentIndex]?.student.fullName ??
@@ -413,8 +413,8 @@
         use:focusOnEntry
         class="mt-2 rounded-lg bg-slate-900 px-4 py-2 text-white"
         onclick={() => {
-          if (reports.selectedStudentId && reports.activeSemester) {
-            void reports.loadStudentPicker(reports.selectedStudentId, reports.activeSemester.id);
+          if (reports.selectedStudentId && classroom.activeSemester) {
+            void reports.loadStudentPicker(reports.selectedStudentId, classroom.activeSemester.id);
           }
         }}>Retry</button
       >
@@ -477,7 +477,7 @@
                         >
                           <CachedPhotoImage
                             relativePath={photo.relativePath}
-                            fallbackUrl={reports.resolveMediaUrl(photo.relativePath)}
+                            fallbackUrl={classroom.resolveMediaUrl(photo.relativePath)}
                             alt=""
                             eager
                             imgClass="h-full w-full object-contain"
@@ -619,7 +619,7 @@
                         {@const isPruned = entry.photo.fileState === 'pruned'}
                         {@const isAvailable = entry.photo.fileState === 'available'}
                         {@const imgUrl = isAvailable
-                          ? reports.resolveMediaUrl(entry.photo.relativePath)
+                          ? classroom.resolveMediaUrl(entry.photo.relativePath)
                           : ''}
                         {@const disabled =
                           reports.isPhotoToggleInFlight(student.id, entry.photo.id) ||

@@ -45,7 +45,7 @@
 
   const studentRows = $derived.by(() => {
     const suggestionsById = new Map(
-      classroom.suggestedReportStarts.map((item) => [item.studentId, item])
+      classroom.reports.suggestedReportStarts.map((item) => [item.studentId, item])
     );
     return classroom.activeStudents.map((student) => {
       const suggestion = suggestionsById.get(student.id);
@@ -129,11 +129,11 @@
     formError = null;
     isSubmitting = true;
     try {
-      if (!(await classroom.flushReportDraft())) {
+      if (!(await classroom.reports.flushReportDraft())) {
         formError = 'Could not save the current report. Return to the draft and retry.';
         return;
       }
-      const result = await classroom.startReportCycle({
+      const result = await classroom.reports.startReportCycle({
         classId: activeClass.id,
         periodEnd: periodEnd.trim(),
         periodLabel: periodLabel.trim() || undefined,

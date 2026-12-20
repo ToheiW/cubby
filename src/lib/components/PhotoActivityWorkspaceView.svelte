@@ -35,6 +35,8 @@
 
   const classroom = useClassroomStore();
   const photosStore = classroom.photos;
+  const parentPicker = photosStore.parentPicker;
+  const faceReview = photosStore.faceReview;
 
   let activeModal = $state<'edit' | 'delete' | null>(null);
 
@@ -51,7 +53,7 @@
   );
 
   $effect(() => {
-    return photosStore.subscribeToFaceAnalysisUpdates();
+    return faceReview.subscribeToFaceAnalysisUpdates();
   });
 
   async function handleDropFiles(paths: string[]) {
@@ -87,9 +89,9 @@
   }
 
   async function handleRosterStudentClick(studentId: string) {
-    if (photosStore.parentPickMode) {
-      if (photosStore.parentUncoveredOnly && photosStore.parentCoveredStudentIds.has(studentId)) {
-        photosStore.setParentUncoveredOnly(false);
+    if (parentPicker.parentPickMode) {
+      if (parentPicker.parentUncoveredOnly && parentPicker.parentCoveredStudentIds.has(studentId)) {
+        parentPicker.setParentUncoveredOnly(false);
         await tick();
       }
       const rowEl = document.getElementById(`parent-row-${studentId}`);
@@ -152,18 +154,18 @@
         <button
           type="button"
           data-testid="pick-for-parents-toggle"
-          aria-pressed={photosStore.parentPickMode}
-          disabled={!photosStore.parentPickMode && !photosStore.hasAvailablePhotos}
+          aria-pressed={parentPicker.parentPickMode}
+          disabled={!parentPicker.parentPickMode && !photosStore.hasAvailablePhotos}
           title={!photosStore.hasAvailablePhotos
             ? 'Photos in this Activity are archived externally'
             : undefined}
-          onclick={() => photosStore.toggleParentPickMode()}
-          class="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 {photosStore.parentPickMode
+          onclick={() => parentPicker.toggleParentPickMode()}
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 {parentPicker.parentPickMode
             ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
             : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}"
         >
           <Share2 class="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{photosStore.parentPickMode ? 'Picking for Parents' : 'Pick for Parents'}</span>
+          <span>{parentPicker.parentPickMode ? 'Picking for Parents' : 'Pick for Parents'}</span>
         </button>
 
         <button
@@ -225,22 +227,22 @@
             </button>
           </div>
 
-          {#if photosStore.parentPickMode}
+          {#if parentPicker.parentPickMode}
             <div
               data-testid="parent-picks-coverage-banner"
-              class="mt-2 rounded-xl border px-2.5 py-2 text-xs {photosStore.parentTotalPhotographedKids > 0 &&
-              photosStore.parentCoveredCount === photosStore.parentTotalPhotographedKids
+              class="mt-2 rounded-xl border px-2.5 py-2 text-xs {parentPicker.parentTotalPhotographedKids > 0 &&
+              parentPicker.parentCoveredCount === parentPicker.parentTotalPhotographedKids
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                 : 'border-amber-200 bg-amber-50/80 text-amber-950'}"
             >
               <div class="font-semibold tabular-nums">
-                Album picks: {photosStore.parentCoveredCount} / {photosStore.parentTotalPhotographedKids}
+                Album picks: {parentPicker.parentCoveredCount} / {parentPicker.parentTotalPhotographedKids}
                 kids covered
               </div>
               <p class="mt-0.5 text-[11px] opacity-85">
-                {#if photosStore.parentTotalPhotographedKids === 0}
+                {#if parentPicker.parentTotalPhotographedKids === 0}
                   Tag Students in photos to track album coverage.
-                {:else if photosStore.parentCoveredCount === photosStore.parentTotalPhotographedKids}
+                {:else if parentPicker.parentCoveredCount === parentPicker.parentTotalPhotographedKids}
                   Every tagged child is represented in your selected album.
                 {:else}
                   Click a highlighted child to jump straight to their photos.
@@ -254,12 +256,12 @@
           {#each photosStore.visibleRoster as entry (entry.studentId)}
             {@const student = classroom.studentById.get(entry.studentId)}
             {@const isFiltered =
-              !photosStore.parentPickMode && photosStore.filteredStudentId === entry.studentId}
+              !parentPicker.parentPickMode && photosStore.filteredStudentId === entry.studentId}
             {@const isMissing = entry.photoCount === 0}
-            {@const isParentCovered = photosStore.parentCoveredStudentIds.has(entry.studentId)}
+            {@const isParentCovered = parentPicker.parentCoveredStudentIds.has(entry.studentId)}
             {@const isUncoveredPhotographed =
-              photosStore.parentPickMode &&
-              photosStore.uncoveredPhotographedStudentIds.has(entry.studentId)}
+              parentPicker.parentPickMode &&
+              parentPicker.uncoveredPhotographedStudentIds.has(entry.studentId)}
             {#if student}
               <li
                 data-testid="roster-row-{student.id}"
@@ -283,13 +285,13 @@
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5">
                       <span
-                        class="truncate text-xs font-semibold {isMissing && !photosStore.parentPickMode
+                        class="truncate text-xs font-semibold {isMissing && !parentPicker.parentPickMode
                           ? 'text-amber-950'
                           : 'text-slate-900'}"
                       >
                         {student.shortName}
                       </span>
-                      {#if photosStore.parentPickMode}
+                      {#if parentPicker.parentPickMode}
                         {#if isParentCovered}
                           <span
                             data-testid="roster-covered-badge-{student.id}"
@@ -397,38 +399,38 @@
           </div>
         {/if}
         <!-- Ephemeral "Pick for Parents" action bar -->
-        {#if photosStore.parentPickMode}
+        {#if parentPicker.parentPickMode}
           <div
             data-testid="parent-picks-action-bar"
             class="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50/90 px-5 py-2.5"
           >
             <div class="flex flex-wrap items-center gap-2 text-xs">
               <span class="font-semibold text-emerald-950 tabular-nums">
-                {photosStore.parentSelectedPhotoIds.length} photo{photosStore.parentSelectedPhotoIds
+                {parentPicker.parentSelectedPhotoIds.length} photo{parentPicker.parentSelectedPhotoIds
                   .length === 1
                   ? ''
                   : 's'} selected
               </span>
-              {#if photosStore.parentTotalPhotographedKids > 0}
+              {#if parentPicker.parentTotalPhotographedKids > 0}
                 <button
                   type="button"
                   data-testid="parent-need-only-toggle"
-                  aria-pressed={photosStore.parentUncoveredOnly}
-                  onclick={() => photosStore.toggleParentUncoveredOnly()}
-                  class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition {photosStore.parentUncoveredOnly
+                  aria-pressed={parentPicker.parentUncoveredOnly}
+                  onclick={() => parentPicker.toggleParentUncoveredOnly()}
+                  class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition {parentPicker.parentUncoveredOnly
                     ? 'border-amber-500 bg-amber-500 text-white hover:bg-amber-600'
                     : 'border-emerald-300 bg-white text-emerald-900 hover:bg-emerald-100/70'}"
                 >
-                  {photosStore.parentUncoveredOnly
-                    ? `Need only (${photosStore.uncoveredPhotographedStudentIds.size})`
+                  {parentPicker.parentUncoveredOnly
+                    ? `Need only (${parentPicker.uncoveredPhotographedStudentIds.size})`
                     : 'Need only'}
                 </button>
               {/if}
-              {#if photosStore.lastParentExportResult}
+              {#if parentPicker.lastParentExportResult}
                 <button
                   type="button"
                   data-testid="reveal-parent-export-button"
-                  onclick={() => void photosStore.revealLastParentExportInFinder()}
+                  onclick={() => void parentPicker.revealLastParentExportInFinder()}
                   class="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
                 >
                   <FolderOpen class="h-3 w-3" aria-hidden="true" />
@@ -441,8 +443,8 @@
               <button
                 type="button"
                 data-testid="export-parent-picks-folder-button"
-                disabled={photosStore.isMutating || photosStore.parentSelectedPhotoIds.length === 0}
-                onclick={() => void photosStore.exportParentPicksToFolder()}
+                disabled={photosStore.isMutating || parentPicker.parentSelectedPhotoIds.length === 0}
+                onclick={() => void parentPicker.exportParentPicksToFolder()}
                 class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
               >
                 <FolderOpen class="h-3.5 w-3.5" aria-hidden="true" />
@@ -452,18 +454,18 @@
               <button
                 type="button"
                 data-testid="copy-parent-picks-clipboard-button"
-                disabled={photosStore.isMutating || photosStore.parentSelectedPhotoIds.length === 0}
-                onclick={() => void photosStore.copyParentPicksToClipboard()}
+                disabled={photosStore.isMutating || parentPicker.parentSelectedPhotoIds.length === 0}
+                onclick={() => void parentPicker.copyParentPicksToClipboard()}
                 class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
               >
                 <Copy class="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Copy Files to Clipboard</span>
               </button>
 
-              {#if photosStore.parentSelectedPhotoIds.length > 0}
+              {#if parentPicker.parentSelectedPhotoIds.length > 0}
                 <button
                   type="button"
-                  onclick={() => photosStore.clearParentPicks()}
+                  onclick={() => parentPicker.clearParentPicks()}
                   class="rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-emerald-100/70"
                 >
                   Clear
@@ -472,7 +474,7 @@
 
               <button
                 type="button"
-                onclick={() => photosStore.toggleParentPickMode()}
+                onclick={() => parentPicker.toggleParentPickMode()}
                 class="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
               >
                 Done
@@ -482,8 +484,8 @@
         {/if}
 
         <!-- Subtle CoreML Analysis Pause / Resume Progress Strip -->
-        {#if photosStore.showFaceProgressStrip && photosStore.activeFaceJobProgress}
-          {@const prog = photosStore.activeFaceJobProgress}
+        {#if faceReview.showFaceProgressStrip && faceReview.activeFaceJobProgress}
+          {@const prog = faceReview.activeFaceJobProgress}
           {@const jobStatus = prog.job?.status ?? 'pending'}
           <div
             data-testid="face-analysis-progress-strip"
@@ -528,7 +530,7 @@
                 <button
                   type="button"
                   data-testid="pause-face-analysis-button"
-                  onclick={() => void photosStore.pauseFaceAnalysis(detail.activity.id)}
+                  onclick={() => void faceReview.pauseFaceAnalysis(detail.activity.id)}
                   class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
                 >
                   <Pause class="h-3 w-3" aria-hidden="true" />
@@ -539,7 +541,7 @@
                   type="button"
                   data-testid="resume-face-analysis-button"
                   disabled={!photosStore.hasAvailablePhotos}
-                  onclick={() => void photosStore.startOrResumeFaceAnalysis(detail.activity.id)}
+                  onclick={() => void faceReview.startOrResumeFaceAnalysis(detail.activity.id)}
                   class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Play class="h-3 w-3" aria-hidden="true" />
@@ -554,7 +556,7 @@
         <ReviewSuggestionsBar />
 
         <!-- Active student filter pill -->
-        {#if filteredStudent && !photosStore.parentPickMode}
+        {#if filteredStudent && !parentPicker.parentPickMode}
           <div
             data-testid="active-student-photo-filter-bar"
             class="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-5 py-2 text-xs"
@@ -572,7 +574,7 @@
               <span>Show all</span>
             </button>
           </div>
-        {:else if !photosStore.parentPickMode && photosStore.untaggedPhotoCount > 0}
+        {:else if !parentPicker.parentPickMode && photosStore.untaggedPhotoCount > 0}
           <div
             data-testid="untagged-photos-banner"
             class="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50/90 px-5 py-2.5 text-xs"
@@ -650,7 +652,7 @@
                 <span>Import Photos</span>
               </button>
             </div>
-          {:else if photosStore.parentPickMode}
+          {:else if parentPicker.parentPickMode}
             <ParentPickRowsView />
           {:else if photosStore.visibleActivityPhotos.length === 0}
             <div
@@ -686,11 +688,11 @@
               {#each photosStore.visibleActivityPhotos as photo (photo.id)}
                 {@const isPruned = isPrunedPhotoState(photo.fileState)}
                 {@const isAvailable = isAvailablePhotoState(photo.fileState)}
-                {@const imgUrl = isAvailable ? photosStore.resolveMediaUrl(photo.relativePath) : ''}
+                {@const imgUrl = isAvailable ? classroom.resolveMediaUrl(photo.relativePath) : ''}
                 {@const tags = photosStore.tagsByPhotoId.get(photo.id) ?? []}
                 {@const isUntagged = tags.length === 0}
-                {@const suggestions = isAvailable ? (photosStore.suggestionsByPhotoId.get(photo.id) ?? []) : []}
-                {@const unreadableReason = isAvailable ? photosStore.unreadableByPhotoId.get(photo.id) : undefined}
+                {@const suggestions = isAvailable ? (faceReview.suggestionsByPhotoId.get(photo.id) ?? []) : []}
+                {@const unreadableReason = isAvailable ? faceReview.unreadableByPhotoId.get(photo.id) : undefined}
                 {@const reportSelectedSet = photosStore.reportSelectionsByPhotoId.get(photo.id)}
                 {@const starTargetStudentId =
                   detail.activity.category !== null
@@ -776,10 +778,15 @@
                         ? 'Unavailable because photo is archived externally'
                         : undefined}
                       onclick={() =>
-                        void photosStore.toggleReportPhoto(photo.id, starTargetStudent.id, {
-                          studentName: starTargetStudent.shortName,
-                          activityName: detail.activity.name,
-                        })}
+                        void classroom.semesterReports.toggleReportPhoto(
+                          starTargetStudent.id,
+                          photo.id,
+                          isStarredForTarget,
+                          {
+                            studentName: starTargetStudent.shortName,
+                            activityName: detail.activity.name,
+                          }
+                        )}
                       class="absolute top-2 right-2 flex h-6 w-6 items-center justify-center rounded-full border shadow-xs transition disabled:opacity-60 {isStarredForTarget
                         ? 'border-amber-400 bg-amber-400 text-white'
                         : 'border-white/80 bg-slate-900/50 text-white hover:bg-slate-900/75'}"
@@ -834,7 +841,7 @@
                                 type="button"
                                 data-testid="face-suggestion-chip-{photo.id}-{stu.id}"
                                 disabled={photosStore.isMutating}
-                                onclick={() => void photosStore.acceptFaceChip(suggestion)}
+                                onclick={() => void faceReview.acceptFaceChip(suggestion)}
                                 class="inline-flex items-center gap-0.5 py-0.5 pr-1 pl-2 transition hover:bg-emerald-100 disabled:opacity-50"
                               >
                                 <span>{stu.shortName}</span>
@@ -846,7 +853,7 @@
                                 aria-label="Reject {stu.shortName} suggestion"
                                 disabled={photosStore.isMutating}
                                 onclick={() =>
-                                  void photosStore.rejectFaceSuggestion(
+                                  void faceReview.rejectFaceSuggestion(
                                     suggestion.photoId,
                                     suggestion.studentId,
                                     suggestion.faceBox

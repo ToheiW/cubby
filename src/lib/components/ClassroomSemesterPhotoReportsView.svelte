@@ -60,7 +60,7 @@
     if (!name) {
       return;
     }
-    await reports.createFirstSemester({
+    await classroom.createSemester({
       name,
       startDate: setupSemesterStart.trim() || null,
       endDate: setupSemesterEnd.trim() || null,
@@ -70,12 +70,12 @@
   function handleSemesterSelectChange(event: Event) {
     const value = (event.currentTarget as HTMLSelectElement).value;
     if (value === '__manage_semesters__') {
-      (event.currentTarget as HTMLSelectElement).value = reports.activeSemester?.id ?? '';
+      (event.currentTarget as HTMLSelectElement).value = classroom.activeSemester?.id ?? '';
       classroom.openManageClass('semesters');
       return;
     }
     if (value) {
-      void reports.selectSemester(value);
+      void classroom.selectSemester(value);
     }
   }
 
@@ -147,7 +147,7 @@
     <div class="flex flex-1 items-center justify-center text-sm text-slate-500">
       Loading Semester Photo Reports…
     </div>
-  {:else if reports.semesters.length === 0}
+  {:else if classroom.semesters.length === 0}
     <!-- Zero-Semester first-run setup card -->
     <div class="flex min-h-0 flex-1 items-center-safe justify-center overflow-y-auto px-6 py-6">
       <div
@@ -215,15 +215,15 @@
 
           <button
             type="submit"
-            disabled={reports.isMutating}
+            disabled={classroom.isMutating}
             class="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
           >
-            {reports.isMutating ? 'Creating…' : 'Create Semester & Continue'}
+            {classroom.isMutating ? 'Creating…' : 'Create Semester & Continue'}
           </button>
         </form>
       </div>
     </div>
-  {:else if !reports.activeSemester}
+  {:else if !classroom.activeSemester}
     <div class="flex min-h-0 flex-1 items-center-safe justify-center overflow-y-auto px-6 py-6">
       <div
         class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs"
@@ -317,15 +317,15 @@
         {/if}
 
         <div class="flex flex-wrap items-center gap-3">
-          {#if reports.hasMultipleSemesters}
+          {#if classroom.hasMultipleSemesters}
             <select
               aria-label="Active Semester"
               data-testid="semester-switcher"
-              value={reports.activeSemester.id}
+              value={classroom.activeSemester.id}
               onchange={handleSemesterSelectChange}
               class="h-8 max-w-56 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
             >
-              {#each reports.semesters as sem (sem.id)}
+              {#each classroom.semesters as sem (sem.id)}
                 <option value={sem.id}>
                   {sem.archived ? `${sem.name} (Archived)` : sem.name}
                 </option>
@@ -335,9 +335,9 @@
           {:else}
             <h2
               class="min-w-0 max-w-56 truncate text-sm font-semibold"
-              title={reports.activeSemester.name}
+              title={classroom.activeSemester.name}
             >
-              {reports.activeSemester.name}
+              {classroom.activeSemester.name}
             </h2>
           {/if}
           <div class="flex-1"></div>

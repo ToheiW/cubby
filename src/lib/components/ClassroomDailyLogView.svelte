@@ -9,31 +9,32 @@
   import UnsortedNotesDrawer from './UnsortedNotesDrawer.svelte';
 
   const classroom = useClassroomStore();
+  const dailyLog = classroom.dailyLog;
   let pasteRawNoteOpen = $state(false);
 
   $effect(() => {
     const activeClassId = classroom.activeClass?.id ?? null;
     if (
-      activeClassId && !classroom.hasLoadedDailyLog &&
-      !classroom.isLoadingDailyLog && !classroom.dailyLogError
+      activeClassId && !dailyLog.hasLoadedDailyLog &&
+      !dailyLog.isLoadingDailyLog && !dailyLog.dailyLogError
     ) {
-      void classroom.loadDailyLog();
+      void dailyLog.loadDailyLog();
     }
   });
 
-  const dateGroups = $derived(groupObservationsByDate(classroom.observations));
+  const dateGroups = $derived(groupObservationsByDate(dailyLog.observations));
 
   const studentSelectValue = $derived(
-    classroom.logWholeClassOnly ? '__whole_class__' : (classroom.logStudentId ?? '')
+    dailyLog.logWholeClassOnly ? '__whole_class__' : (dailyLog.logStudentId ?? '')
   );
 
   function handleStudentFilterChange(value: string) {
     if (value === '__whole_class__') {
-      classroom.setLogStudentFilter(null, true);
+      dailyLog.setLogStudentFilter(null, true);
     } else if (value === '') {
-      classroom.setLogStudentFilter(null, false);
+      dailyLog.setLogStudentFilter(null, false);
     } else {
-      classroom.setLogStudentFilter(value, false);
+      dailyLog.setLogStudentFilter(value, false);
     }
   }
 </script>
@@ -75,7 +76,7 @@
       >
         <div class="relative min-w-[180px] flex-1">
           <span class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-slate-600" aria-hidden="true">
-            {#if classroom.isLoadingDailyLog}
+            {#if dailyLog.isLoadingDailyLog}
               <LoaderCircle class="h-3.5 w-3.5 motion-safe:animate-spin" />
             {:else}
               <Search class="h-3.5 w-3.5" />
@@ -86,8 +87,8 @@
             data-testid="daily-log-search-input"
             aria-label="Search Observations"
             placeholder="Search observations or context…"
-            value={classroom.logSearchQuery}
-            oninput={(e) => classroom.setLogSearchQuery(e.currentTarget.value)}
+            value={dailyLog.logSearchQuery}
+            oninput={(e) => dailyLog.setLogSearchQuery(e.currentTarget.value)}
             class="w-full rounded-lg border border-slate-200 bg-slate-50/70 py-1.5 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-600 focus:border-emerald-500 focus:bg-white focus:outline-none"
           />
         </div>
@@ -109,9 +110,9 @@
         <select
           aria-label="Filter by Learning Domain"
           data-testid="daily-log-domain-filter"
-          value={classroom.logDomainId ?? ''}
+          value={dailyLog.logDomainId ?? ''}
           onchange={(e) =>
-            classroom.setLogDomainId(e.currentTarget.value || null)}
+            dailyLog.setLogDomainId(e.currentTarget.value || null)}
           class="max-w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:outline-none"
         >
           <option value="">All Domains</option>
@@ -124,9 +125,9 @@
           <button
             type="button"
             data-testid="daily-log-filter-quotes"
-            aria-pressed={classroom.logQuotesOnly}
-            onclick={() => classroom.toggleLogQuotesOnly()}
-            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {classroom.logQuotesOnly
+            aria-pressed={dailyLog.logQuotesOnly}
+            onclick={() => dailyLog.toggleLogQuotesOnly()}
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {dailyLog.logQuotesOnly
               ? 'border-violet-300 bg-violet-50 text-violet-800'
               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
           >
@@ -137,9 +138,9 @@
           <button
             type="button"
             data-testid="daily-log-filter-milestones"
-            aria-pressed={classroom.logMilestonesOnly}
-            onclick={() => classroom.toggleLogMilestonesOnly()}
-            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {classroom.logMilestonesOnly
+            aria-pressed={dailyLog.logMilestonesOnly}
+            onclick={() => dailyLog.toggleLogMilestonesOnly()}
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {dailyLog.logMilestonesOnly
               ? 'border-amber-300 bg-amber-50 text-amber-800'
               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
           >
@@ -150,24 +151,24 @@
           <button
             type="button"
             data-testid="daily-log-filter-starred"
-            aria-pressed={classroom.logStarredOnly}
-            onclick={() => classroom.toggleLogStarredOnly()}
-            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {classroom.logStarredOnly
+            aria-pressed={dailyLog.logStarredOnly}
+            onclick={() => dailyLog.toggleLogStarredOnly()}
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition {dailyLog.logStarredOnly
               ? 'border-amber-300 bg-amber-50 text-amber-800'
               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
           >
             <Star
-              class="h-3 w-3 {classroom.logStarredOnly ? 'fill-amber-400 text-amber-500' : ''}"
+              class="h-3 w-3 {dailyLog.logStarredOnly ? 'fill-amber-400 text-amber-500' : ''}"
               aria-hidden="true"
             />
             <span>Starred</span>
           </button>
 
-          {#if classroom.hasActiveLogFilters}
+          {#if dailyLog.hasActiveLogFilters}
             <button
               type="button"
               data-testid="daily-log-clear-filters"
-              onclick={() => classroom.clearLogFilters()}
+              onclick={() => dailyLog.clearLogFilters()}
               class="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
             >
               <X class="h-3 w-3" aria-hidden="true" />
@@ -179,27 +180,27 @@
 
       <!-- Chronological Observation Feed -->
       <div role="status" class="sr-only">
-        {#if classroom.isLoadingDailyLog}
+        {#if dailyLog.isLoadingDailyLog}
           Updating observations…
-        {:else if classroom.hasLoadedDailyLog && !classroom.dailyLogError}
-          {classroom.observations.length} {classroom.observations.length === 1 ? 'observation' : 'observations'}
+        {:else if dailyLog.hasLoadedDailyLog && !dailyLog.dailyLogError}
+          {dailyLog.observations.length} {dailyLog.observations.length === 1 ? 'observation' : 'observations'}
         {/if}
       </div>
-      {#if classroom.dailyLogError}
+      {#if dailyLog.dailyLogError}
         <div role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-rose-50 p-4 text-sm text-rose-900">
           <div>
             <p class="font-semibold">Couldn’t load Daily Log</p>
-            <p class="break-words text-xs">{classroom.dailyLogError}</p>
-            {#if classroom.hasLoadedDailyLog}<p class="text-xs">Showing previous results.</p>{/if}
+            <p class="break-words text-xs">{dailyLog.dailyLogError}</p>
+            {#if dailyLog.hasLoadedDailyLog}<p class="text-xs">Showing previous results.</p>{/if}
           </div>
           <button type="button" class="rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-semibold"
-            onclick={() => void classroom.loadDailyLog()}>Retry</button>
+            onclick={() => void dailyLog.loadDailyLog()}>Retry</button>
         </div>
       {/if}
-      <div data-testid="daily-log-feed" aria-busy={classroom.isLoadingDailyLog} class="space-y-5 pb-6">
-        {#if classroom.isLoadingDailyLog && !classroom.hasLoadedDailyLog}
+      <div data-testid="daily-log-feed" aria-busy={dailyLog.isLoadingDailyLog} class="space-y-5 pb-6">
+        {#if dailyLog.isLoadingDailyLog && !dailyLog.hasLoadedDailyLog}
           <div class="py-10 text-center text-sm text-slate-600">Loading Daily Log…</div>
-        {:else if classroom.observations.length === 0 && !classroom.dailyLogError && !classroom.isLoadingDailyLog}
+        {:else if dailyLog.observations.length === 0 && !dailyLog.dailyLogError && !dailyLog.isLoadingDailyLog}
           <div
             data-testid="daily-log-empty"
             class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 bg-white/80 px-6 py-12 text-center"
@@ -209,7 +210,7 @@
             >
               <ClipboardList class="h-5 w-5" aria-hidden="true" />
             </span>
-            {#if classroom.hasActiveLogFilters}
+            {#if dailyLog.hasActiveLogFilters}
               <p class="mt-3 text-sm font-semibold text-slate-800">
                 No matching Observations
               </p>
@@ -218,7 +219,7 @@
               </p>
               <button
                 type="button"
-                onclick={() => classroom.clearLogFilters()}
+                onclick={() => dailyLog.clearLogFilters()}
                 class="mt-3 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Clear filters
@@ -246,8 +247,8 @@
                 {#each group.observations as obs (obs.id)}
                   <ObservationCard
                     observation={obs}
-                    highlighted={classroom.highlightedObservationId === obs.id}
-                    onSelectStudent={(studentId) => void classroom.openStudentPeek(studentId)}
+                    highlighted={dailyLog.highlightedObservationId === obs.id}
+                    onSelectStudent={(studentId) => void dailyLog.openStudentPeek(studentId)}
                   />
                 {/each}
               </div>
@@ -259,10 +260,10 @@
   </div>
 
   <!-- Right-hand Live Student Peek Drawer -->
-  {#if classroom.peekedStudent}
+  {#if dailyLog.peekedStudent}
     <StudentPeekDrawer
-      student={classroom.peekedStudent}
-      onClose={() => classroom.closeStudentPeek()}
+      student={dailyLog.peekedStudent}
+      onClose={() => dailyLog.closeStudentPeek()}
     />
   {/if}
 </div>

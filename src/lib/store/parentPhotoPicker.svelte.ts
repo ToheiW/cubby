@@ -1,30 +1,11 @@
-import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
-import type { VaultClient } from '$lib/adapter/vaultClient';
+import type { ClassroomPhotosHost } from '$lib/store/classroomCoordinator.svelte';
 import { formatError } from '$lib/store/storeUtils';
-import type {
-  CopyPhotosIntoFolderResult,
-  PhotoActivityDetail,
-  PhotoTag,
-  Student,
-} from '$lib/types';
+import type { CopyPhotosIntoFolderResult } from '$lib/types';
 import {
   buildParentAlbumGroupedRows,
   computeInitialParentRowOrder,
   type ParentAlbumGroupedRows,
 } from '$lib/utils/parentAlbumRows';
-
-export interface ParentPhotoPickerDeps {
-  vault: VaultClient;
-  shell: DesktopShellAdapter;
-  getVaultGeneration: () => number;
-  getActiveActivityDetail: () => PhotoActivityDetail | null;
-  getTagsByPhotoId: () => Map<string, PhotoTag[]>;
-  getHasAvailablePhotos: () => boolean;
-  getStudentById?: () => ReadonlyMap<string, Student>;
-  runMutation: <T>(fn: (generation: number) => Promise<T>) => Promise<T | null>;
-  setErrorMessage: (message: string | null) => void;
-  notifyToast: (message: string) => void;
-}
 
 export class ParentPhotoPickerController {
   // Ephemeral "Pick for Parents" single-album selection (zero vault.db persistence)
@@ -42,7 +23,7 @@ export class ParentPhotoPickerController {
    */
   photographedRosterStudentIds = $derived.by(() => {
     const ids = new Set<string>();
-    for (const entry of this.deps.getActiveActivityDetail()?.roster ?? []) {
+    for (const entry of this.photos.activeActivityDetail?.roster ?? []) {
       if (entry.taggedPhotoCount > 0) {
         ids.add(entry.studentId);
       }
@@ -57,7 +38,7 @@ export class ParentPhotoPickerController {
   parentCoveredStudentIds = $derived.by(() => {
     const covered = new Set<string>();
     const selected = this.parentSelectedPhotoIdSet;
-    for (const tag of this.deps.getActiveActivityDetail()?.tags ?? []) {
+    for (const tag of this.photos.activeActivityDetail?.tags ?? []) {
       if (selected.has(tag.photoId)) {
         covered.add(tag.studentId);
       }
@@ -88,23 +69,22 @@ export class ParentPhotoPickerController {
   });
 
   parentGroupedRows = $derived.by((): ParentAlbumGroupedRows => {
-    const detail = this.deps.getActiveActivityDetail();
-    const studentById = this.deps.getStudentById?.() ?? new Map<string, Student>();
+    const detail = this.photos.activeActivityDetail;
     if (!detail) {
       return { studentRows: [], untaggedPhotos: [], untaggedStudents: [] };
     }
     return buildParentAlbumGroupedRows({
       photos: detail.photos,
       roster: detail.roster,
-      tagsByPhotoId: this.deps.getTagsByPhotoId(),
-      studentById,
+      tagsByPhotoId: this.photos.tagsByPhotoId,
+      studentById: this.photos.host.studentById,
       selectedPhotoIds: this.parentSelectedPhotoIdSet,
       rowOrder: this.parentRowOrder,
       uncoveredOnly: this.parentUncoveredOnly,
     });
   });
 
-  constructor(private readonly deps: ParentPhotoPickerDeps) {}
+  constructor(private readonly photos: ClassroomPhotosHost) {}
 
   reset(): void {
     this.parentPickMode = false;
@@ -132,22 +112,21 @@ export class ParentPhotoPickerController {
   }
 
   private computeCurrentParentRowOrder(): string[] {
-    const detail = this.deps.getActiveActivityDetail();
-    const studentById = this.deps.getStudentById?.() ?? new Map<string, Student>();
+    const detail = this.photos.activeActivityDetail;
     if (!detail) {
       return [];
     }
     return computeInitialParentRowOrder(
       detail.roster,
-      this.deps.getTagsByPhotoId(),
+      this.photos.tagsByPhotoId,
       detail.photos,
-      studentById,
+      this.photos.host.studentById,
       this.parentSelectedPhotoIdSet
     );
   }
 
   toggleParentPickMode(): void {
-    if (!this.parentPickMode && !this.deps.getHasAvailablePhotos()) {
+    if (!this.parentPickMode && !this.photos.hasAvailablePhotos) {
       return;
     }
     this.parentPickMode = !this.parentPickMode;
@@ -171,7 +150,7 @@ export class ParentPhotoPickerController {
   }
 
   toggleParentPhotoPick(photoId: string): void {
-    const photo = this.deps.getActiveActivityDetail()?.photos.find((p) => p.id === photoId);
+    const photo = this.photos.activeActivityDetail?.photos.find((p) => p.id === photoId);
     if (photo && photo.fileState !== 'available') {
       return;
     }
@@ -192,23 +171,23 @@ export class ParentPhotoPickerController {
     if (this.parentSelectedPhotoIds.length === 0) {
       return null;
     }
-    const generation = this.deps.getVaultGeneration();
+    const generation = this.photos.host.getVaultGeneration();
     const photoIds = [...this.parentSelectedPhotoIds];
-    const destDir = await this.deps.shell.pickFolder({
+    const destDir = await this.photos.host.shell.pickFolder({
       title: 'Export Selected Photos to Folder',
     });
-    if (!destDir || generation !== this.deps.getVaultGeneration()) {
+    if (!destDir || generation !== this.photos.host.getVaultGeneration()) {
       return null;
     }
-    return await this.deps.runMutation(async (mutGen) => {
-      const result = await this.deps.vault.mutate({
+    return await this.photos.runPhotoMutation(async (mutGen) => {
+      const result = await this.photos.host.vault.mutate({
         op: 'copyClassroomPhotosIntoFolder',
         input: {
           photoIds,
           destinationDir: destDir,
         },
       });
-      if (mutGen !== this.deps.getVaultGeneration()) {
+      if (mutGen !== this.photos.host.getVaultGeneration()) {
         return result;
       }
       this.lastParentExportResult = result;
@@ -216,7 +195,7 @@ export class ParentPhotoPickerController {
         result.missingFilenames.length > 0
           ? ` (${result.missingFilenames.length} missing)`
           : '';
-      this.deps.notifyToast(
+      this.photos.host.showCaptureToast(
         `Exported ${result.copiedCount} photo${result.copiedCount === 1 ? '' : 's'} to folder${missingNote}.`
       );
       return result;
@@ -230,9 +209,9 @@ export class ParentPhotoPickerController {
     }
     const targetPath = result.copiedPaths[0] ?? result.destinationDir;
     try {
-      await this.deps.shell.revealPathInFinder(targetPath);
+      await this.photos.host.shell.revealPathInFinder(targetPath);
     } catch (err) {
-      this.deps.setErrorMessage(formatError(err));
+      this.photos.setErrorMessage(formatError(err));
     }
   }
 
@@ -240,13 +219,13 @@ export class ParentPhotoPickerController {
     if (this.parentSelectedPhotoIds.length === 0) {
       return false;
     }
-    const res = await this.deps.runMutation(async () => {
-      const outcome = await this.deps.shell.copyClassroomPhotosToClipboard([
+    const res = await this.photos.runPhotoMutation(async () => {
+      const outcome = await this.photos.host.shell.copyClassroomPhotosToClipboard([
         ...this.parentSelectedPhotoIds,
       ]);
       const missingNote =
         outcome.skippedMissingCount > 0 ? ` (${outcome.skippedMissingCount} missing)` : '';
-      this.deps.notifyToast(
+      this.photos.host.showCaptureToast(
         `Copied ${outcome.itemCount} photo${outcome.itemCount === 1 ? '' : 's'} to clipboard${missingNote}.`
       );
       return true;

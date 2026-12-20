@@ -365,13 +365,6 @@
     }
   }
 
-  function capturePhotosError() {
-    if (classroom.photos.errorMessage) {
-      modalError = classroom.photos.errorMessage;
-      classroom.photos.clearError();
-    }
-  }
-
   async function handleCreateSemester(event: SubmitEvent) {
     event.preventDefault();
     modalError = null;
@@ -380,7 +373,7 @@
       modalError = 'Semester name cannot be empty.';
       return;
     }
-    const created = await classroom.photos.createSemester({
+    const created = await classroom.createSemester({
       name,
       startDate: newSemesterStartDate.trim() || null,
       endDate: newSemesterEndDate.trim() || null,
@@ -390,7 +383,7 @@
       newSemesterStartDate = '';
       newSemesterEndDate = '';
     } else {
-      capturePhotosError();
+      captureStoreError();
     }
   }
 
@@ -416,7 +409,7 @@
     }
     const startTrimmed = editingSemesterStartDate.trim();
     const endTrimmed = editingSemesterEndDate.trim();
-    const updated = await classroom.photos.updateSemester({
+    const updated = await classroom.updateSemester({
       id: semesterId,
       name,
       startDate: startTrimmed || null,
@@ -427,23 +420,23 @@
     if (updated) {
       editingSemesterId = null;
     } else {
-      capturePhotosError();
+      captureStoreError();
     }
   }
 
   async function handleToggleArchiveSemester(semesterId: string, archived: boolean) {
     modalError = null;
-    const updated = await classroom.photos.setSemesterArchived(semesterId, archived);
+    const updated = await classroom.setSemesterArchived(semesterId, archived);
     if (!updated) {
-      capturePhotosError();
+      captureStoreError();
     }
   }
 
   async function handleDeleteSemester(semesterId: string) {
     modalError = null;
-    const ok = await classroom.photos.deleteSemester(semesterId);
+    const ok = await classroom.deleteSemester(semesterId);
     if (!ok) {
-      capturePhotosError();
+      captureStoreError();
     }
   }
 </script>
@@ -814,13 +807,13 @@
             {/if}
           </div>
 
-          {#if classroom.photos.semesters.length > 0}
+          {#if classroom.semesters.length > 0}
             <ul
               data-testid="semesters-list"
               class="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white"
             >
-              {#each classroom.photos.semesters as sem (sem.id)}
-                {@const isActive = classroom.photos.activeSemester?.id === sem.id}
+              {#each classroom.semesters as sem (sem.id)}
+                {@const isActive = classroom.activeSemester?.id === sem.id}
                 <li
                   data-testid="semester-item-{sem.id}"
                   class="px-3.5 py-2.5 {sem.archived ? 'bg-slate-50/70 opacity-75' : ''}"
@@ -863,7 +856,7 @@
                         </button>
                         <button
                           type="button"
-                          disabled={classroom.photos.isMutating}
+                          disabled={classroom.isMutating}
                           onclick={() => void handleSaveSemesterEdit(sem.id)}
                           class="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-60"
                         >
@@ -912,7 +905,7 @@
                         </button>
                         <button
                           type="button"
-                          disabled={classroom.photos.isMutating}
+                          disabled={classroom.isMutating}
                           onclick={() => void handleToggleArchiveSemester(sem.id, !sem.archived)}
                           class="rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
                         >
@@ -921,7 +914,7 @@
                         <button
                           type="button"
                           aria-label="Delete semester {sem.name}"
-                          disabled={classroom.photos.isMutating}
+                          disabled={classroom.isMutating}
                           onclick={() => void handleDeleteSemester(sem.id)}
                           class="rounded-md p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
                         >
@@ -987,7 +980,7 @@
             <div class="flex justify-end">
               <button
                 type="submit"
-                disabled={classroom.photos.isMutating}
+                disabled={classroom.isMutating}
                 class="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
               >
                 <Plus class="h-3.5 w-3.5" />

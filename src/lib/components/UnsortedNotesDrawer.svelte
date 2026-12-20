@@ -36,7 +36,7 @@
   let activeTriage = $state<{ noteId: string; mode: 'convert' | 'split' } | null>(null);
   let dismissingId = $state<string | null>(null);
 
-  const waitingNotes = $derived(classroom.unsortedNotes);
+  const waitingNotes = $derived(classroom.dailyLog.unsortedNotes);
   const showDrawer = $derived(waitingNotes.length > 0 || pasteOpen);
   const isExpanded = $derived(pasteOpen || !collapsedByUser);
 
@@ -88,7 +88,7 @@
     pasteError = null;
     isSavingPaste = true;
     try {
-      const created = await classroom.createUnsortedNote(
+      const created = await classroom.dailyLog.createUnsortedNote(
         {
           classId: activeClass.id,
           rawText: trimmed,
@@ -134,7 +134,7 @@
     }
     dismissingId = noteId;
     try {
-      const ok = await classroom.dismissUnsortedNote(noteId);
+      const ok = await classroom.dailyLog.dismissUnsortedNote(noteId);
       if (ok && activeTriage?.noteId === noteId) {
         activeTriage = null;
       }

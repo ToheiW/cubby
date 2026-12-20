@@ -25,7 +25,7 @@ export interface QuickCaptureControllerOptions {
  * Shared Svelte 5 reactive controller for all three Quick Capture entry points
  * (`⌘K` leading `@`, global `⌘J` modal, and Daily Log inline composer).
  * Delegates 100% of `@Student`/`#domain` parsing, autocomplete, and token replacement
- * to Phase 1's pure-Rust parser via `classroom.analyzeQuickCapture`.
+ * to Phase 1's pure-Rust parser via `classroom.dailyLog.analyzeQuickCapture`.
  */
 export class QuickCaptureController {
   rawText = $state<string>('');
@@ -258,7 +258,7 @@ export class QuickCaptureController {
     const seq = ++this.analyzeSeq;
     this.isAnalyzing = true;
     try {
-      const result = await this.classroom.analyzeQuickCapture(targetText, targetCursor);
+      const result = await this.classroom.dailyLog.analyzeQuickCapture(targetText, targetCursor);
       if (
         seq !== this.analyzeSeq ||
         vaultGeneration !== this.classroom.getVaultGeneration() ||
@@ -368,7 +368,7 @@ export class QuickCaptureController {
     this.isSaving = true;
     try {
       if (this.mode === 'unsorted') {
-        const note = await this.classroom.createUnsortedNote(
+        const note = await this.classroom.dailyLog.createUnsortedNote(
           {
             classId,
             rawText: trimmedRaw,
@@ -412,7 +412,7 @@ export class QuickCaptureController {
           ? `Logged observation for ${studentNames.join(', ')}`
           : 'Logged whole-Class observation';
 
-      const observation = await this.classroom.createObservation(
+      const observation = await this.classroom.dailyLog.createObservation(
         {
           classId,
           rawText: draft.rawText,

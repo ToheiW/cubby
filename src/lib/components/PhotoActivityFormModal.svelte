@@ -45,12 +45,12 @@
 
   const explicitCoverUrl = $derived(
     activity?.coverRelativePath
-      ? classroom.photos.resolveMediaUrl(activity.coverRelativePath)
+      ? classroom.resolveMediaUrl(activity.coverRelativePath)
       : ''
   );
   const fallbackCoverUrl = $derived(
     !explicitCoverUrl && fallbackCoverRelativePath
-      ? classroom.photos.resolveMediaUrl(fallbackCoverRelativePath)
+      ? classroom.resolveMediaUrl(fallbackCoverRelativePath)
       : ''
   );
   const coverRelativePath = $derived(

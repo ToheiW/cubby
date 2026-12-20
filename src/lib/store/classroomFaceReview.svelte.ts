@@ -1,5 +1,4 @@
-import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
-import type { VaultClient } from '$lib/adapter/vaultClient';
+import type { ClassroomPhotosHost } from '$lib/store/classroomCoordinator.svelte';
 import { formatError, structuralEqual } from '$lib/store/storeUtils';
 import type {
   ActivityFaceJobProgress,
@@ -8,27 +7,9 @@ import type {
   ActivityPhotoFaceBox,
   ActivityReviewQueueItem,
   NormalizedFaceBox,
-  PhotoActivityDetail,
-  PhotoTag,
 } from '$lib/types';
 import { isAvailablePhotoState } from '$lib/utils/classroomStorageDisplay';
 import { planBatchAcceptPhotoFaces } from '$lib/utils/faceTaggingShortcuts';
-
-export interface ClassroomFaceReviewDeps {
-  vault: VaultClient;
-  shell: DesktopShellAdapter;
-  getVaultGeneration: () => number;
-  getActiveActivityId: () => string | null;
-  getActiveActivityDetail: () => PhotoActivityDetail | null;
-  getTagsByPhotoId: () => Map<string, PhotoTag[]>;
-  getHasAvailablePhotos: () => boolean;
-  loadActivityDetail: (activityId: string) => Promise<void>;
-  runMutation: <T>(fn: (generation: number) => Promise<T>) => Promise<T | null>;
-  setErrorMessage: (message: string | null) => void;
-  notifyToast: (message: string) => void;
-  onFaceReferencesChanged?: () => void;
-  onReportsMayHaveChanged?: () => Promise<void>;
-}
 
 export class ClassroomFaceReviewController {
   // On-device CoreML Face Analysis, Suggestions & Review Queue state
@@ -72,7 +53,7 @@ export class ClassroomFaceReviewController {
   pendingFacePhotoIds = $derived.by(() => {
     const ids = new Set<string>();
     const availableIds = new Set(
-      (this.deps.getActiveActivityDetail()?.photos ?? [])
+      (this.photos.activeActivityDetail?.photos ?? [])
         .filter((photo) => isAvailablePhotoState(photo.fileState))
         .map((photo) => photo.id)
     );
@@ -138,7 +119,7 @@ export class ClassroomFaceReviewController {
     );
   });
 
-  constructor(private readonly deps: ClassroomFaceReviewDeps) {}
+  constructor(private readonly photos: ClassroomPhotosHost) {}
 
   private clearFacePollTimer(): void {
     if (this.facePollTimer !== null) {
@@ -171,9 +152,9 @@ export class ClassroomFaceReviewController {
     let disposed = false;
     let unlisten: (() => void) | null = null;
 
-    void this.deps.shell
+    void this.photos.host.shell
       .onFaceAnalysisUpdated((activityId) => {
-        if (disposed || this.deps.getActiveActivityId() !== activityId) {
+        if (disposed || this.photos.activeActivityId !== activityId) {
           return;
         }
         void this.loadActivityFaceState(activityId, { autoStart: false });
@@ -198,17 +179,17 @@ export class ClassroomFaceReviewController {
   private scheduleFacePollIfRunning(activityId: string, state: ActivityFaceState): void {
     this.clearFacePollTimer();
     if (
-      this.deps.getActiveActivityId() !== activityId ||
+      this.photos.activeActivityId !== activityId ||
       state.evaluation.jobProgress.job?.status !== 'running'
     ) {
       return;
     }
-    const generation = this.deps.getVaultGeneration();
+    const generation = this.photos.host.getVaultGeneration();
     this.facePollTimer = setTimeout(() => {
       this.facePollTimer = null;
       if (
-        generation !== this.deps.getVaultGeneration() ||
-        this.deps.getActiveActivityId() !== activityId
+        generation !== this.photos.host.getVaultGeneration() ||
+        this.photos.activeActivityId !== activityId
       ) {
         return;
       }
@@ -234,17 +215,17 @@ export class ClassroomFaceReviewController {
     activityId: string,
     options: { autoStart?: boolean } = {}
   ): Promise<ActivityFaceState | null> {
-    const generation = this.deps.getVaultGeneration();
+    const generation = this.photos.host.getVaultGeneration();
     const seq = ++this.faceStateSeq;
     try {
-      const state = await this.deps.vault.query({
+      const state = await this.photos.host.vault.query({
         op: 'getActivityFaceState',
         activityId,
       });
       if (
-        generation !== this.deps.getVaultGeneration() ||
+        generation !== this.photos.host.getVaultGeneration() ||
         seq !== this.faceStateSeq ||
-        this.deps.getActiveActivityId() !== activityId
+        this.photos.activeActivityId !== activityId
       ) {
         return null;
       }
@@ -253,7 +234,7 @@ export class ClassroomFaceReviewController {
       const status = state.evaluation.jobProgress.job?.status;
       if (
         options.autoStart &&
-        this.deps.getHasAvailablePhotos() &&
+        this.photos.hasAvailablePhotos &&
         state.eligibleForAnalysis &&
         state.evaluation.jobProgress.pendingPhotos > 0 &&
         status !== 'paused' &&
@@ -268,59 +249,70 @@ export class ClassroomFaceReviewController {
   }
 
   async startOrResumeFaceAnalysis(activityId: string): Promise<ActivityFaceState | null> {
-    const generation = this.deps.getVaultGeneration();
+    const generation = this.photos.host.getVaultGeneration();
     const seq = ++this.faceStateSeq;
     try {
-      const state = await this.deps.vault.mutate({
+      const state = await this.photos.host.vault.mutate({
         op: 'startActivityFaceAnalysis',
         activityId,
       });
       if (
-        generation !== this.deps.getVaultGeneration() ||
+        generation !== this.photos.host.getVaultGeneration() ||
         seq !== this.faceStateSeq ||
-        this.deps.getActiveActivityId() !== activityId
+        this.photos.activeActivityId !== activityId
       ) {
         return null;
       }
       this.applyActivityFaceState(activityId, state);
       return state;
     } catch (err) {
-      if (generation === this.deps.getVaultGeneration() && seq === this.faceStateSeq) {
-        this.deps.setErrorMessage(formatError(err));
+      if (generation === this.photos.host.getVaultGeneration() && seq === this.faceStateSeq) {
+        this.photos.setErrorMessage(formatError(err));
       }
       return null;
     }
   }
 
   async pauseFaceAnalysis(activityId: string): Promise<ActivityFaceState | null> {
-    const generation = this.deps.getVaultGeneration();
+    const generation = this.photos.host.getVaultGeneration();
     const seq = ++this.faceStateSeq;
     this.clearFacePollTimer();
     try {
-      const state = await this.deps.vault.mutate({
+      const state = await this.photos.host.vault.mutate({
         op: 'pauseActivityFaceAnalysis',
         activityId,
       });
       if (
-        generation !== this.deps.getVaultGeneration() ||
+        generation !== this.photos.host.getVaultGeneration() ||
         seq !== this.faceStateSeq ||
-        this.deps.getActiveActivityId() !== activityId
+        this.photos.activeActivityId !== activityId
       ) {
         return null;
       }
       this.applyActivityFaceState(activityId, state);
       return state;
     } catch (err) {
-      if (generation === this.deps.getVaultGeneration() && seq === this.faceStateSeq) {
-        this.deps.setErrorMessage(formatError(err));
+      if (generation === this.photos.host.getVaultGeneration() && seq === this.faceStateSeq) {
+        this.photos.setErrorMessage(formatError(err));
       }
       return null;
     }
   }
 
+  private async afterFaceTagAccepted(generation: number, addedReference: boolean): Promise<void> {
+    await this.photos.host.notifyPhotoReportsChanged();
+    const activeActivityId = this.photos.activeActivityId;
+    if (generation === this.photos.host.getVaultGeneration() && activeActivityId) {
+      await this.photos.loadActivityDetail(activeActivityId);
+    }
+    if (generation === this.photos.host.getVaultGeneration() && addedReference) {
+      this.photos.host.notifyFaceReferencesChanged();
+    }
+  }
+
   async acceptFaceChip(suggestion: ActivityFaceSuggestion): Promise<boolean> {
-    const res = await this.deps.runMutation(async (generation) => {
-      const accepted = await this.deps.vault.mutate({
+    const res = await this.photos.runPhotoMutation(async (generation) => {
+      const accepted = await this.photos.host.vault.mutate({
         op: 'acceptFaceMatch',
         input: {
           photoId: suggestion.photoId,
@@ -330,17 +322,10 @@ export class ClassroomFaceReviewController {
           rejectedCandidateStudentIds: [],
         },
       });
-      if (generation !== this.deps.getVaultGeneration()) {
+      if (generation !== this.photos.host.getVaultGeneration()) {
         return false;
       }
-      await this.deps.onReportsMayHaveChanged?.();
-      const activeActivityId = this.deps.getActiveActivityId();
-      if (generation === this.deps.getVaultGeneration() && activeActivityId) {
-        await this.deps.loadActivityDetail(activeActivityId);
-      }
-      if (generation === this.deps.getVaultGeneration() && accepted.addedReference) {
-        this.deps.onFaceReferencesChanged?.();
-      }
+      await this.afterFaceTagAccepted(generation, Boolean(accepted.addedReference));
       return true;
     });
     return res === true;
@@ -351,8 +336,8 @@ export class ClassroomFaceReviewController {
     studentId: string,
     faceBox: NormalizedFaceBox
   ): Promise<boolean> {
-    const res = await this.deps.runMutation(async (generation) => {
-      await this.deps.vault.mutate({
+    const res = await this.photos.runPhotoMutation(async (generation) => {
+      await this.photos.host.vault.mutate({
         op: 'rejectFaceSuggestion',
         input: {
           photoId,
@@ -360,8 +345,8 @@ export class ClassroomFaceReviewController {
           faceBox,
         },
       });
-      const activeActivityId = this.deps.getActiveActivityId();
-      if (generation === this.deps.getVaultGeneration() && activeActivityId) {
+      const activeActivityId = this.photos.activeActivityId;
+      if (generation === this.photos.host.getVaultGeneration() && activeActivityId) {
         await this.loadActivityFaceState(activeActivityId, { autoStart: false });
       }
       return true;
@@ -373,8 +358,8 @@ export class ClassroomFaceReviewController {
     item: ActivityReviewQueueItem,
     studentId: string
   ): Promise<boolean> {
-    const res = await this.deps.runMutation(async (generation) => {
-      const accepted = await this.deps.vault.mutate({
+    const res = await this.photos.runPhotoMutation(async (generation) => {
+      const accepted = await this.photos.host.vault.mutate({
         op: 'acceptFaceMatch',
         input: {
           photoId: item.photoId,
@@ -384,17 +369,10 @@ export class ClassroomFaceReviewController {
           rejectedCandidateStudentIds: [],
         },
       });
-      if (generation !== this.deps.getVaultGeneration()) {
+      if (generation !== this.photos.host.getVaultGeneration()) {
         return false;
       }
-      await this.deps.onReportsMayHaveChanged?.();
-      const activeActivityId = this.deps.getActiveActivityId();
-      if (generation === this.deps.getVaultGeneration() && activeActivityId) {
-        await this.deps.loadActivityDetail(activeActivityId);
-      }
-      if (generation === this.deps.getVaultGeneration() && accepted.addedReference) {
-        this.deps.onFaceReferencesChanged?.();
-      }
+      await this.afterFaceTagAccepted(generation, Boolean(accepted.addedReference));
       return true;
     });
     return res === true;
@@ -407,8 +385,8 @@ export class ClassroomFaceReviewController {
     const rejectedIds = item.candidates
       .map((c) => c.studentId)
       .filter((id) => id !== studentId);
-    const res = await this.deps.runMutation(async (generation) => {
-      const accepted = await this.deps.vault.mutate({
+    const res = await this.photos.runPhotoMutation(async (generation) => {
+      const accepted = await this.photos.host.vault.mutate({
         op: 'acceptFaceMatch',
         input: {
           photoId: item.photoId,
@@ -418,32 +396,25 @@ export class ClassroomFaceReviewController {
           rejectedCandidateStudentIds: rejectedIds,
         },
       });
-      if (generation !== this.deps.getVaultGeneration()) {
+      if (generation !== this.photos.host.getVaultGeneration()) {
         return false;
       }
-      await this.deps.onReportsMayHaveChanged?.();
-      const activeActivityId = this.deps.getActiveActivityId();
-      if (generation === this.deps.getVaultGeneration() && activeActivityId) {
-        await this.deps.loadActivityDetail(activeActivityId);
-      }
-      if (generation === this.deps.getVaultGeneration() && accepted.addedReference) {
-        this.deps.onFaceReferencesChanged?.();
-      }
+      await this.afterFaceTagAccepted(generation, Boolean(accepted.addedReference));
       return true;
     });
     return res === true;
   }
 
   async dismissReviewFace(item: ActivityReviewQueueItem): Promise<boolean> {
-    const res = await this.deps.runMutation(async () => {
-      await this.deps.vault.mutate({
+    const res = await this.photos.runPhotoMutation(async () => {
+      await this.photos.host.vault.mutate({
         op: 'dismissFaceBox',
         input: {
           photoId: item.photoId,
           faceBox: item.faceBox,
         },
       });
-      const activeActivityId = this.deps.getActiveActivityId();
+      const activeActivityId = this.photos.activeActivityId;
       if (activeActivityId) {
         await this.loadActivityFaceState(activeActivityId, { autoStart: false });
       }
@@ -453,13 +424,13 @@ export class ClassroomFaceReviewController {
   }
 
   async acceptAllPhotoFaceSuggestions(photoId: string): Promise<number> {
-    const photo = this.deps.getActiveActivityDetail()?.photos.find((p) => p.id === photoId) ?? null;
+    const photo = this.photos.activeActivityDetail?.photos.find((p) => p.id === photoId) ?? null;
     if (!photo || !isAvailablePhotoState(photo.fileState)) {
       return 0;
     }
 
     const existingTaggedIds = new Set(
-      (this.deps.getTagsByPhotoId().get(photoId) ?? []).map((tag) => tag.studentId)
+      (this.photos.tagsByPhotoId.get(photoId) ?? []).map((tag) => tag.studentId)
     );
     const suggestions = this.suggestionsByPhotoId.get(photoId) ?? [];
     const reviews = this.reviewByPhotoId.get(photoId) ?? [];
@@ -469,15 +440,15 @@ export class ClassroomFaceReviewController {
       return 0;
     }
 
-    const acceptedCount = await this.deps.runMutation(async (generation) => {
+    const acceptedCount = await this.photos.runPhotoMutation(async (generation) => {
       let count = 0;
       let anyAddedReference = false;
 
       for (const suggestion of plan.suggestionsToAccept) {
-        if (generation !== this.deps.getVaultGeneration()) {
+        if (generation !== this.photos.host.getVaultGeneration()) {
           return count;
         }
-        const accepted = await this.deps.vault.mutate({
+        const accepted = await this.photos.host.vault.mutate({
           op: 'acceptFaceMatch',
           input: {
             photoId: suggestion.photoId,
@@ -494,10 +465,10 @@ export class ClassroomFaceReviewController {
       }
 
       for (const { review, studentId } of plan.reviewsToAccept) {
-        if (generation !== this.deps.getVaultGeneration()) {
+        if (generation !== this.photos.host.getVaultGeneration()) {
           return count;
         }
-        const accepted = await this.deps.vault.mutate({
+        const accepted = await this.photos.host.vault.mutate({
           op: 'acceptFaceMatch',
           input: {
             photoId: review.photoId,
@@ -513,24 +484,17 @@ export class ClassroomFaceReviewController {
         }
       }
 
-      if (generation !== this.deps.getVaultGeneration()) {
+      if (generation !== this.photos.host.getVaultGeneration()) {
         return count;
       }
 
-      await this.deps.onReportsMayHaveChanged?.();
-      const activeActivityId = this.deps.getActiveActivityId();
-      if (generation === this.deps.getVaultGeneration() && activeActivityId) {
-        await this.deps.loadActivityDetail(activeActivityId);
-      }
-      if (generation === this.deps.getVaultGeneration() && anyAddedReference) {
-        this.deps.onFaceReferencesChanged?.();
-      }
-      if (generation === this.deps.getVaultGeneration() && count > 0) {
+      await this.afterFaceTagAccepted(generation, anyAddedReference);
+      if (generation === this.photos.host.getVaultGeneration() && count > 0) {
         const suffix =
           plan.skippedConflicts > 0
             ? ` (${plan.skippedConflicts} duplicate skipped)`
             : '';
-        this.deps.notifyToast(
+        this.photos.host.showCaptureToast(
           `Accepted ${count} face ${count === 1 ? 'tag' : 'tags'}${suffix}`
         );
       }

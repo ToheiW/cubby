@@ -74,9 +74,9 @@
         <h2 id="export-semester-reports-title" class="text-base font-semibold text-slate-900">
           Export Semester Photo Reports
         </h2>
-        {#if reports.activeSemester}
+        {#if classroom.activeSemester}
           <p class="line-clamp-2 text-xs text-slate-500 [overflow-wrap:anywhere]">
-            {reports.activeSemester.name}
+            {classroom.activeSemester.name}
           </p>
         {/if}
       </div>

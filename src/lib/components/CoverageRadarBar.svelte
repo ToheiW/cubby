@@ -5,6 +5,7 @@
   import { getClassroomColorOption, getStudentInitials } from '$lib/types/classroomCatalog';
 
   const classroom = useClassroomStore();
+  const dailyLog = classroom.dailyLog;
 
   const WINDOWS: readonly { value: CoverageRadarWindow; label: string }[] = [
     { value: 'since_last_report', label: 'Since last report' },
@@ -18,7 +19,7 @@
     { id: 'all', label: 'All' },
   ];
 
-  const radar = $derived(classroom.coverageRadar);
+  const radar = $derived(dailyLog.coverageRadar);
   const target = $derived(radar?.target ?? classroom.activeClass?.coverageRadarTarget ?? 3);
 </script>
 
@@ -37,9 +38,9 @@
       <select
         aria-label="Coverage Radar window"
         data-testid="coverage-radar-window-select"
-        value={classroom.radarWindow}
+        value={dailyLog.radarWindow}
         onchange={(e) =>
-          classroom.setRadarWindow(e.currentTarget.value as CoverageRadarWindow)}
+          dailyLog.setRadarWindow(e.currentTarget.value as CoverageRadarWindow)}
         class="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:bg-white focus:outline-none"
       >
         {#each WINDOWS as option (option.value)}
@@ -57,18 +58,18 @@
       class="inline-flex flex-wrap items-center gap-1"
     >
       {#each FILTERS as filter (filter.id)}
-        {@const active = classroom.radarFilter === filter.id}
+        {@const active = dailyLog.radarFilter === filter.id}
         {@const badgeCount =
           filter.id === 'needs_notes'
-            ? classroom.radarNeedsNotesCount
+            ? dailyLog.radarNeedsNotesCount
             : filter.id === 'no_quote'
-              ? classroom.radarNoQuoteCount
+              ? dailyLog.radarNoQuoteCount
               : (radar?.students.length ?? 0)}
         <button
           type="button"
           data-testid={`radar-filter-${filter.id}`}
           aria-pressed={active}
-          onclick={() => classroom.setRadarFilter(filter.id)}
+          onclick={() => dailyLog.setRadarFilter(filter.id)}
           class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition {active
             ? 'border-slate-900 bg-slate-900 text-white'
             : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
@@ -91,9 +92,9 @@
     <p class="mt-2.5 text-xs text-slate-500">
       No active Students yet. Add Students in the Students tab to track coverage.
     </p>
-  {:else if classroom.filteredRadarStudents.length === 0}
+  {:else if dailyLog.filteredRadarStudents.length === 0}
     <p data-testid="coverage-radar-filter-empty" class="mt-2.5 text-xs text-emerald-700">
-      {#if classroom.radarFilter === 'needs_notes'}
+      {#if dailyLog.radarFilter === 'needs_notes'}
         Every active Student has reached the target of {target} observations!
       {:else}
         Every active Student has at least one Quote in this window!
@@ -101,16 +102,16 @@
     </p>
   {:else}
     <div data-testid="coverage-radar-students" class="mt-2.5 flex flex-wrap items-center gap-1.5">
-      {#each classroom.filteredRadarStudents as entry (entry.studentId)}
+      {#each dailyLog.filteredRadarStudents as entry (entry.studentId)}
         {@const color = getClassroomColorOption(entry.avatarColor)}
         {@const initials = getStudentInitials(entry.fullName, entry.shortName)}
-        {@const isPeeked = classroom.peekedStudentId === entry.studentId}
+        {@const isPeeked = dailyLog.peekedStudentId === entry.studentId}
         <button
           type="button"
           data-testid={`radar-student-pill-${entry.studentId}`}
           aria-pressed={isPeeked}
           title={`${entry.fullName}: ${entry.observationCount}/${entry.target} observations, ${entry.quoteCount} quotes (${entry.windowStart} – ${entry.windowEnd})`}
-          onclick={() => void classroom.openStudentPeek(entry.studentId)}
+          onclick={() => void dailyLog.openStudentPeek(entry.studentId)}
           class="inline-flex items-center gap-1.5 rounded-full border py-1 pl-1 pr-2.5 text-xs transition {isPeeked
             ? 'border-emerald-500 bg-emerald-50 text-emerald-950 ring-2 ring-emerald-500/20'
             : entry.belowTarget

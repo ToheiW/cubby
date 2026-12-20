@@ -37,9 +37,9 @@
 
   let card: HTMLElement;
   $effect(() => {
-    if (highlighted && classroom.pendingObservationFocus === observation.id &&
-        !classroom.isLoadingDailyLog && !classroom.dailyLogError) {
-      classroom.pendingObservationFocus = null;
+    if (highlighted && classroom.dailyLog.pendingObservationFocus === observation.id &&
+        !classroom.dailyLog.isLoadingDailyLog && !classroom.dailyLog.dailyLogError) {
+      classroom.dailyLog.pendingObservationFocus = null;
       card.focus({ preventScroll: true });
       card.scrollIntoView?.({ block: 'nearest' });
     }
@@ -154,7 +154,7 @@
     try {
       const trimmedContext = draftContext.trim();
       const observedAt = buildObservedAtValue(draftDate, draftTime);
-      const updated = await classroom.updateObservation({
+      const updated = await classroom.dailyLog.updateObservation({
         id: observation.id,
         rawText: trimmed,
         studentIds: draftStudentIds,
@@ -183,7 +183,7 @@
     }
     isTogglingStar = true;
     try {
-      await classroom.updateObservation({
+      await classroom.dailyLog.updateObservation({
         id: observation.id,
         starred: !observation.starred,
       });
@@ -195,7 +195,7 @@
   async function handleConfirmDelete() {
     isSaving = true;
     try {
-      await classroom.deleteObservation(observation.id);
+      await classroom.dailyLog.deleteObservation(observation.id);
     } finally {
       isSaving = false;
       confirmDelete = false;

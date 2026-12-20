@@ -51,6 +51,7 @@
 
   const classroom = useClassroomStore();
   const photosStore = classroom.photos;
+  const faceReview = photosStore.faceReview;
 
   let dialogEl = $state<HTMLDivElement | null>(null);
   let moveDestination = $state<string>('__unassigned__');
@@ -80,7 +81,7 @@
 
   const isPruned = $derived(isPrunedPhotoState(photo.fileState));
   const isAvailable = $derived(isAvailablePhotoState(photo.fileState));
-  const imgUrl = $derived(isAvailable ? photosStore.resolveMediaUrl(photo.relativePath) : '');
+  const imgUrl = $derived(isAvailable ? classroom.resolveMediaUrl(photo.relativePath) : '');
   const photoTags = $derived(photosStore.tagsByPhotoId.get(photo.id) ?? []);
   const taggedStudentIds = $derived(new Set(photoTags.map((t) => t.studentId)));
   const reportSelectedStudentIds = $derived(
@@ -113,10 +114,10 @@
   });
 
   const photoSuggestions = $derived(
-    isAvailable ? (photosStore.suggestionsByPhotoId.get(photo.id) ?? []) : []
+    isAvailable ? (faceReview.suggestionsByPhotoId.get(photo.id) ?? []) : []
   );
   const photoReviews = $derived(
-    isAvailable ? (photosStore.reviewByPhotoId.get(photo.id) ?? []) : []
+    isAvailable ? (faceReview.reviewByPhotoId.get(photo.id) ?? []) : []
   );
   const pendingFaces = $derived(buildOrderedPendingFaces(photoSuggestions, photoReviews));
   const focusedFaceIndex = $derived(
@@ -132,10 +133,10 @@
     batchAcceptPlan.suggestionsToAccept.length + batchAcceptPlan.reviewsToAccept.length
   );
   const prevPendingPhotoId = $derived(
-    findAdjacentPendingPhotoId(photosList, photoIndex, -1, photosStore.pendingFacePhotoIds)
+    findAdjacentPendingPhotoId(photosList, photoIndex, -1, faceReview.pendingFacePhotoIds)
   );
   const nextPendingPhotoId = $derived(
-    findAdjacentPendingPhotoId(photosList, photoIndex, 1, photosStore.pendingFacePhotoIds)
+    findAdjacentPendingPhotoId(photosList, photoIndex, 1, faceReview.pendingFacePhotoIds)
   );
   const faceBoundTags = $derived(photoTags.filter((t) => t.faceBox !== null));
   const tagByStudentId = $derived.by(() => {
@@ -260,7 +261,7 @@
       if (!photosStore.isMutating && batchAcceptCount > 0) {
         event.preventDefault();
         event.stopPropagation();
-        void photosStore.acceptAllPhotoFaceSuggestions(photo.id);
+        void faceReview.acceptAllPhotoFaceSuggestions(photo.id);
       }
       return;
     }
@@ -334,14 +335,14 @@
         if (event.key === '1') {
           event.preventDefault();
           event.stopPropagation();
-          void photosStore.acceptFaceChip(focusedFace.suggestion);
+          void faceReview.acceptFaceChip(focusedFace.suggestion);
         }
       } else {
         const candidate = focusedFace.review.candidates[Number(event.key) - 1];
         if (candidate) {
           event.preventDefault();
           event.stopPropagation();
-          void photosStore.acceptReviewCandidate(focusedFace.review, candidate.studentId);
+          void faceReview.acceptReviewCandidate(focusedFace.review, candidate.studentId);
         }
       }
       return;
@@ -350,7 +351,7 @@
     if (event.key === 'Enter' && focusedFace.kind === 'suggestion') {
       event.preventDefault();
       event.stopPropagation();
-      void photosStore.acceptFaceChip(focusedFace.suggestion);
+      void faceReview.acceptFaceChip(focusedFace.suggestion);
       return;
     }
 
@@ -358,13 +359,13 @@
       event.preventDefault();
       event.stopPropagation();
       if (focusedFace.kind === 'suggestion') {
-        void photosStore.rejectFaceSuggestion(
+        void faceReview.rejectFaceSuggestion(
           focusedFace.suggestion.photoId,
           focusedFace.suggestion.studentId,
           focusedFace.suggestion.faceBox
         );
       } else {
-        void photosStore.dismissReviewFace(focusedFace.review);
+        void faceReview.dismissReviewFace(focusedFace.review);
       }
       return;
     }
@@ -404,7 +405,7 @@
         event.preventDefault();
         event.stopPropagation();
         closeNotListedPicker(true);
-        void photosStore.acceptNotListedReview(review, topMatch.id);
+        void faceReview.acceptNotListedReview(review, topMatch.id);
       }
     }
   }
@@ -515,7 +516,7 @@
                     disabled={photosStore.isMutating}
                     onclick={(e) => {
                       e.stopPropagation();
-                      void photosStore.acceptFaceChip(suggestion);
+                      void faceReview.acceptFaceChip(suggestion);
                     }}
                     class="px-2 py-0.5 whitespace-nowrap hover:bg-teal-500 disabled:opacity-50"
                   >
@@ -528,7 +529,7 @@
                     disabled={photosStore.isMutating}
                     onclick={(e) => {
                       e.stopPropagation();
-                      void photosStore.rejectFaceSuggestion(
+                      void faceReview.rejectFaceSuggestion(
                         suggestion.photoId,
                         suggestion.studentId,
                         suggestion.faceBox
@@ -628,7 +629,7 @@
                   type="button"
                   data-testid="lightbox-accept-all-suggestions"
                   disabled={photosStore.isMutating}
-                  onclick={() => void photosStore.acceptAllPhotoFaceSuggestions(photo.id)}
+                  onclick={() => void faceReview.acceptAllPhotoFaceSuggestions(photo.id)}
                   class="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-800 shadow-2xs transition hover:bg-emerald-50 disabled:opacity-50"
                 >
                   <span>Accept all</span>
@@ -661,7 +662,7 @@
                           disabled={photosStore.isMutating}
                           onclick={(e) => {
                             e.stopPropagation();
-                            void photosStore.acceptFaceChip(suggestion);
+                            void faceReview.acceptFaceChip(suggestion);
                           }}
                           class="inline-flex items-center gap-1 px-2.5 py-0.5 hover:bg-emerald-100 disabled:opacity-50"
                         >
@@ -676,7 +677,7 @@
                           disabled={photosStore.isMutating}
                           onclick={(e) => {
                             e.stopPropagation();
-                            void photosStore.rejectFaceSuggestion(
+                            void faceReview.rejectFaceSuggestion(
                               suggestion.photoId,
                               suggestion.studentId,
                               suggestion.faceBox
@@ -722,7 +723,7 @@
                             disabled={photosStore.isMutating}
                             onclick={(e) => {
                               e.stopPropagation();
-                              void photosStore.acceptReviewCandidate(review, stu.id);
+                              void faceReview.acceptReviewCandidate(review, stu.id);
                             }}
                             class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
                           >
@@ -759,7 +760,7 @@
                         disabled={photosStore.isMutating}
                         onclick={(e) => {
                           e.stopPropagation();
-                          void photosStore.dismissReviewFace(review);
+                          void faceReview.dismissReviewFace(review);
                         }}
                         class="inline-flex items-center gap-1 rounded-full border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-700"
                       >
@@ -796,7 +797,7 @@
                                 onclick={(e) => {
                                   e.stopPropagation();
                                   closeNotListedPicker(true);
-                                  void photosStore.acceptNotListedReview(review, stu.id);
+                                  void faceReview.acceptNotListedReview(review, stu.id);
                                 }}
                                 class="rounded-full border px-2 py-0.5 text-[10px] font-medium transition {idx === 0 && lightboxNotListedQuery.trim().length > 0
                                   ? 'border-emerald-400 bg-emerald-50 text-emerald-900'
@@ -907,10 +908,15 @@
                       ? 'Unavailable because photo is archived externally'
                       : undefined}
                     onclick={() =>
-                      void photosStore.toggleReportPhoto(photo.id, student.id, {
-                        studentName: student.shortName,
-                        activityName: detail.activity.name,
-                      })}
+                      void classroom.semesterReports.toggleReportPhoto(
+                        student.id,
+                        photo.id,
+                        starred,
+                        {
+                          studentName: student.shortName,
+                          activityName: detail.activity.name,
+                        }
+                      )}
                     class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition disabled:opacity-60 {starred
                       ? 'border-amber-300 bg-amber-50 text-amber-900'
                       : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'}"

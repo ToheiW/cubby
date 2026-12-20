@@ -1,7 +1,6 @@
-import type { VaultClient } from '$lib/adapter/vaultClient';
+import type { ClassroomCoordinator } from '$lib/store/classroomCoordinator.svelte';
 import { formatError, reconcileListByKey, structuralEqual } from '$lib/store/storeUtils';
 import type {
-  Class,
   CoverageRadarFilter,
   CoverageRadarWindow,
   CreateObservationInput,
@@ -15,17 +14,6 @@ import type {
   UnsortedNote,
   UpdateObservationInput,
 } from '$lib/types';
-
-export interface ClassroomDailyLogHost {
-  vault: VaultClient;
-  getVaultGeneration: () => number;
-  getActiveClass: () => Class | null;
-  getStudents: () => Student[];
-  setErrorMessage: (message: string | null) => void;
-  showCaptureToast: (message: string) => void;
-  activateDailyLogTab: () => void;
-  runMutation: <T>(fn: () => Promise<T>) => Promise<T | null>;
-}
 
 export class ClassroomDailyLogController {
   radarWindow = $state<CoverageRadarWindow>('since_last_report');
@@ -61,7 +49,7 @@ export class ClassroomDailyLogController {
     if (!this.peekedStudentId) {
       return null;
     }
-    return this.host.getStudents().find((s) => s.id === this.peekedStudentId) ?? null;
+    return this.host.students.find((s) => s.id === this.peekedStudentId) ?? null;
   });
 
   hasActiveLogFilters = $derived(
@@ -93,7 +81,7 @@ export class ClassroomDailyLogController {
     return entries;
   });
 
-  constructor(private readonly host: ClassroomDailyLogHost) {}
+  constructor(private readonly host: ClassroomCoordinator) {}
 
   consumeInlineComposerPrefill(seq: number): void {
     if (this.inlineComposerPrefill?.seq === seq) {
@@ -161,7 +149,7 @@ export class ClassroomDailyLogController {
   }
 
   async loadDailyLog(): Promise<void> {
-    const activeClass = this.host.getActiveClass();
+    const activeClass = this.host.activeClass;
     if (!activeClass) {
       this.coverageRadar = null;
       this.observations = [];
@@ -210,7 +198,7 @@ export class ClassroomDailyLogController {
       if (
         generation !== this.host.getVaultGeneration() ||
         seq !== this.dailyLogSeq ||
-        this.host.getActiveClass()?.id !== classId
+        this.host.activeClass?.id !== classId
       ) {
         return;
       }
@@ -343,14 +331,14 @@ export class ClassroomDailyLogController {
 
   async prefillDailyLogForStudent(student: Student): Promise<void> {
     const generation = this.host.getVaultGeneration();
-    const classId = this.host.getActiveClass()?.id ?? null;
+    const classId = this.host.activeClass?.id ?? null;
     let prefillText = `@${student.shortName} `;
     if (classId) {
       const probe = `@"${student.shortName}`;
       const analysis = await this.analyzeQuickCapture(probe, probe.length);
       if (
         generation !== this.host.getVaultGeneration() ||
-        this.host.getActiveClass()?.id !== classId
+        this.host.activeClass?.id !== classId
       ) {
         return;
       }
@@ -372,7 +360,7 @@ export class ClassroomDailyLogController {
     rawText: string,
     cursorUtf16?: number
   ): Promise<QuickCaptureAnalysis | null> {
-    const activeClass = this.host.getActiveClass();
+    const activeClass = this.host.activeClass;
     if (!activeClass) {
       return null;
     }

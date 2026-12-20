@@ -2,8 +2,7 @@ import { screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
-import { ClassroomPhotosStore } from './lib/store/classroomPhotos.svelte';
-import { SemesterPhotoReportsStore } from './lib/store/semesterPhotoReports.svelte';
+import { ClassroomStore } from './lib/store/classroom.svelte';
 import type { FakeInferredFace } from './test/stdioVaultClient';
 import { createTestVault, renderApp } from './test/testVaultHarness';
 
@@ -11,6 +10,14 @@ function basisEmbedding(axis: number): number[] {
   const v = new Array<number>(128).fill(0);
   v[axis % 128] = 1.0;
   return v;
+}
+
+function blendedEmbedding(axisA: number, weightA: number, axisB: number, weightB: number): number[] {
+  const v = new Array<number>(128).fill(0);
+  v[axisA % 128] += weightA;
+  v[axisB % 128] += weightB;
+  const norm = Math.hypot(...v);
+  return v.map((x) => x / norm);
 }
 
 function makeFakeFace(embedding: number[]): FakeInferredFace {
@@ -32,11 +39,23 @@ function makeFakeFace(embedding: number[]): FakeInferredFace {
   };
 }
 
+function createClassroomStoreForHarness(
+  harness: Awaited<ReturnType<typeof createTestVault>>,
+  getVaultGeneration: () => number = () => 1
+): ClassroomStore {
+  return new ClassroomStore({
+    vault: harness.bridge,
+    shell: harness.shell,
+    getVaultPath: () => harness.vaultInfo!.path,
+    getVaultGeneration,
+    isClassroomNavActive: () => true,
+    syncSnapshot: async () => {},
+  });
+}
+
 describe('Phase 3 Review Fixes — Svelte Stores & UI Modals (real Rust Vault bridge)', () => {
-  it('SP-6: ClassroomPhotosStore notifies onReportsMayHaveChanged for semester, activity, and tag mutations', async () => {
+  it('cross-workflow coordination: ClassroomStore keeps Semesters, Photo Activities, Semester Photo Reports, Storage, and Face References in sync', async () => {
     const harness = await createTestVault({ vaultName: 'ReviewSp6Vault' });
-    const shell = harness.shell;
-    const onReportsMayHaveChanged = vi.fn(async () => {});
 
     const cls = await harness.bridge.mutate({
       op: 'createClass',
@@ -44,31 +63,34 @@ describe('Phase 3 Review Fixes — Svelte Stores & UI Modals (real Rust Vault br
     });
     const student = await harness.bridge.mutate({
       op: 'createStudent',
-      input: { classId: cls.id, fullName: 'Maya Chen', shortName: 'Maya' },
+      input: { classId: cls.id, fullName: 'Maya Chen', shortName: 'Maya', faceConsent: true },
     });
 
-    const store = new ClassroomPhotosStore({
-      vault: harness.bridge,
-      shell,
-      getVaultPath: () => harness.vaultInfo!.path,
-      getVaultGeneration: () => 1,
-      getActiveClassId: () => cls.id,
-      notifyToast: () => {},
-      onReportsMayHaveChanged,
-    });
+    const classroom = createClassroomStoreForHarness(harness);
+    await classroom.loadWorkspace();
+    await Promise.all([
+      classroom.photos.loadOverview(),
+      classroom.semesterReports.loadOverview(),
+      classroom.storage.loadSummary(),
+    ]);
 
-    const sem = await store.createSemester({
+    // 1. Unified Semester CRUD updates single shared Semester state + reports overview + storage summary
+    const sem = await classroom.createSemester({
       name: '2026-27 Fall',
       startDate: '2026-09-01',
       endDate: '2027-01-31',
     });
     expect(sem).not.toBeNull();
-    expect(onReportsMayHaveChanged).toHaveBeenCalledTimes(1);
+    expect(classroom.activeSemester?.id).toBe(sem!.id);
+    expect(classroom.semesterReports.overview?.activeSemester?.id).toBe(sem!.id);
+    expect(classroom.storage.summary?.semesters.some((s) => s.semesterId === sem!.id)).toBe(true);
 
-    await store.updateSemester({ id: sem!.id, name: '2026-27 Autumn' });
-    expect(onReportsMayHaveChanged).toHaveBeenCalledTimes(2);
+    await classroom.updateSemester({ id: sem!.id, name: '2026-27 Autumn' });
+    expect(classroom.activeSemester?.name).toBe('2026-27 Autumn');
+    expect(classroom.semesterReports.overview?.activeSemester?.name).toBe('2026-27 Autumn');
 
-    const act = await store.createActivity({
+    // 2. Activity creation + photo import + manual tag syncs into Semester Photo Reports
+    const act = await classroom.photos.createActivity({
       classId: cls.id,
       semesterId: sem!.id,
       name: 'Leaf Prints',
@@ -76,34 +98,117 @@ describe('Phase 3 Review Fixes — Svelte Stores & UI Modals (real Rust Vault br
       category: 'art',
     });
     expect(act).not.toBeNull();
-    expect(onReportsMayHaveChanged).toHaveBeenCalledTimes(3);
 
     const imgPath = await harness.createFixtureFile('leaf.jpg', { content: 'leaf-img' });
-    const imported = await store.importPhotos([imgPath], act!.id);
+    const imported = await classroom.photos.importPhotos([imgPath], act!.id);
     const photoId = imported!.imported[0].id;
-    await store.openActivity(act!.id);
+    await classroom.photos.openActivity(act!.id);
+    await classroom.semesterReports.openStudentPicker(student.id);
+    expect(
+      classroom.semesterReports.pickerDetail?.activities.find((a) => a.activity.id === act!.id)
+        ?.taggedPhotoCount
+    ).toBe(0);
 
-    onReportsMayHaveChanged.mockClear();
-    const tagged = await store.toggleManualTag(photoId, student.id);
+    const tagged = await classroom.photos.toggleManualTag(photoId, student.id);
     expect(tagged).toBe(true);
-    expect(onReportsMayHaveChanged).toHaveBeenCalledTimes(1);
+    expect(
+      classroom.semesterReports.pickerDetail?.activities.find((a) => a.activity.id === act!.id)
+        ?.taggedPhotoCount
+    ).toBe(1);
 
-    await store.setSemesterArchived(sem!.id, true);
-    expect(onReportsMayHaveChanged).toHaveBeenCalledTimes(2);
+    // 3. Starring a report photo refreshes BOTH Semester Photo Reports overview AND open Activity Detail
+    const starred = await classroom.semesterReports.toggleReportPhoto(student.id, photoId, false);
+    expect(starred).toBe(true);
+    expect(classroom.photos.reportSelectionsByPhotoId.get(photoId)?.has(student.id)).toBe(true);
+    expect(
+      classroom.semesterReports.students
+        .find((e) => e.student.id === student.id)
+        ?.report.activities.flatMap((a) => a.photoIds)
+    ).toEqual([photoId]);
 
-    const emptySem = await store.createSemester({
+    // 4. Accepting a face chip adds a Reference Gallery entry and refreshes workspace faceRefCountByStudentId
+    const faceImgPath = await harness.createFixtureFile('leaf-face.jpg', { content: 'leaf-face' });
+    const faceImported = await harness.bridge.mutate({
+      op: 'importClassroomPhotos',
+      sourcePaths: [faceImgPath],
+      activityId: act!.id,
+    });
+    const facePhotoId = faceImported.imported[0].id;
+    const enrolEmb = basisEmbedding(4);
+    const photoEmb = blendedEmbedding(4, 0.85, 5, 0.52);
+    await harness.bridge.setFakePhotoFaces({
+      photoId: facePhotoId,
+      faces: [makeFakeFace(photoEmb)],
+    });
+    const enrolPath = await harness.createFixtureFile('enrol-maya.jpg', { content: 'enrol-maya' });
+    await harness.bridge.setFakeEnrolmentFaces({
+      sourcePath: enrolPath,
+      faces: [makeFakeFace(enrolEmb)],
+    });
+    await classroom.commitEnrolmentFaceReference(student.id, enrolPath, 0);
+    expect(classroom.faceRefCountByStudentId.get(student.id)).toBe(1);
+
+    await classroom.photos.loadActivityDetail(act!.id);
+    await classroom.photos.faceReview.startOrResumeFaceAnalysis(act!.id);
+    await waitFor(() => {
+      expect(classroom.photos.faceReview.suggestionsByPhotoId.get(facePhotoId)?.[0]).toBeDefined();
+    });
+    const suggestion = classroom.photos.faceReview.suggestionsByPhotoId.get(facePhotoId)![0];
+    expect(await classroom.photos.faceReview.acceptFaceChip(suggestion)).toBe(true);
+    await waitFor(() => {
+      expect(classroom.faceRefCountByStudentId.get(student.id)).toBe(2);
+    });
+    expect(
+      classroom.semesterReports.pickerDetail?.activities.find((a) => a.activity.id === act!.id)
+        ?.taggedPhotoCount
+    ).toBe(2);
+
+    // Clearing local face cache refreshes open Activity face state without auto-restarting
+    await classroom.storage.clearLocalFaceCache();
+    expect(classroom.photos.faceReview.activeFaceJobProgress?.pendingPhotos).toBeGreaterThan(0);
+
+    // 5. Archiving via storage store refreshes shared Semesters, reports overview, and storage summary
+    const tempSem = await classroom.createSemester({
       name: 'Temp Sem',
       startDate: '2027-02-01',
       endDate: '2027-06-30',
     });
-    expect(onReportsMayHaveChanged).toHaveBeenCalledTimes(3);
-    await store.deleteSemester(emptySem!.id);
-    expect(onReportsMayHaveChanged).toHaveBeenCalledTimes(4);
+    expect(tempSem).not.toBeNull();
+    await classroom.selectSemester(sem!.id);
+    expect(classroom.activeSemester?.id).toBe(sem!.id);
+
+    await classroom.storage.setSemesterArchived(sem!.id, true);
+    expect(classroom.semesters.find((s) => s.id === sem!.id)?.archived).toBe(true);
+    expect(
+      classroom.semesterReports.overview?.semesters.find((s) => s.id === sem!.id)?.archived
+    ).toBe(true);
+
+    // 6. Pruning archived semester (keepReportSelections) refreshes open Activity Detail, face refs, reports & storage
+    await classroom.selectSemester(sem!.id);
+    await classroom.photos.openActivity(act!.id);
+    const pruneResult = await classroom.storage.pruneSemesterPhotos(
+      sem!.id,
+      'keepReportSelections'
+    );
+    expect(pruneResult?.prunedPhotoCount).toBe(1);
+    expect(
+      classroom.photos.activeActivityDetail?.photos.find((p) => p.id === facePhotoId)?.fileState
+    ).toBe('pruned');
+    expect(
+      classroom.photos.activeActivityDetail?.photos.find((p) => p.id === photoId)?.fileState
+    ).toBe('available');
+    expect(classroom.faceRefCountByStudentId.get(student.id)).toBe(1);
+
+    // 7. Deleting an empty semester removes it from shared Semesters and reports overview
+    await classroom.deleteSemester(tempSem!.id);
+    expect(classroom.semesters.some((s) => s.id === tempSem!.id)).toBe(false);
+    expect(
+      classroom.semesterReports.overview?.semesters.some((s) => s.id === tempSem!.id)
+    ).toBe(false);
   });
 
   it('ST-5 & inFlightPhotoIds: allows concurrent star toggles for two students on the same group photo and guards stale Vault generation', async () => {
     const harness = await createTestVault({ vaultName: 'ReviewSt5Vault' });
-    const shell = harness.shell;
 
     const cls = await harness.bridge.mutate({
       op: 'createClass',
@@ -148,51 +253,44 @@ describe('Phase 3 Review Fixes — Svelte Stores & UI Modals (real Rust Vault br
     });
 
     let generation = 1;
-    const toasts: string[] = [];
-    const store = new SemesterPhotoReportsStore({
-      vault: harness.bridge,
-      shell,
-      getVaultPath: () => harness.vaultInfo!.path,
-      getVaultGeneration: () => generation,
-      getActiveClassId: () => cls.id,
-      getActiveActivityId: () => act.id,
-      refreshActiveActivityDetail: async () => {},
-      refreshSemesters: async () => {},
-      notifyToast: (m) => toasts.push(m),
-    });
+    const classroom = createClassroomStoreForHarness(harness, () => generation);
+    await classroom.loadWorkspace();
+    await classroom.photos.loadOverview();
+    await classroom.photos.openActivity(act.id);
+    await classroom.semesterReports.loadOverview();
 
-    await store.loadOverview();
-
-    // Concurrent toggle for Maya and Leo on the SAME photoId must both succeed
+    // Concurrent toggle for Maya and Leo on the SAME photoId must both succeed and sync to Activity Detail
     const [okMaya, okLeo] = await Promise.all([
-      store.toggleReportPhoto(maya.id, photoId, false),
-      store.toggleReportPhoto(leo.id, photoId, false),
+      classroom.semesterReports.toggleReportPhoto(maya.id, photoId, false),
+      classroom.semesterReports.toggleReportPhoto(leo.id, photoId, false),
     ]);
     expect(okMaya).toBe(true);
     expect(okLeo).toBe(true);
+    expect(classroom.photos.reportSelectionsByPhotoId.get(photoId)?.has(maya.id)).toBe(true);
+    expect(classroom.photos.reportSelectionsByPhotoId.get(photoId)?.has(leo.id)).toBe(true);
 
     // If Vault generation changes while pickFolder is open, chooseFolderAndExport aborts cleanly
     let resolveFolder!: (dir: string | null) => void;
-    vi.spyOn(shell, 'pickFolder').mockImplementationOnce(
+    vi.spyOn(harness.shell, 'pickFolder').mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveFolder = resolve;
         })
     );
-    const exportPromise = store.chooseFolderAndExport();
+    classroom.semesterReports.openExportModal();
+    const exportPromise = classroom.semesterReports.chooseFolderAndExport();
     generation = 2;
-    store.reset();
-    expect(store.inFlightPhotoIds.size).toBe(0);
-    expect(store.isTogglingDone).toBe(false);
+    classroom.reset();
+    expect(classroom.semesterReports.inFlightPhotoIds.size).toBe(0);
+    expect(classroom.semesterReports.isTogglingDone).toBe(false);
     resolveFolder('/tmp/should-not-export');
     const exportRes = await exportPromise;
     expect(exportRes).toBeNull();
-    expect(toasts).toHaveLength(0);
+    expect(classroom.captureToastMessage).toBeNull();
   });
 
-  it('ST-6: ClassroomPhotosStore guards post-picker mutations on Vault switch and prevents stale startOrResumeFaceAnalysis overwriting pause', async () => {
+  it('ST-6: ClassroomStore guards post-picker mutations on Vault switch and prevents stale startOrResumeFaceAnalysis overwriting pause', async () => {
     const harness = await createTestVault({ vaultName: 'ReviewSt6Vault' });
-    const shell = harness.shell;
 
     const cls = await harness.bridge.mutate({
       op: 'createClass',
@@ -215,38 +313,33 @@ describe('Phase 3 Review Fixes — Svelte Stores & UI Modals (real Rust Vault br
 
     let generation = 1;
     const mutateSpy = vi.spyOn(harness.bridge, 'mutate');
-    const store = new ClassroomPhotosStore({
-      vault: harness.bridge,
-      shell,
-      getVaultPath: () => harness.vaultInfo!.path,
-      getVaultGeneration: () => generation,
-      getActiveClassId: () => cls.id,
-      notifyToast: () => {},
-    });
+    const classroom = createClassroomStoreForHarness(harness, () => generation);
 
-    await store.loadOverview();
-    await store.openActivity(act.id);
+    await classroom.loadWorkspace();
+    await classroom.photos.loadOverview();
+    await classroom.photos.openActivity(act.id);
 
     // Picker resolves AFTER Vault generation advances -> must NOT call vault.mutate
     let resolvePick!: (paths: string[]) => void;
-    vi.spyOn(shell, 'pickImageFiles').mockImplementationOnce(
+    vi.spyOn(harness.shell, 'pickImageFiles').mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolvePick = resolve;
         })
     );
     mutateSpy.mockClear();
-    const pickPromise = store.pickAndImportPhotos(act.id);
+    const pickPromise = classroom.photos.pickAndImportPhotos(act.id);
     generation = 2;
-    store.reset();
+    classroom.reset();
     resolvePick(['/tmp/fake.jpg']);
     expect(await pickPromise).toBeNull();
     expect(mutateSpy).not.toHaveBeenCalled();
 
     // Race: startOrResumeFaceAnalysis resolves AFTER pauseFaceAnalysis -> paused state must win
     generation = 3;
-    await store.loadOverview();
-    await store.openActivity(act.id);
+    await classroom.loadWorkspace();
+    await classroom.photos.loadOverview();
+    await classroom.photos.openActivity(act.id);
 
     const runningState = await harness.bridge.query({
       op: 'getActivityFaceState',
@@ -298,15 +391,17 @@ describe('Phase 3 Review Fixes — Svelte Stores & UI Modals (real Rust Vault br
       return Promise.reject(new Error(`unexpected op ${req.op}`));
     }) as unknown as typeof harness.bridge.mutate);
 
-    const startPromise = store.startOrResumeFaceAnalysis(act.id);
-    const pauseResult = await store.pauseFaceAnalysis(act.id);
+    const startPromise = classroom.photos.faceReview.startOrResumeFaceAnalysis(act.id);
+    const pauseResult = await classroom.photos.faceReview.pauseFaceAnalysis(act.id);
     expect(pauseResult?.evaluation.jobProgress.job?.status).toBe('paused');
 
     // Now the earlier start resolves late -> must be ignored!
     resolveStart(fakeRunning);
     const startResult = await startPromise;
     expect(startResult).toBeNull();
-    expect(store.activityFaceState?.evaluation.jobProgress.job?.status).toBe('paused');
+    expect(
+      classroom.photos.faceReview.activityFaceState?.evaluation.jobProgress.job?.status
+    ).toBe('paused');
     mutateSpy.mockRestore();
   });
 

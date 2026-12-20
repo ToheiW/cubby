@@ -155,7 +155,7 @@
           </button>
         {/if}
 
-        {#if classroom.activeClass && photos.activeSemester}
+        {#if classroom.activeClass && classroom.activeSemester}
           <button
             type="button"
             data-testid="unassigned-move-to-new-activity-button"
@@ -188,7 +188,7 @@
       {#each photos.unassignedPhotos as photo (photo.id)}
         {@const checked = selectedSet.has(photo.id)}
         {@const isPruned = photo.fileState === 'pruned'}
-        {@const imgUrl = photo.fileState === 'available' ? photos.resolveMediaUrl(photo.relativePath) : ''}
+        {@const imgUrl = photo.fileState === 'available' ? classroom.resolveMediaUrl(photo.relativePath) : ''}
         <button
           type="button"
           data-testid="unassigned-photo-card-{photo.id}"
@@ -237,11 +237,11 @@
   </div>
 </div>
 
-{#if activeModal === 'newActivity' && classroom.activeClass && photos.activeSemester}
+{#if activeModal === 'newActivity' && classroom.activeClass && classroom.activeSemester}
   <PhotoActivityFormModal
     mode="create"
     classId={classroom.activeClass.id}
-    semesterId={photos.activeSemester.id}
+    semesterId={classroom.activeSemester.id}
     onCreated={handleCreatedActivityAndMove}
     onClose={() => (activeModal = null)}
   />

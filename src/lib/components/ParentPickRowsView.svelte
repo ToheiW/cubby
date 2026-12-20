@@ -9,11 +9,12 @@
 
   const classroom = useClassroomStore();
   const photosStore = classroom.photos;
+  const parentPicker = photosStore.parentPicker;
 
-  const grouped = $derived(photosStore.parentGroupedRows);
+  const grouped = $derived(parentPicker.parentGroupedRows);
   const untaggedPickedCount = $derived(
     grouped.untaggedPhotos.reduce(
-      (count, photo) => count + (photosStore.parentSelectedPhotoIdSet.has(photo.id) ? 1 : 0),
+      (count, photo) => count + (parentPicker.parentSelectedPhotoIdSet.has(photo.id) ? 1 : 0),
       0
     )
   );
@@ -30,9 +31,9 @@
 )}
   {@const isPruned = isPrunedPhotoState(photo.fileState)}
   {@const isAvailable = isAvailablePhotoState(photo.fileState)}
-  {@const imgUrl = isAvailable ? photosStore.resolveMediaUrl(photo.relativePath) : ''}
+  {@const imgUrl = isAvailable ? classroom.resolveMediaUrl(photo.relativePath) : ''}
   {@const tags = photosStore.tagsByPhotoId.get(photo.id) ?? []}
-  {@const isPicked = photosStore.parentSelectedPhotoIdSet.has(photo.id)}
+  {@const isPicked = parentPicker.parentSelectedPhotoIdSet.has(photo.id)}
   {@const isStarredAny = (photosStore.reportSelectionsByPhotoId.get(photo.id)?.size ?? 0) > 0}
   {@const companionLabel = rowStudent
     ? formatCompanionNamesLabel(tags, rowStudent.id, classroom.studentById)
@@ -59,7 +60,7 @@
       aria-label={ariaLabel}
       aria-pressed={isAvailable ? isPicked : undefined}
       title={!isAvailable ? 'Unavailable because photo is archived externally' : photo.originalFilename}
-      onclick={() => photosStore.toggleParentPhotoPick(photo.id)}
+      onclick={() => parentPicker.toggleParentPhotoPick(photo.id)}
       class="relative block h-full w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-inset disabled:cursor-not-allowed"
     >
       {#if isPruned}
@@ -133,7 +134,7 @@
 {/snippet}
 
 <div data-testid="parent-pick-rows-view" class="flex flex-col gap-3.5">
-  {#if !photosStore.parentUncoveredOnly && grouped.untaggedPhotos.length > 0}
+  {#if !parentPicker.parentUncoveredOnly && grouped.untaggedPhotos.length > 0}
     <section
       data-testid="parent-untagged-photos-row"
       class="rounded-2xl border border-amber-300/90 bg-amber-50/35 p-3.5 shadow-2xs"
@@ -177,7 +178,7 @@
     </section>
   {/if}
 
-  {#if photosStore.parentUncoveredOnly && grouped.studentRows.length === 0}
+  {#if parentPicker.parentUncoveredOnly && grouped.studentRows.length === 0}
     <div
       data-testid="parent-all-covered-card"
       class="mx-auto mt-6 flex max-w-md flex-col items-center rounded-2xl border border-emerald-200 bg-white p-7 text-center shadow-2xs"
@@ -186,7 +187,7 @@
       <h3 class="mt-2.5 text-sm font-semibold text-slate-900">All Tagged Students Covered</h3>
       <p class="mt-1 text-xs text-slate-500">
         Every student with tagged photos is included in your
-        {photosStore.parentSelectedPhotoIds.length} picked photo{photosStore.parentSelectedPhotoIds
+        {parentPicker.parentSelectedPhotoIds.length} picked photo{parentPicker.parentSelectedPhotoIds
           .length === 1
           ? ''
           : 's'}.
@@ -194,7 +195,7 @@
       <button
         type="button"
         data-testid="parent-show-all-rows-button"
-        onclick={() => photosStore.setParentUncoveredOnly(false)}
+        onclick={() => parentPicker.setParentUncoveredOnly(false)}
         class="mt-4 inline-flex items-center rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
       >
         Show All Student Rows

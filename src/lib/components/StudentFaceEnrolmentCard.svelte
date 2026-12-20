@@ -252,7 +252,7 @@
       return enrolmentPreviewByRefId[ref.id] ?? '';
     }
     if (ref.photoRelativePath) {
-      return classroom.photos.resolveMediaUrl(ref.photoRelativePath);
+      return classroom.resolveMediaUrl(ref.photoRelativePath);
     }
     return '';
   }

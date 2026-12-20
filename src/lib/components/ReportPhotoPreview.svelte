@@ -13,7 +13,7 @@
     studentName: string;
     close: () => void;
   } = $props();
-  const reports = useClassroomStore().semesterReports;
+  const classroom = useClassroomStore();
   let failed = $state(false);
 </script>
 
@@ -51,7 +51,7 @@
     {:else}
       <img
         class="min-h-0 w-full flex-1 object-contain"
-        src={reports.resolveMediaUrl(photo.relativePath)}
+        src={classroom.resolveMediaUrl(photo.relativePath)}
         alt={photo.originalFilename}
         onerror={() => (failed = true)}
       />

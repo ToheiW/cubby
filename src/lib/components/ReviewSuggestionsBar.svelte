@@ -20,14 +20,15 @@
 
   const classroom = useClassroomStore();
   const photosStore = classroom.photos;
+  const faceReview = photosStore.faceReview;
 
   let notListedOpen = $state(false);
   let notListedQuery = $state('');
   let notListedInputEl = $state<HTMLInputElement | null>(null);
 
-  const queue = $derived(photosStore.reviewQueue);
+  const queue = $derived(faceReview.reviewQueue);
   const currentItem = $derived(
-    queue.length > 0 ? queue[Math.min(photosStore.reviewIndex, queue.length - 1)] : null
+    queue.length > 0 ? queue[Math.min(faceReview.reviewIndex, queue.length - 1)] : null
   );
   const currentPhoto = $derived(
     currentItem
@@ -35,7 +36,7 @@
       : null
   );
   const currentPhotoUrl = $derived(
-    currentPhoto ? photosStore.resolveMediaUrl(currentPhoto.relativePath) : ''
+    currentPhoto ? classroom.resolveMediaUrl(currentPhoto.relativePath) : ''
   );
   const currentPhotoTaggedIds = $derived(
     new Set((currentItem ? (photosStore.tagsByPhotoId.get(currentItem.photoId) ?? []) : []).map((t) => t.studentId))
@@ -82,7 +83,7 @@
     if (
       event.defaultPrevented ||
       event.isComposing ||
-      !photosStore.reviewBarExpanded ||
+      !faceReview.reviewBarExpanded ||
       queue.length === 0 ||
       !currentItem ||
       photosStore.lightboxPhoto !== null ||
@@ -105,7 +106,7 @@
         closeNotListed();
         return;
       }
-      photosStore.toggleReviewBar();
+      faceReview.toggleReviewBar();
       return;
     }
 
@@ -120,7 +121,7 @@
     if (event.key === 'Tab') {
       event.preventDefault();
       event.stopPropagation();
-      photosStore.setReviewIndex(photosStore.reviewIndex + (event.shiftKey ? -1 : 1));
+      faceReview.setReviewIndex(faceReview.reviewIndex + (event.shiftKey ? -1 : 1));
       return;
     }
 
@@ -135,7 +136,7 @@
       if (candidate) {
         event.preventDefault();
         event.stopPropagation();
-        void photosStore.acceptReviewCandidate(currentItem, candidate.studentId);
+        void faceReview.acceptReviewCandidate(currentItem, candidate.studentId);
       }
       return;
     }
@@ -143,7 +144,7 @@
     if (keyLower === 'x' || event.key === 'Backspace') {
       event.preventDefault();
       event.stopPropagation();
-      void photosStore.dismissReviewFace(currentItem);
+      void faceReview.dismissReviewFace(currentItem);
       return;
     }
 
@@ -179,7 +180,7 @@
         event.preventDefault();
         event.stopPropagation();
         closeNotListed();
-        void photosStore.acceptNotListedReview(currentItem, topMatch.id);
+        void faceReview.acceptNotListedReview(currentItem, topMatch.id);
       }
     }
   }
@@ -197,8 +198,8 @@
       <button
         type="button"
         data-testid="review-suggestions-toggle"
-        aria-expanded={photosStore.reviewBarExpanded}
-        onclick={() => photosStore.toggleReviewBar()}
+        aria-expanded={faceReview.reviewBarExpanded}
+        onclick={() => faceReview.toggleReviewBar()}
         class="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-semibold text-amber-950"
       >
         <Sparkles class="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
@@ -210,12 +211,12 @@
 
       <button
         type="button"
-        aria-label={photosStore.reviewBarExpanded ? 'Collapse Review Suggestions' : 'Expand Review Suggestions'}
-        onclick={() => photosStore.toggleReviewBar()}
+        aria-label={faceReview.reviewBarExpanded ? 'Collapse Review Suggestions' : 'Expand Review Suggestions'}
+        onclick={() => faceReview.toggleReviewBar()}
         class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100/80"
       >
-        <span>{photosStore.reviewBarExpanded ? 'Hide' : 'Review'}</span>
-        {#if photosStore.reviewBarExpanded}
+        <span>{faceReview.reviewBarExpanded ? 'Hide' : 'Review'}</span>
+        {#if faceReview.reviewBarExpanded}
           <ChevronUp class="h-3.5 w-3.5" aria-hidden="true" />
         {:else}
           <ChevronDown class="h-3.5 w-3.5" aria-hidden="true" />
@@ -224,7 +225,7 @@
     </div>
 
     <!-- Collapsible Review Card -->
-    {#if photosStore.reviewBarExpanded}
+    {#if faceReview.reviewBarExpanded}
       <div
         data-testid="review-suggestions-tray"
         class="border-t border-amber-200/70 bg-white/90 px-5 py-3"
@@ -262,12 +263,12 @@
                 Who is this?
               </div>
               <div class="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500 tabular-nums">
-                <span>{photosStore.reviewIndex + 1} / {queue.length}</span>
+                <span>{faceReview.reviewIndex + 1} / {queue.length}</span>
                 {#if queue.length > 1}
                   <button
                     type="button"
                     aria-label="Previous review face"
-                    onclick={() => photosStore.setReviewIndex(photosStore.reviewIndex - 1)}
+                    onclick={() => faceReview.setReviewIndex(faceReview.reviewIndex - 1)}
                     class="rounded p-0.5 hover:bg-slate-100"
                   >
                     <ChevronLeft class="h-3 w-3" />
@@ -275,7 +276,7 @@
                   <button
                     type="button"
                     aria-label="Next review face"
-                    onclick={() => photosStore.setReviewIndex(photosStore.reviewIndex + 1)}
+                    onclick={() => faceReview.setReviewIndex(faceReview.reviewIndex + 1)}
                     class="rounded p-0.5 hover:bg-slate-100"
                   >
                     <ChevronRight class="h-3 w-3" />
@@ -306,7 +307,7 @@
                   type="button"
                   data-testid="review-candidate-{stu.id}"
                   disabled={photosStore.isMutating}
-                  onclick={() => void photosStore.acceptReviewCandidate(currentItem, stu.id)}
+                  onclick={() => void faceReview.acceptReviewCandidate(currentItem, stu.id)}
                   class="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 disabled:opacity-50"
                 >
                   {#if candIdx < 3}
@@ -344,7 +345,7 @@
               type="button"
               data-testid="review-dismiss-button"
               disabled={photosStore.isMutating}
-              onclick={() => void photosStore.dismissReviewFace(currentItem)}
+              onclick={() => void faceReview.dismissReviewFace(currentItem)}
               class="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
             >
               <X class="h-3 w-3" aria-hidden="true" />
@@ -387,7 +388,7 @@
                     disabled={photosStore.isMutating}
                     onclick={() => {
                       closeNotListed();
-                      void photosStore.acceptNotListedReview(currentItem, stu.id);
+                      void faceReview.acceptNotListedReview(currentItem, stu.id);
                     }}
                     class="rounded-full border px-2.5 py-0.5 text-xs font-medium transition disabled:opacity-50 {idx === 0 && notListedQuery.trim().length > 0
                       ? 'border-emerald-400 bg-emerald-50 text-emerald-900'

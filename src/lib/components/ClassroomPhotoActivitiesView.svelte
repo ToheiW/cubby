@@ -41,7 +41,7 @@
     if (!name) {
       return;
     }
-    await photosStore.createSemester({
+    await classroom.createSemester({
       name,
       startDate: setupSemesterStart.trim() || null,
       endDate: setupSemesterEnd.trim() || null,
@@ -52,12 +52,12 @@
     const value = (event.currentTarget as HTMLSelectElement).value;
     if (value === '__manage_semesters__') {
       // Reset select back to current active semester visually and open Manage Class -> Semesters
-      (event.currentTarget as HTMLSelectElement).value = photosStore.activeSemester?.id ?? '';
+      (event.currentTarget as HTMLSelectElement).value = classroom.activeSemester?.id ?? '';
       classroom.openManageClass('semesters');
       return;
     }
     if (value) {
-      void photosStore.selectSemester(value);
+      void classroom.selectSemester(value);
     }
   }
 
@@ -91,7 +91,7 @@
     <div class="flex flex-1 items-center justify-center text-sm text-slate-500">
       Loading Photo Activities…
     </div>
-  {:else if photosStore.semesters.length === 0}
+  {:else if classroom.semesters.length === 0}
     <!-- Zero-Semester first-run setup card -->
     <div class="flex flex-1 items-center justify-center px-6 py-10">
       <div
@@ -159,15 +159,15 @@
 
           <button
             type="submit"
-            disabled={photosStore.isMutating}
+            disabled={classroom.isMutating}
             class="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
           >
-            {photosStore.isMutating ? 'Creating…' : 'Create Semester & Continue'}
+            {classroom.isMutating ? 'Creating…' : 'Create Semester & Continue'}
           </button>
         </form>
       </div>
     </div>
-  {:else if !photosStore.activeSemester}
+  {:else if !classroom.activeSemester}
     <!-- All semesters archived -->
     <div class="flex flex-1 items-center justify-center px-6 py-10">
       <div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs">
@@ -216,15 +216,15 @@
         </div>
 
         <!-- Subtle Semester switcher whenever >1 Semester exists (including archived) -->
-        {#if photosStore.hasMultipleSemesters}
+        {#if classroom.hasMultipleSemesters}
           <select
             aria-label="Active Semester"
             data-testid="semester-switcher"
-            value={photosStore.activeSemester.id}
+            value={classroom.activeSemester.id}
             onchange={handleSemesterSelectChange}
             class="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
           >
-            {#each photosStore.semesters as sem (sem.id)}
+            {#each classroom.semesters as sem (sem.id)}
               <option value={sem.id}>
                 {sem.archived ? `${sem.name} (Archived)` : sem.name}
               </option>
@@ -321,7 +321,7 @@
           {#each photosStore.activities as item (item.activity.id)}
             {@const coverRelativePath =
               item.activity.coverRelativePath ?? item.fallbackCoverRelativePath}
-            {@const coverUrl = photosStore.resolveMediaUrl(coverRelativePath)}
+            {@const coverUrl = classroom.resolveMediaUrl(coverRelativePath)}
             {@const catOpt = getActivityCategoryOption(item.activity.category)}
             <button
               type="button"
@@ -390,7 +390,7 @@
       <PhotoActivityFormModal
         mode="create"
         classId={classroom.activeClass.id}
-        semesterId={photosStore.activeSemester.id}
+        semesterId={classroom.activeSemester.id}
         onCreated={(created) => photosStore.openActivity(created.id)}
         onClose={() => (showCreateActivityModal = false)}
       />

@@ -18,10 +18,11 @@
   let { student, onClose }: Props = $props();
 
   const classroom = useClassroomStore();
+  const dailyLog = classroom.dailyLog;
 
   const detail = $derived(
-    classroom.peekedStudentDetail?.student.id === student.id
-      ? classroom.peekedStudentDetail
+    dailyLog.peekedStudentDetail?.student.id === student.id
+      ? dailyLog.peekedStudentDetail
       : null
   );
   const target = $derived(detail?.target ?? classroom.activeClass?.coverageRadarTarget ?? 3);
@@ -79,7 +80,7 @@
     <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
       <div class="flex items-baseline justify-between gap-2">
         <span class="text-xs font-semibold text-slate-700">
-          {formatRadarWindowLabel(detail?.window ?? classroom.radarWindow)}
+          {formatRadarWindowLabel(detail?.window ?? dailyLog.radarWindow)}
         </span>
         <span
           data-testid="student-peek-window-count"
@@ -102,7 +103,7 @@
         <button
           type="button"
           data-testid="student-peek-log-button"
-          onclick={() => void classroom.prefillDailyLogForStudent(student)}
+          onclick={() => void dailyLog.prefillDailyLogForStudent(student)}
           class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
         >
           <Plus class="h-3.5 w-3.5" aria-hidden="true" />
@@ -120,7 +121,7 @@
       </div>
     </div>
 
-    {#if classroom.isLoadingPeek && !detail}
+    {#if dailyLog.isLoadingPeek && !detail}
       <p class="py-4 text-center text-xs text-slate-400">Loading Student details…</p>
     {:else if detail}
       <!-- Quotes section (marking Used vs Unused) -->
