@@ -321,4 +321,71 @@ describe('ClassroomReportsController headless draft owner (real Rust stdio bridg
     expect(await reports.toggleDoneStatus()).toBe('updated');
     expect(reports.activeReport?.status).toBe('draft');
   });
+
+  it('persists explicit done status when toggleDoneStatus runs while a draft save is in flight', async () => {
+    const harness = await createTestVault({ vaultName: 'ReportsMarkDoneRaceVault' });
+    const created = await harness.bridge.mutate({
+      op: 'createClassWithStudents',
+      input: {
+        name: 'K2 Owls',
+        academicYear: '2026-27',
+        coverageRadarTarget: 3,
+        initialStudents: [{ fullName: 'Mia Chen', shortName: 'Mia' }],
+      },
+    });
+    const overviewSection = created.reportSections.find((s) => s.name === 'Overview')!;
+    const cycle = await harness.bridge.mutate({
+      op: 'startReportCycle',
+      input: {
+        classId: created.class.id,
+        periodEnd: '2026-10-31',
+        periodLabel: 'October 2026',
+        defaultFirstPeriodStart: '2026-10-01',
+        studentOverrides: [],
+      },
+    });
+    const reportId = cycle.reports[0].id;
+
+    const classroom = createClassroomStoreForHarness(harness);
+    const reports = classroom.reports;
+    await classroom.loadWorkspace();
+    await reports.loadReportCycles();
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const origMutate = harness.vault.mutate.bind(harness.vault);
+    const statuses: Array<string | null | undefined> = [];
+    harness.vault.mutate = async (request) => {
+      if (request.op === 'updateMonthlyReport') {
+        statuses.push(request.input.status);
+        if (statuses.length === 1) {
+          await firstGate;
+        }
+      }
+      return origMutate(request);
+    };
+
+    try {
+      reports.setSectionBody(overviewSection.id, 'Ready to finalize.');
+      const draftSave = reports.saveDraft();
+      const markDone = reports.toggleDoneStatus();
+
+      releaseFirst();
+      const [draftSaved, doneResult] = await Promise.all([draftSave, markDone]);
+
+      expect(draftSaved).toBe(true);
+      expect(doneResult).toBe('updated');
+      expect(statuses).toEqual(['draft', 'done']);
+      expect(reports.activeReport?.status).toBe('done');
+      expect(reports.hasUnsavedEdits).toBe(false);
+    } finally {
+      harness.vault.mutate = origMutate;
+    }
+
+    const persisted = await harness.bridge.query({ op: 'getMonthlyReportDetail', reportId });
+    expect(persisted.report.status).toBe('done');
+    expect(persisted.report.draftText).toBe('### Overview\n\nReady to finalize.');
+  });
 });

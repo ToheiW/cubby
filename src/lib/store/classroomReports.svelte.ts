@@ -207,11 +207,43 @@ export class ClassroomReportsController {
 
   saveDraft(explicitStatus?: MonthlyReportStatus): Promise<boolean> {
     if (!this.pendingSave) {
-      this.pendingSave = this.persistDraft(explicitStatus).finally(() => {
-        this.pendingSave = null;
+      const save: Promise<boolean> = this.persistDraft(explicitStatus).finally(() => {
+        if (this.pendingSave === save) {
+          this.pendingSave = null;
+        }
       });
+      this.pendingSave = save;
+      return save;
     }
-    return this.pendingSave;
+    if (explicitStatus === undefined) {
+      return this.pendingSave;
+    }
+    const previousSave = this.pendingSave;
+    const reportId = this.activeReport?.id;
+    const visit = this.draftVisit;
+    const vaultGeneration = this.host.getVaultGeneration();
+    const followUp: Promise<boolean> = previousSave
+      .then((firstOk) => {
+        const failed = !firstOk && this.saveFailed;
+        if (
+          failed ||
+          reportId === undefined ||
+          this.activeReport?.id !== reportId ||
+          this.draftVisit !== visit ||
+          this.host.getVaultGeneration() !== vaultGeneration ||
+          this.activeReport?.status === explicitStatus
+        ) {
+          return firstOk;
+        }
+        return this.persistDraft(explicitStatus);
+      })
+      .finally(() => {
+        if (this.pendingSave === followUp) {
+          this.pendingSave = null;
+        }
+      });
+    this.pendingSave = followUp;
+    return followUp;
   }
 
   private async persistDraft(explicitStatus?: MonthlyReportStatus): Promise<boolean> {

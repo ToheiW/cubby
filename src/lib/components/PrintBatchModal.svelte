@@ -55,7 +55,7 @@
     const token = printersRefreshToken;
     if (token > lastPrintersRefreshToken) {
       lastPrintersRefreshToken = token;
-      session.handlePrintersRefreshed();
+      untrack(() => session.handlePrintersRefreshed());
     }
   });
 
