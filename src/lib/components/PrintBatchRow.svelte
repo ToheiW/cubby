@@ -10,7 +10,7 @@
     SlidersHorizontal,
     XCircle,
   } from 'lucide-svelte';
-  import type { BatchItemOutcome, PrintProfile, PrintSettings } from '$lib/types';
+  import type { PrintSettings } from '$lib/types';
   import {
     DUPLEX_MODE_OPTIONS,
     PAPER_SIZE_OPTIONS,
@@ -32,45 +32,22 @@
     isProfileEdited,
     isRowDirty,
     type EditableBatchRow,
-  } from './printBatchHelpers';
+    type PrintBatchSession,
+  } from '$lib/store/printBatchSession.svelte';
 
   interface Props {
+    session: PrintBatchSession;
     row: EditableBatchRow;
-    outcome: BatchItemOutcome | undefined;
-    rowSubmitted: boolean;
-    isBusy: boolean;
-    rowExpanded: boolean;
-    printProfiles: PrintProfile[];
-    showWeekdayInSlotBadges: boolean;
-    onToggleChecked: (checked: boolean) => void;
-    onToggleOptions: () => void;
-    onCopiesInput: (nextText: string) => void;
-    onApplyProfile: (profileId: string) => void;
-    onResetRow: () => void;
-    onSaveRowAsDefault: () => void;
-    onUpdateSettings: (patch: Partial<PrintSettings>) => void;
   }
 
-  let {
-    row,
-    outcome,
-    rowSubmitted,
-    isBusy,
-    rowExpanded,
-    printProfiles,
-    showWeekdayInSlotBadges,
-    onToggleChecked,
-    onToggleOptions,
-    onCopiesInput,
-    onApplyProfile,
-    onResetRow,
-    onSaveRowAsDefault,
-    onUpdateSettings,
-  }: Props = $props();
+  let { session, row }: Props = $props();
 
-  const rowControlsDisabled = $derived(isBusy || rowSubmitted);
+  const outcome = $derived(session.outcomesById[row.assetId]);
+  const rowSubmitted = $derived(session.isRowSubmitted(row.assetId));
+  const rowExpanded = $derived(session.isRowOptionsExpanded(row));
+  const rowControlsDisabled = $derived(session.isBusy || rowSubmitted);
   const dirty = $derived(isRowDirty(row));
-  const profileEdited = $derived(isProfileEdited(row, printProfiles));
+  const profileEdited = $derived(isProfileEdited(row, session.printProfiles));
   const validation = $derived(getRowValidation(row));
   const rowSheets = $derived(estimateRowSheets(row));
   const trimmedRange = $derived((row.settings.pageRange ?? '').trim());
@@ -104,7 +81,7 @@
         aria-label="Include {row.title}"
         checked={row.checked}
         disabled={rowControlsDisabled}
-        onchange={(e) => onToggleChecked(e.currentTarget.checked)}
+        onchange={(e) => session.toggleRowChecked(row, e.currentTarget.checked)}
         class="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
       />
       <div class="min-w-0 flex-1">
@@ -160,7 +137,7 @@
               <span
                 class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-800 ring-1 ring-indigo-200/70"
               >
-                {#if showWeekdayInSlotBadges && WEEKDAY_SHORT_LABELS[ctx.weekday]}
+                {#if session.showWeekdayInSlotBadges && WEEKDAY_SHORT_LABELS[ctx.weekday]}
                   <span class="font-semibold text-indigo-900">
                     {WEEKDAY_SHORT_LABELS[ctx.weekday]}
                   </span>
@@ -209,7 +186,7 @@
           type="button"
           disabled={rowControlsDisabled}
           aria-label="Reset settings for {row.title}"
-          onclick={onResetRow}
+          onclick={() => session.resetRow(row)}
           class="lv-press inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
         >
           <RotateCcw class="h-3 w-3" />
@@ -219,7 +196,7 @@
           type="button"
           title="Save these settings as this Asset's default in your Vault"
           disabled={row.isSavingDefault || rowControlsDisabled || validation.hasError}
-          onclick={onSaveRowAsDefault}
+          onclick={() => void session.saveRowAsDefault(row)}
           class="lv-press inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
         >
           <Save class="h-3 w-3" />
@@ -239,7 +216,7 @@
     </div>
   </div>
 
-  <!-- F13: Full-width inline failure callout below row header -->
+  <!-- Full-width inline failure callout below row header -->
   {#if outcome?.status === 'failed' && outcome.error}
     <div
       role="alert"
@@ -251,7 +228,7 @@
     </div>
   {/if}
 
-  <!-- F4: Proportional primary row + collapsible Options drawer (hidden when unchecked) -->
+  <!-- Proportional primary row + collapsible Options drawer (hidden when unchecked) -->
   {#if row.checked}
     <div class="mt-2.5 flex flex-wrap items-end gap-2.5">
       <!-- Print Profile -->
@@ -270,11 +247,11 @@
           aria-label="Print Profile for {row.title}"
           value={row.printProfileId ?? ''}
           disabled={rowControlsDisabled}
-          onchange={(e) => onApplyProfile(e.currentTarget.value)}
+          onchange={(e) => session.applyProfileToRow(row, e.currentTarget.value)}
           class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
         >
           <option value="">Custom</option>
-          {#each printProfiles as profile (profile.id)}
+          {#each session.printProfiles as profile (profile.id)}
             <option value={profile.id}>{profile.name}</option>
           {/each}
         </select>
@@ -301,7 +278,7 @@
           step="1"
           disabled={rowControlsDisabled}
           value={row.copiesText}
-          oninput={(e) => onCopiesInput(e.currentTarget.value)}
+          oninput={(e) => session.updateRowCopies(row, e.currentTarget.value)}
           class="h-7 w-full rounded-md border px-2 text-xs tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {validation
             .copies.valid
             ? 'border-slate-200 bg-white text-slate-800'
@@ -323,7 +300,7 @@
             disabled={rowControlsDisabled}
             checked={row.settings.colorMode === 'grayscale'}
             onchange={(e) =>
-              onUpdateSettings({
+              session.updateRowSettings(row, {
                 colorMode: e.currentTarget.checked ? 'grayscale' : 'color',
               })}
             class="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
@@ -339,8 +316,8 @@
           data-testid="row-settings-summary"
           aria-expanded={rowExpanded}
           aria-controls="row-options-{row.assetId}"
-          disabled={isBusy}
-          onclick={onToggleOptions}
+          disabled={session.isBusy}
+          onclick={() => session.toggleRowOptions(row.assetId)}
           class="inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border px-2.5 text-[11px] transition disabled:cursor-not-allowed disabled:opacity-60 {!validation
             .page.valid
             ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
@@ -398,8 +375,8 @@
           aria-expanded={rowExpanded}
           aria-controls="row-options-{row.assetId}"
           aria-label="{rowExpanded ? 'Hide' : 'Show'} options for {row.title}"
-          disabled={isBusy}
-          onclick={onToggleOptions}
+          disabled={session.isBusy}
+          onclick={() => session.toggleRowOptions(row.assetId)}
           class="lv-press inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
         >
           <SlidersHorizontal class="h-3 w-3 text-slate-500" />
@@ -437,7 +414,7 @@
             disabled={rowControlsDisabled}
             value={row.settings.paperSize}
             onchange={(e) =>
-              onUpdateSettings({
+              session.updateRowSettings(row, {
                 paperSize: e.currentTarget.value as PrintSettings['paperSize'],
               })}
             class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
@@ -455,7 +432,7 @@
             disabled={rowControlsDisabled}
             value={row.settings.paperSource}
             onchange={(e) =>
-              onUpdateSettings({
+              session.updateRowSettings(row, {
                 paperSource: e.currentTarget.value as PrintSettings['paperSource'],
               })}
             class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
@@ -473,7 +450,7 @@
             disabled={rowControlsDisabled}
             value={row.settings.duplexMode}
             onchange={(e) =>
-              onUpdateSettings({
+              session.updateRowSettings(row, {
                 duplexMode: e.currentTarget.value as PrintSettings['duplexMode'],
               })}
             class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
@@ -503,7 +480,7 @@
             placeholder="All (e.g. 1-3, 5)"
             value={row.settings.pageRange ?? ''}
             oninput={(e) =>
-              onUpdateSettings({
+              session.updateRowSettings(row, {
                 pageRange: e.currentTarget.value || null,
               })}
             class="h-7 w-full rounded-md border px-2 text-xs placeholder:text-slate-500 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {validation
@@ -529,7 +506,7 @@
             disabled={rowControlsDisabled}
             value={row.settings.scalingMode}
             onchange={(e) =>
-              onUpdateSettings({
+              session.updateRowSettings(row, {
                 scalingMode: e.currentTarget.value as PrintSettings['scalingMode'],
               })}
             class="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"

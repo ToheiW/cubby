@@ -1,50 +1,14 @@
 <script lang="ts">
   import { AlertTriangle, Loader2, RefreshCw, Settings, XCircle } from 'lucide-svelte';
-  import type {
-    PrinterConfig,
-    PrinterPreflightDiagnostics,
-    PrinterStatus,
-  } from '$lib/types';
+  import { FOCUS_RING, type PrintBatchSession } from '$lib/store/printBatchSession.svelte';
   import PrinterStatusBanner from './PrinterStatusBanner.svelte';
-  import { FOCUS_RING } from './printBatchHelpers';
 
   interface Props {
-    printers: PrinterConfig[];
-    selectedPrinter: PrinterConfig | null;
-    isBusy: boolean;
-    isCheckingStatus: boolean;
-    printerStatus: PrinterStatus | null;
-    statusError: string | null;
-    authDiagnostic: PrinterPreflightDiagnostics['auth'] | null;
-    cupsQueueDiagnostic: PrinterPreflightDiagnostics['cupsQueue'] | null;
-    hasHardAuthBlock: boolean;
-    hasMissingPresetBlock: boolean;
-    hasCupsQueueBlock: boolean;
-    hasIppBlock: boolean;
-    overridePreflight: boolean;
-    onPrinterChange: (nextId: string) => void;
-    onRefreshStatus: (printer: PrinterConfig | null) => void;
+    session: PrintBatchSession;
     onOpenPrinterSettings: () => void;
   }
 
-  let {
-    printers,
-    selectedPrinter,
-    isBusy,
-    isCheckingStatus,
-    printerStatus,
-    statusError,
-    authDiagnostic,
-    cupsQueueDiagnostic,
-    hasHardAuthBlock,
-    hasMissingPresetBlock,
-    hasCupsQueueBlock,
-    hasIppBlock,
-    overridePreflight = $bindable(false),
-    onPrinterChange,
-    onRefreshStatus,
-    onOpenPrinterSettings,
-  }: Props = $props();
+  let { session, onOpenPrinterSettings }: Props = $props();
 </script>
 
 <section
@@ -56,32 +20,32 @@
       <label for="print-batch-printer-select" class="text-xs font-semibold text-slate-700">
         Printer
       </label>
-      {#if printers.length > 0}
+      {#if session.printers.length > 0}
         <select
           id="print-batch-printer-select"
-          value={selectedPrinter?.id ?? ''}
-          disabled={isBusy}
-          onchange={(e) => onPrinterChange(e.currentTarget.value)}
+          value={session.selectedPrinter?.id ?? ''}
+          disabled={session.isBusy}
+          onchange={(e) => session.handlePrinterChange(e.currentTarget.value)}
           class="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 {FOCUS_RING}"
         >
-          {#each printers as printer (printer.id)}
+          {#each session.printers as printer (printer.id)}
             <option value={printer.id}>
               {printer.name}{printer.isDefault ? ' (Default)' : ''}
             </option>
           {/each}
         </select>
-        {#if selectedPrinter?.ippUri}
+        {#if session.selectedPrinter?.ippUri}
           <button
             type="button"
-            disabled={isCheckingStatus || isBusy}
-            onclick={() => onRefreshStatus(selectedPrinter)}
+            disabled={session.isCheckingStatus || session.isBusy}
+            onclick={() => void session.refreshPrinterStatus(session.selectedPrinter)}
             class="lv-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
           >
-            <RefreshCw class="h-3.5 w-3.5 {isCheckingStatus ? 'animate-spin' : ''}" />
-            <span>{isCheckingStatus ? 'Checking…' : 'Refresh'}</span>
+            <RefreshCw class="h-3.5 w-3.5 {session.isCheckingStatus ? 'animate-spin' : ''}" />
+            <span>{session.isCheckingStatus ? 'Checking…' : 'Refresh'}</span>
           </button>
         {/if}
-        {#if isCheckingStatus && !printerStatus && !statusError}
+        {#if session.isCheckingStatus && !session.printerStatus && !session.statusError}
           <span
             role="status"
             aria-live="polite"
@@ -99,7 +63,7 @@
 
     <button
       type="button"
-      disabled={isBusy}
+      disabled={session.isBusy}
       onclick={onOpenPrinterSettings}
       class="lv-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
     >
@@ -108,12 +72,12 @@
     </button>
   </div>
 
-  {#if hasHardAuthBlock || hasMissingPresetBlock || hasCupsQueueBlock}
-    {@const isDangerAlert = hasHardAuthBlock || hasCupsQueueBlock}
+  {#if session.hasHardAuthBlock || session.hasMissingPresetBlock || session.hasCupsQueueBlock}
+    {@const isDangerAlert = session.hasHardAuthBlock || session.hasCupsQueueBlock}
     <div
       role="alert"
       data-testid="auth-preflight-alert"
-      data-auth-status={authDiagnostic?.status ?? 'none'}
+      data-auth-status={session.authDiagnostic?.status ?? 'none'}
       class="space-y-2 rounded-lg border px-3 py-2.5 text-xs {isDangerAlert
         ? 'border-rose-200 bg-rose-50 text-rose-900'
         : 'border-amber-200 bg-amber-50 text-amber-950'}"
@@ -126,34 +90,34 @@
             <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
           {/if}
           <div class="min-w-0 space-y-1">
-            {#if hasHardAuthBlock || hasMissingPresetBlock}
+            {#if session.hasHardAuthBlock || session.hasMissingPresetBlock}
               <p class="font-semibold">
-                {#if hasHardAuthBlock}
+                {#if session.hasHardAuthBlock}
                   Printer authentication preset will cause jobs to fail
                 {:else}
                   No school copier authentication preset selected
                 {/if}
               </p>
-              <p class="leading-relaxed">{authDiagnostic?.summary}</p>
-              {#if (authDiagnostic?.fixHints?.length ?? 0) > 0}
+              <p class="leading-relaxed">{session.authDiagnostic?.summary}</p>
+              {#if (session.authDiagnostic?.fixHints?.length ?? 0) > 0}
                 <ul class="list-disc space-y-0.5 pl-5 text-[11px] opacity-90">
-                  {#each authDiagnostic?.fixHints ?? [] as hint}
+                  {#each session.authDiagnostic?.fixHints ?? [] as hint}
                     <li>{hint}</li>
                   {/each}
                 </ul>
               {/if}
             {/if}
 
-            {#if hasCupsQueueBlock && cupsQueueDiagnostic}
+            {#if session.hasCupsQueueBlock && session.cupsQueueDiagnostic}
               <p class="font-semibold">Local macOS print queue needs attention</p>
               <ul class="list-disc space-y-0.5 pl-5">
-                {#each cupsQueueDiagnostic.blockingErrors ?? [] as err}
+                {#each session.cupsQueueDiagnostic.blockingErrors ?? [] as err}
                   <li>{err}</li>
                 {/each}
               </ul>
-              {#if (cupsQueueDiagnostic.fixHints?.length ?? 0) > 0}
+              {#if (session.cupsQueueDiagnostic.fixHints?.length ?? 0) > 0}
                 <ul class="list-disc space-y-0.5 pl-5 text-[11px] opacity-90">
-                  {#each cupsQueueDiagnostic.fixHints ?? [] as hint}
+                  {#each session.cupsQueueDiagnostic.fixHints ?? [] as hint}
                     <li>{hint}</li>
                   {/each}
                 </ul>
@@ -164,7 +128,7 @@
 
         <button
           type="button"
-          disabled={isBusy}
+          disabled={session.isBusy}
           onclick={onOpenPrinterSettings}
           class="lv-press inline-flex shrink-0 items-center gap-1.5 rounded-md border bg-white px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING} {isDangerAlert
             ? 'border-rose-300 text-rose-900 hover:bg-rose-100'
@@ -175,7 +139,7 @@
         </button>
       </div>
 
-      {#if !hasHardAuthBlock && !hasIppBlock && (hasMissingPresetBlock || hasCupsQueueBlock)}
+      {#if !session.hasHardAuthBlock && !session.hasIppBlock && (session.hasMissingPresetBlock || session.hasCupsQueueBlock)}
         <label
           class="inline-flex cursor-pointer items-center gap-2 text-xs font-medium {isDangerAlert
             ? 'text-rose-900'
@@ -183,12 +147,12 @@
         >
           <input
             type="checkbox"
-            disabled={isBusy}
-            bind:checked={overridePreflight}
+            disabled={session.isBusy}
+            bind:checked={session.overridePreflight}
             class="h-3.5 w-3.5 rounded border-amber-400 text-amber-800 disabled:cursor-not-allowed disabled:opacity-50 {FOCUS_RING}"
           />
           <span>
-            {hasCupsQueueBlock
+            {session.hasCupsQueueBlock
               ? 'Print anyway (ignore local queue alert)'
               : 'Print anyway without an auth preset'}
           </span>
@@ -197,16 +161,16 @@
     </div>
   {/if}
 
-  {#if statusError || printerStatus}
+  {#if session.statusError || session.printerStatus}
     <PrinterStatusBanner
-      status={printerStatus}
-      error={statusError}
-      errorTitle={`Couldn't check ${selectedPrinter?.name ?? 'printer'}`}
-      onRetry={() => onRefreshStatus(selectedPrinter)}
-      retryDisabled={isCheckingStatus || isBusy}
+      status={session.printerStatus}
+      error={session.statusError}
+      errorTitle={`Couldn't check ${session.selectedPrinter?.name ?? 'printer'}`}
+      onRetry={() => void session.refreshPrinterStatus(session.selectedPrinter)}
+      retryDisabled={session.isCheckingStatus || session.isBusy}
       showPreflightOverride={true}
-      bind:overridePreflight
-      overrideDisabled={isBusy}
+      bind:overridePreflight={session.overridePreflight}
+      overrideDisabled={session.isBusy}
       showSectionLabels={true}
       testId="ipp-status-banner"
       errorTestId="ipp-status-banner"
