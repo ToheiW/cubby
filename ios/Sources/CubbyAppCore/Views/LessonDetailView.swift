@@ -515,8 +515,10 @@ private struct LessonGeminiSheetHost: View {
         }
         .tint(CubbyTheme.emerald)
         .sheet(item: $nestedPrintTarget) { target in
-            PrintBatchSheetHost(target: target, environment: environment)
-                .id(target.id)
+            if let coordinator = environment.printCoordinator {
+                PrintBatchSheetHost(target: target, coordinator: coordinator, environment: environment)
+                    .id(target.id)
+            }
         }
         .onAppear {
             environment.geminiStore?.setPresentationMode(

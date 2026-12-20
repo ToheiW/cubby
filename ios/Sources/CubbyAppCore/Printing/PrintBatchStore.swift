@@ -4,13 +4,30 @@ import Foundation
 import Observation
 import os
 
-// MARK: - Row & Preflight Models
+// MARK: - State Machine, Row & Preflight Models
+
+/// State machine shared by `PrintBatchStore` and `PrintBatchSheetView`.
+public nonisolated enum MobilePrintBatchState: Equatable, Sendable {
+    case idle
+    case loading
+    case preparing(current: Int, total: Int, label: String)
+    case submitting(current: Int, total: Int, label: String)
+    case completed(sentCount: Int, prepMarkedCount: Int)
+    case halted(sentCount: Int, failedItemId: String?, remainingCount: Int, error: String)
+
+    public var isRunning: Bool {
+        switch self {
+        case .loading, .preparing, .submitting: true
+        case .idle, .completed, .halted: false
+        }
+    }
+}
 
 public nonisolated enum PrintRowSubmissionStatus: Equatable, Hashable, Sendable {
     case pending
     case preparing
     case submitting
-    case succeeded(jobReference: String?)
+    case succeeded
     case failed(String)
     case unsent
 }
@@ -18,15 +35,16 @@ public nonisolated enum PrintRowSubmissionStatus: Equatable, Hashable, Sendable 
 /// Editable row state for one printable **Asset** inside `PrintBatchSheetView`.
 public nonisolated struct PrintBatchRow: Identifiable, Equatable, Hashable, Sendable {
     public var id: String { item.assetId }
-    public let item: MobilePrintBatchItem
+    public let item: FfiPrintBatchItem
+    public let isUnsavedLocalFile: Bool
     public var isSelected: Bool
     public let isAlreadyReady: Bool
     public var selectedProfileId: String?
-    public var settings: MobilePrintSettings
+    public var settings: FfiPrintSettings
     public var baselineProfileId: String?
-    public var baselineSettings: MobilePrintSettings
+    public var baselineSettings: FfiPrintSettings
     public var pageCount: Int?
-    /// Resolved local PDF URL when `item.kind == .office` (from out-of-Vault iPhone cache).
+    /// Resolved local PDF URL when `item.assetKind == .office` (from out-of-Vault iPhone cache).
     public var cachedOfficeURL: URL?
     public var submissionStatus: PrintRowSubmissionStatus
     public var isSavingDefault: Bool
@@ -34,16 +52,18 @@ public nonisolated struct PrintBatchRow: Identifiable, Equatable, Hashable, Send
     public var saveDefaultError: String?
 
     public init(
-        item: MobilePrintBatchItem,
+        item: FfiPrintBatchItem,
+        isUnsavedLocalFile: Bool = false,
         isSelected: Bool,
         isAlreadyReady: Bool,
         selectedProfileId: String?,
-        settings: MobilePrintSettings,
+        settings: FfiPrintSettings,
         pageCount: Int? = nil,
         cachedOfficeURL: URL? = nil,
         submissionStatus: PrintRowSubmissionStatus = .pending
     ) {
         self.item = item
+        self.isUnsavedLocalFile = isUnsavedLocalFile
         self.isSelected = isSelected
         self.isAlreadyReady = isAlreadyReady
         self.selectedProfileId = selectedProfileId
@@ -102,7 +122,8 @@ public nonisolated struct PrintHardBlock: Identifiable, Equatable, Hashable, Sen
 // MARK: - Print Batch Store
 
 /// `@Observable` `@MainActor` store powering `PrintBatchSheetView` across all iPhone print entry
-/// points (Timetable Day, Prep Checklist Remaining, Lesson, Asset Group, Asset, Gemini PDF).
+/// points (Timetable Day, Prep Checklist Remaining, Lesson, Asset Group, Asset, Temporary Preview,
+/// and Inbox PDFs/images).
 ///
 /// Enforces the strict preflight contract:
 /// - **Hard blocks** (NEVER bypassable): no provisioned printer, missing/incomplete copier auth,
@@ -124,19 +145,19 @@ public final class PrintBatchStore {
 
     public private(set) var printers: [ProvisionedPrinter] = []
     public private(set) var selectedPrinterId: String?
-    public private(set) var printerStatus: MobilePrinterStatus?
+    public private(set) var printerStatus: FfiPrinterStatus?
     public private(set) var isLoadingPrinterStatus = false
 
-    public private(set) var profiles: [MobilePrintProfile] = []
+    public private(set) var profiles: [FfiPrintProfile] = []
     public private(set) var rows: [PrintBatchRow] = []
-    public private(set) var skipped: [MobileSkippedPrintItem] = []
+    public private(set) var skipped: [FfiSkippedPrintItem] = []
 
     public var overrideIppPreflight = false
     public private(set) var awaitingLargeBatchConfirmation = false
     public private(set) var state: MobilePrintBatchState = .idle
     public private(set) var loadError: String?
 
-    private let port: any MobilePrintPort
+    private let coordinator: MobilePrintCoordinator
     private let backgroundTaskRunner: any BackgroundSyncTaskRunner
     private let onVaultDidMutate: (@MainActor () -> Void)?
 
@@ -145,13 +166,13 @@ public final class PrintBatchStore {
 
     public init(
         target: MobilePrintBatchTarget,
-        port: any MobilePrintPort,
+        coordinator: MobilePrintCoordinator,
         backgroundTaskRunner: any BackgroundSyncTaskRunner = UIKitBackgroundSyncTaskRunner(),
         onVaultDidMutate: (@MainActor () -> Void)? = nil
     ) {
         self.target = target
         self.title = Self.defaultTitle(for: target)
-        self.port = port
+        self.coordinator = coordinator
         self.backgroundTaskRunner = backgroundTaskRunner
         self.onVaultDidMutate = onVaultDidMutate
     }
@@ -246,7 +267,8 @@ public final class PrintBatchStore {
                     )
                 )
             }
-            if row.settings.copies < 1 {
+            let copies = Int(row.settings.copies)
+            if copies < 1 {
                 blocks.append(
                     PrintHardBlock(
                         id: "copies-low-\(row.id)",
@@ -254,11 +276,11 @@ public final class PrintBatchStore {
                         recoveryAction: "Increase copies to at least 1 or uncheck this Asset."
                     )
                 )
-            } else if row.settings.copies > printer.maxCopiesPerItem {
+            } else if copies > printer.maxCopiesPerItem {
                 blocks.append(
                     PrintHardBlock(
                         id: "copies-cap-\(row.id)",
-                        title: "\(row.item.title): Exceeds Copy Cap (\(row.settings.copies) > \(printer.maxCopiesPerItem))",
+                        title: "\(row.item.title): Exceeds Copy Cap (\(copies) > \(printer.maxCopiesPerItem))",
                         recoveryAction: "Lower copies to \(printer.maxCopiesPerItem) or fewer, or adjust the cap on your MacBook."
                     )
                 )
@@ -328,9 +350,9 @@ public final class PrintBatchStore {
         overrideIppPreflight = false
 
         do {
-            async let printersTask = port.listProvisionedPrinters()
-            async let profilesTask = port.listPrintProfiles()
-            async let batchTask = port.resolveBatch(target: target)
+            async let printersTask = coordinator.listProvisionedPrinters()
+            async let profilesTask = coordinator.listPrintProfiles()
+            async let batchTask = coordinator.resolveBatch(target: target)
 
             let loadedPrinters = try await printersTask
             let loadedProfiles = try await profilesTask
@@ -344,30 +366,45 @@ public final class PrintBatchStore {
 
             var builtRows: [PrintBatchRow] = []
             var builtSkipped = batch.skipped
+            let isUnsavedLocal = target.isUnsavedLocalFile
 
             for item in batch.items {
                 var cachedOfficeURL: URL?
                 var inspectURL: URL?
 
-                switch item.kind {
+                switch item.assetKind {
                 case .office:
-                    switch await MobilePdfPrintPreparer.resolveOfficeAsset(item, port: port) {
-                    case .cached(let url):
-                        cachedOfficeURL = url
-                        inspectURL = url
-                    case .skipped(let skippedOffice):
-                        builtSkipped.append(skippedOffice)
+                    if let cachedURL = await coordinator.cachedOfficePdfURL(
+                        assetId: item.assetId,
+                        expectedSourceSha256: item.sourceSha256
+                    ) {
+                        cachedOfficeURL = cachedURL
+                        inspectURL = cachedURL
+                    } else {
+                        builtSkipped.append(
+                            FfiSkippedPrintItem(
+                                assetId: item.assetId,
+                                title: item.title,
+                                assetKind: .office,
+                                reason: FfiSkippedPrintItem.officeNotCachedReason,
+                                localFilePath: item.localFilePath.isEmpty ? nil : item.localFilePath
+                            )
+                        )
                         continue
                     }
+
                 case .pdf, .image:
-                    if let localPath = item.localFilePath {
-                        inspectURL = URL(fileURLWithPath: localPath)
+                    if !item.localFilePath.isEmpty {
+                        inspectURL = URL(fileURLWithPath: item.localFilePath)
                     }
+
+                case .audio, .text, .other:
+                    continue
                 }
 
                 let pageCount: Int?
                 if let inspectURL {
-                    let kind = item.kind
+                    let kind = item.assetKind
                     pageCount = try? await CubbyBlockingExecutor.run {
                         MobilePdfPrintPreparer.inspectPageCount(at: inspectURL, kind: kind)
                     }
@@ -379,10 +416,11 @@ public final class PrintBatchStore {
                 builtRows.append(
                     PrintBatchRow(
                         item: item,
+                        isUnsavedLocalFile: isUnsavedLocal,
                         isSelected: !isAlreadyReady,
                         isAlreadyReady: isAlreadyReady,
                         selectedProfileId: item.profileId,
-                        settings: item.settings,
+                        settings: item.effectiveSettings,
                         pageCount: pageCount,
                         cachedOfficeURL: cachedOfficeURL
                     )
@@ -431,7 +469,7 @@ public final class PrintBatchStore {
         let generation = statusGeneration
         isLoadingPrinterStatus = true
 
-        let status = await port.queryPrinterStatus(printerId: printer.id)
+        let status = await coordinator.queryPrinterStatus(printerId: printer.id)
         guard generation == statusGeneration, selectedPrinter?.id == printer.id else { return }
 
         printerStatus = status
@@ -451,9 +489,12 @@ public final class PrintBatchStore {
         awaitingLargeBatchConfirmation = false
     }
 
-    public func updateSettings(for rowId: String, _ mutate: (inout MobilePrintSettings) -> Void) {
+    public func updateSettings(
+        for rowId: String,
+        _ transform: (FfiPrintSettings) -> FfiPrintSettings
+    ) {
         guard !state.isRunning, let index = rows.firstIndex(where: { $0.id == rowId }) else { return }
-        mutate(&rows[index].settings)
+        rows[index].settings = transform(rows[index].settings)
         rows[index].saveDefaultFeedback = nil
         rows[index].saveDefaultError = nil
         awaitingLargeBatchConfirmation = false
@@ -465,9 +506,7 @@ public final class PrintBatchStore {
         if let profileId, let profile = profiles.first(where: { $0.id == profileId }) {
             // Preserve any explicit page range while adopting the Print Profile's recipe.
             let existingRange = rows[index].settings.pageRange
-            var next = profile.settings
-            next.pageRange = existingRange
-            rows[index].settings = next
+            rows[index].settings = profile.settings.updating(pageRange: .some(existingRange))
         }
         rows[index].saveDefaultFeedback = nil
         rows[index].saveDefaultError = nil
@@ -475,17 +514,17 @@ public final class PrintBatchStore {
     }
 
     /// Persists the row's current Print Profile link and per-Asset overrides back to the Vault.
-    /// No-op for unsaved local preview PDFs (`ADR-0018`).
+    /// No-op for unsaved local preview PDFs (`ADR-0018`) and untriaged Inbox files.
     public func saveRowAsDefault(rowId: String) async {
         guard let index = rows.firstIndex(where: { $0.id == rowId }) else { return }
         let row = rows[index]
-        guard !row.item.isUnsavedLocalFile else { return }
+        guard !row.isUnsavedLocalFile else { return }
         guard row.pageRangeError == nil else {
             rows[index].saveDefaultError = row.pageRangeError
             return
         }
 
-        let baseSettings: MobilePrintSettings
+        let baseSettings: FfiPrintSettings
         if let profileId = row.selectedProfileId,
            let profile = profiles.first(where: { $0.id == profileId })
         {
@@ -494,14 +533,14 @@ public final class PrintBatchStore {
             baseSettings = .default
         }
 
-        let patch = MobilePrintSettingsPatch.diff(from: baseSettings, to: row.settings)
+        let patch = FfiPrintSettingsPatch.diff(from: baseSettings, to: row.settings)
 
         rows[index].isSavingDefault = true
         rows[index].saveDefaultError = nil
         rows[index].saveDefaultFeedback = nil
 
         do {
-            try await port.saveAssetPrintDefaults(
+            try await coordinator.saveAssetPrintDefaults(
                 assetId: row.item.assetId,
                 profileId: row.selectedProfileId,
                 overrides: patch
@@ -580,7 +619,8 @@ public final class PrintBatchStore {
             ? rows.filter { $0.isSelected && $0.isSucceeded }.count
             : 0
 
-        let port = self.port
+        let coordinator = self.coordinator
+        let target = self.target
         let total = rowsToRun.count
 
         do {
@@ -611,10 +651,13 @@ public final class PrintBatchStore {
 
                     do {
                         let source: MobilePrintSourceDocument
-                        if row.item.kind == .office, let cachedURL = row.cachedOfficeURL {
+                        if row.item.assetKind == .office, let cachedURL = row.cachedOfficeURL {
                             source = MobilePrintSourceDocument(url: cachedURL, format: .pdf)
                         } else {
-                            source = try await port.preparePdfForItem(row.item)
+                            source = try await coordinator.prepareSource(
+                                for: row.item,
+                                target: target
+                            )
                         }
 
                         let settings = row.settings
@@ -670,13 +713,13 @@ public final class PrintBatchStore {
                     self.state = .submitting(current: offset + 1, total: total, label: job.title)
 
                     do {
-                        let outcome = try await port.submitPreparedJob(
+                        _ = try await coordinator.submitPreparedJob(
                             job,
                             printerId: printer.id,
                             cancellation: cancellation
                         )
-                        self.setRowStatus(job.itemId, to: .succeeded(jobReference: outcome.jobReference))
-                        if !rowsToRun[offset].item.isUnsavedLocalFile {
+                        self.setRowStatus(job.itemId, to: .succeeded)
+                        if !rowsToRun[offset].isUnsavedLocalFile {
                             newlySucceededAssetIds.append(job.assetId)
                         }
                         newlySucceededCount += 1
@@ -723,7 +766,7 @@ public final class PrintBatchStore {
     private func markPrepStepsCompleteIfApplicable(assetIds: [String]) async -> Int {
         guard let weekStartDate, !assetIds.isEmpty else { return 0 }
         do {
-            let marked = try await port.markPrintPrepStepsComplete(
+            let marked = try await coordinator.markPrintPrepStepsComplete(
                 weekStartDate: weekStartDate,
                 assetIds: assetIds
             )

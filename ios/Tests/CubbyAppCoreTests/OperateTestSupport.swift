@@ -143,6 +143,7 @@ nonisolated final class StubOperateKeychainStore: KeychainStore {
     private struct Storage: Sendable {
         var geminiAPIKey: String?
         var pairedMacCredentials: PairedMacCredentials?
+        var provisionedPrinterAuth: [String: [String]] = [:]
     }
 
     private let lock: OSAllocatedUnfairLock<Storage>
@@ -170,6 +171,18 @@ nonisolated final class StubOperateKeychainStore: KeychainStore {
 
     func deletePairedMacCredentials() throws {
         lock.withLock { $0.pairedMacCredentials = nil }
+    }
+
+    func readProvisionedPrinterAuth() throws -> [String: [String]] {
+        lock.withLock { $0.provisionedPrinterAuth }
+    }
+
+    func writeProvisionedPrinterAuth(_ authByPrinterId: [String: [String]]) throws {
+        lock.withLock { $0.provisionedPrinterAuth = authByPrinterId }
+    }
+
+    func deleteProvisionedPrinterAuth() throws {
+        lock.withLock { $0.provisionedPrinterAuth = [:] }
     }
 }
 

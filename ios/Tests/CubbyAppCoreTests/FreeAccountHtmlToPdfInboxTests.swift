@@ -250,6 +250,7 @@ struct FreeAccountHtmlToPdfInboxTests {
         #expect(environment.isInboxSheetPresented == true)
 
         // 5. Un-triaged Inbox PDF can be resolved and prepared directly for printing.
+        let coordinator = try #require(environment.printCoordinator)
         let countingItem = try #require(inbox.items.first { $0.filename == "Counting Bears.pdf" })
         let target = MobilePrintBatchTarget.inboxFile(
             relativePath: countingItem.relativePath,
@@ -257,12 +258,15 @@ struct FreeAccountHtmlToPdfInboxTests {
             title: countingItem.titleSuggestion,
             kind: .pdf
         )
-        let resolvedBatch = try await environment.printPort.resolveBatch(target: target)
+        let resolvedBatch = try await coordinator.resolveBatch(target: target)
         #expect(resolvedBatch.items.count == 1)
-        #expect(resolvedBatch.items[0].isUnsavedLocalFile == true)
+        #expect(target.isUnsavedLocalFile == true)
         #expect(resolvedBatch.items[0].title == countingItem.titleSuggestion)
 
-        let preparedSource = try await environment.printPort.preparePdfForItem(resolvedBatch.items[0])
+        let preparedSource = try await coordinator.prepareSource(
+            for: resolvedBatch.items[0],
+            target: target
+        )
         #expect(preparedSource.format == .pdf)
         #expect(FileManager.default.fileExists(atPath: preparedSource.url.path))
     }

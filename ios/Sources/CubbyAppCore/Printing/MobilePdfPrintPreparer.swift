@@ -8,6 +8,56 @@ import os
 import PDFKit
 #endif
 
+// MARK: - Preparation Value Types
+
+/// File a print job is built from, resolved by `MobilePrintCoordinator` with strict Vault/cache
+/// path confinement.
+public nonisolated struct MobilePrintSourceDocument: Equatable, Hashable, Sendable {
+    public enum Format: String, Equatable, Hashable, Sendable {
+        case pdf
+        case image
+    }
+
+    public let url: URL
+    public let format: Format
+
+    public init(url: URL, format: Format) {
+        self.url = url
+        self.format = format
+    }
+}
+
+/// Final PDF bytes (page range sliced, scaled, paper-sized on-device with `PDFKit`) plus the
+/// printer-side options Rust frames into PJL. `settings.pageRange` is always `nil` here because
+/// the range has already been applied to `pdfData`.
+public nonisolated struct MobilePreparedPrintJob: Equatable, Sendable {
+    public let itemId: String
+    public let assetId: String
+    public let title: String
+    public let pdfData: Data
+    public let pageCount: Int
+    public let sheetCount: Int
+    public let settings: FfiPrintSettings
+
+    public init(
+        itemId: String,
+        assetId: String,
+        title: String,
+        pdfData: Data,
+        pageCount: Int,
+        sheetCount: Int,
+        settings: FfiPrintSettings
+    ) {
+        self.itemId = itemId
+        self.assetId = assetId
+        self.title = title
+        self.pdfData = pdfData
+        self.pageCount = pageCount
+        self.sheetCount = sheetCount
+        self.settings = settings
+    }
+}
+
 // MARK: - Page Range Parsing & Sheet Estimation
 
 public nonisolated enum MobilePageRangeError: Error, Equatable, Hashable, Sendable, LocalizedError {
@@ -110,9 +160,10 @@ public nonisolated enum MobilePdfPrintPreparer: Sendable {
     /// and resolved settings (accounting for page range, duplex `ceil(pages / 2)`, and copies).
     public static func estimatedSheetCount(
         pageCount: Int,
-        settings: MobilePrintSettings
+        settings: FfiPrintSettings
     ) -> Int {
-        guard pageCount > 0, settings.copies > 0 else { return 0 }
+        let copies = Int(settings.copies)
+        guard pageCount > 0, copies > 0 else { return 0 }
         let selectedPages: Int
         if let parsed = try? parsePageRange(settings.pageRange, pageCount: pageCount) {
             selectedPages = parsed.count
@@ -122,14 +173,14 @@ public nonisolated enum MobilePdfPrintPreparer: Sendable {
         let sheetsPerCopy = settings.duplexMode.isDuplex
             ? (selectedPages + 1) / 2
             : selectedPages
-        return sheetsPerCopy * settings.copies
+        return sheetsPerCopy * copies
     }
 
     /// Inspects the total page count for a local source file off the main thread.
     /// Returns `1` for images, or `PDFDocument.pageCount` for PDFs.
     public static func inspectPageCount(
         at url: URL,
-        kind: MobilePrintAssetKind
+        kind: MobileAssetKind
     ) -> Int? {
         switch kind {
         case .image:
@@ -143,41 +194,16 @@ public nonisolated enum MobilePdfPrintPreparer: Sendable {
             #else
             return nil
             #endif
+        case .audio, .text, .other:
+            return nil
         }
-    }
-
-    public enum OfficeAssetResolution: Equatable, Hashable, Sendable {
-        case cached(URL)
-        case skipped(MobileSkippedPrintItem)
-    }
-
-    /// Resolves an Office Asset exclusively from the out-of-Vault iPhone Office PDF cache.
-    /// Uncached Office Assets are classified cleanly as skipped.
-    public static func resolveOfficeAsset(
-        _ item: MobilePrintBatchItem,
-        port: any MobilePrintPort
-    ) async -> OfficeAssetResolution {
-        if let cachedURL = await port.cachedOfficePdfURL(assetId: item.assetId),
-           FileManager.default.fileExists(atPath: cachedURL.path)
-        {
-            return .cached(cachedURL)
-        }
-        return .skipped(
-            MobileSkippedPrintItem(
-                assetId: item.assetId,
-                title: item.title,
-                reason: MobileSkippedPrintItem.officeNotCachedReason,
-                filename: item.filename,
-                localFilePath: item.localFilePath
-            )
-        )
     }
 
     /// Prepares final PDF bytes for a single item (image wrapping, PDF page-range slicing, and
     /// A4/A3 scaling) off `MainActor`.
     public static func prepareJob(
         source: MobilePrintSourceDocument,
-        settings: MobilePrintSettings,
+        settings: FfiPrintSettings,
         itemId: String,
         assetId: String,
         title: String
@@ -194,8 +220,7 @@ public nonisolated enum MobilePdfPrintPreparer: Sendable {
             prepared = try preparePDFDocument(url: source.url, settings: settings, title: title)
         }
 
-        var normalizedSettings = settings
-        normalizedSettings.pageRange = nil
+        let normalizedSettings = settings.updating(pageRange: .some(nil))
 
         let sheetCount = estimatedSheetCount(
             pageCount: prepared.pageCount,
@@ -221,7 +246,7 @@ public nonisolated enum MobilePdfPrintPreparer: Sendable {
 
     private static func renderImageToPDF(
         url: URL,
-        settings: MobilePrintSettings,
+        settings: FfiPrintSettings,
         title: String
     ) throws -> (data: Data, pageCount: Int) {
         // Validate any page range against a single-page image so out-of-bounds ranges fail fast.
@@ -312,7 +337,7 @@ public nonisolated enum MobilePdfPrintPreparer: Sendable {
 
     private static func preparePDFDocument(
         url: URL,
-        settings: MobilePrintSettings,
+        settings: FfiPrintSettings,
         title: String
     ) throws -> (data: Data, pageCount: Int) {
         #if canImport(PDFKit)
@@ -426,7 +451,7 @@ public nonisolated enum MobilePdfPrintPreparer: Sendable {
     private static func pdfNeedsPaperSizeRescaling(
         document: PDFDocument,
         pages: [Int],
-        paperSize: MobilePrintPaperSize
+        paperSize: FfiPrintPaperSize
     ) -> Bool {
         let tolerance: CGFloat = 18.0
         let targetPortrait = targetPageRect(for: paperSize, landscape: false)
@@ -446,7 +471,7 @@ public nonisolated enum MobilePdfPrintPreparer: Sendable {
     #endif
 
     public static func targetPageRect(
-        for paperSize: MobilePrintPaperSize,
+        for paperSize: FfiPrintPaperSize,
         landscape: Bool
     ) -> CGRect {
         if landscape {

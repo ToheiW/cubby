@@ -84,8 +84,8 @@ public final class CubbyAppEnvironment {
     private var pendingPrintTargetAfterModalDismiss: MobilePrintBatchTarget?
 
     // Injected OS/external seams (live defaults in production, thin stubs in tests)
-    public private(set) var printPort: any MobilePrintPort
-    private let injectedPrintPort: (any MobilePrintPort)?
+    public private(set) var printCoordinator: MobilePrintCoordinator?
+    private let printerTransport: (any DirectPrinterTransport)?
     public let provisionedPrinterStore: ProvisionedPrinterStore
     public let officePdfCacheStore: OfficePdfCacheStore
     let stickyActivityStore: RecentPhotoActivityStickyStore
@@ -127,7 +127,7 @@ public final class CubbyAppEnvironment {
         audioPlayback: any AudioPlaybackPort = AVAudioPlaybackAdapter(),
         thumbnailRenderer: any ThumbnailRendererPort = NativeThumbnailRenderer(),
         thumbnailCacheDirectory: URL? = nil,
-        printPort: (any MobilePrintPort)? = nil,
+        printerTransport: (any DirectPrinterTransport)? = nil,
         faceInference: any FaceInferenceExecutor = LiveCoreMLFaceInferenceExecutor(),
         powerThermalMonitor: any DevicePowerThermalMonitor = LiveProcessInfoPowerThermalMonitor(),
         userDefaults: UserDefaults = .standard,
@@ -145,20 +145,19 @@ public final class CubbyAppEnvironment {
         self.pdfRenderer = pdfRenderer
         self.faceInference = faceInference
         self.powerThermalMonitor = powerThermalMonitor
-        self.injectedPrintPort = printPort
-        let initialPort: any MobilePrintPort = printPort ?? UnavailableMobilePrintPort()
-        self.printPort = initialPort
-        self.provisionedPrinterStore = ProvisionedPrinterStore(
+        self.printerTransport = printerTransport
+        let printerStore = ProvisionedPrinterStore(
             storage: vaultStorage,
             keychainStore: keychainStore
         )
+        self.provisionedPrinterStore = printerStore
         self.officePdfCacheStore = OfficePdfCacheStore(storage: vaultStorage)
         self.audioPlayerStore = AudioPlayerStore(adapter: audioPlayback)
         self.quickLookStore = QuickLookPreviewStore()
         self.thumbnailService = ThumbnailService(
             renderer: thumbnailRenderer, cache: thumbnailCacheDirectory.map { ThumbnailCache(directory: $0) } ?? .shared
         )
-        self.printersSettingsStore = PrintersSettingsStore(port: initialPort)
+        self.printersSettingsStore = PrintersSettingsStore(printerStore: printerStore)
         self.todayOverride = todayOverride
     }
 
@@ -193,7 +192,7 @@ public final class CubbyAppEnvironment {
             do {
                 let openedClient = try await CubbyClient.openPrivateVault(storage: self.vaultStorage)
                 self.client = openedClient
-                await self.attachLivePrintPortIfNeeded(for: openedClient)
+                await self.attachPrintCoordinator(for: openedClient)
                 self.configureFeatureStores(with: openedClient)
                 self.bootState = .ready(vaultPath: openedClient.vaultPath)
                 self.installShareStagingObserverIfNeeded()
@@ -366,7 +365,7 @@ public final class CubbyAppEnvironment {
             faceCacheURL: vaultStorage.faceCacheDatabaseURL
         )
         client = reopened
-        await attachLivePrintPortIfNeeded(for: reopened)
+        await attachPrintCoordinator(for: reopened)
         bootState = .ready(vaultPath: reopened.vaultPath)
         rebindStoresAfterVaultReset(with: reopened)
         isResettingVault = false
@@ -654,10 +653,13 @@ public final class CubbyAppEnvironment {
         presentedPrintTarget = pending
     }
 
-    public func makePrintBatchStore(for target: MobilePrintBatchTarget) -> PrintBatchStore {
+    public func makePrintBatchStore(
+        for target: MobilePrintBatchTarget,
+        coordinator: MobilePrintCoordinator
+    ) -> PrintBatchStore {
         PrintBatchStore(
             target: target,
-            port: printPort,
+            coordinator: coordinator,
             backgroundTaskRunner: backgroundTaskRunner,
             onVaultDidMutate: { [weak self] in
                 self?.scheduleLiveRefresh()
@@ -768,20 +770,19 @@ public final class CubbyAppEnvironment {
 
     // MARK: - Store Construction & Rebinding
 
-    private func attachLivePrintPortIfNeeded(for activeClient: CubbyClient) async {
-        let livePort = RustMobilePrintPort(
+    private func attachPrintCoordinator(for activeClient: CubbyClient) async {
+        let coordinator = MobilePrintCoordinator(
             client: activeClient,
             printerStore: provisionedPrinterStore,
             officePdfCache: officePdfCacheStore,
+            transport: printerTransport,
             allowedLocalPdfRootURL: geminiPreviewsRootURL
         )
-        if injectedPrintPort == nil {
-            printPort = livePort
-            printersSettingsStore.attachPort(livePort)
-        }
+        printCoordinator = coordinator
+        printersSettingsStore.attachCoordinator(coordinator)
         do {
-            try await activeClient.attachMobilePrintHost(livePort)
-            CubbyLog.printing.info("Attached RustMobilePrintPort host to embedded MCP server")
+            try await activeClient.attachMobilePrintHost(coordinator)
+            CubbyLog.printing.info("Attached MobilePrintCoordinator host to embedded MCP server")
         } catch {
             CubbyLog.printing.error(
                 "Failed attaching mobile print host to embedded MCP server: \(error.localizedDescription, privacy: .public)"

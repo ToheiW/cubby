@@ -10,23 +10,35 @@ public final class PrintersSettingsStore {
     public private(set) var isLoading = false
     public private(set) var loadError: String?
     public private(set) var testingPrinterIds: Set<String> = []
-    public private(set) var liveStatusByPrinterId: [String: MobilePrinterStatus] = [:]
+    public private(set) var liveStatusByPrinterId: [String: FfiPrinterStatus] = [:]
 
-    private var port: any MobilePrintPort
+    private let printerStore: ProvisionedPrinterStore
+    private var coordinator: MobilePrintCoordinator?
 
-    public init(port: any MobilePrintPort) {
-        self.port = port
+    public init(
+        printerStore: ProvisionedPrinterStore,
+        coordinator: MobilePrintCoordinator? = nil
+    ) {
+        self.printerStore = printerStore
+        self.coordinator = coordinator
     }
 
-    public func attachPort(_ newPort: any MobilePrintPort) {
-        self.port = newPort
+    public func attachCoordinator(_ newCoordinator: MobilePrintCoordinator) {
+        self.coordinator = newCoordinator
     }
 
     public func load() async {
         isLoading = true
         loadError = nil
         do {
-            printers = try await port.listProvisionedPrinters()
+            if let coordinator {
+                printers = try await coordinator.listProvisionedPrinters()
+            } else {
+                let store = self.printerStore
+                printers = try await CubbyBlockingExecutor.run {
+                    try store.loadUIPrinters()
+                }
+            }
         } catch {
             loadError = error.localizedDescription
         }
@@ -36,7 +48,15 @@ public final class PrintersSettingsStore {
     public func testConnection(for printer: ProvisionedPrinter) async {
         guard !testingPrinterIds.contains(printer.id) else { return }
         testingPrinterIds.insert(printer.id)
-        let status = await port.queryPrinterStatus(printerId: printer.id)
+        let status: FfiPrinterStatus
+        if let coordinator {
+            status = await coordinator.queryPrinterStatus(printerId: printer.id)
+        } else {
+            status = .unreachable(
+                printerId: printer.id,
+                message: "Direct printing isn't ready yet."
+            )
+        }
         liveStatusByPrinterId[printer.id] = status
         testingPrinterIds.remove(printer.id)
     }
@@ -142,7 +162,7 @@ public struct PrintersSettingsSection: View {
     }
 
     @ViewBuilder
-    private func authBadge(for status: PrinterAuthStatus) -> some View {
+    private func authBadge(for status: FfiPrinterAuthStatus) -> some View {
         switch status {
         case .ready:
             Label("Auth Provisioned", systemImage: "checkmark.shield.fill")
@@ -160,7 +180,7 @@ public struct PrintersSettingsSection: View {
     }
 
     @ViewBuilder
-    private func liveStatusSummary(_ status: MobilePrinterStatus) -> some View {
+    private func liveStatusSummary(_ status: FfiPrinterStatus) -> some View {
         if !status.transientBlockMessages.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(status.transientBlockMessages, id: \.self) { message in
@@ -171,7 +191,7 @@ public struct PrintersSettingsSection: View {
             }
         } else if !status.warnings.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
-                Label("Connected · \(status.state.rawValue.capitalized)", systemImage: "checkmark.circle.fill")
+                Label("Connected · \(status.state.displayLabel)", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(CubbyTheme.emerald)
                 ForEach(status.warnings, id: \.self) { warning in
@@ -181,7 +201,7 @@ public struct PrintersSettingsSection: View {
                 }
             }
         } else {
-            Label("Connected · \(status.state.rawValue.capitalized)", systemImage: "checkmark.circle.fill")
+            Label("Connected · \(status.state.displayLabel)", systemImage: "checkmark.circle.fill")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(CubbyTheme.emerald)
         }

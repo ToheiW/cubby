@@ -1,5 +1,6 @@
 @_exported import CubbyShareStaging
 import CubbyCoreFFI
+import Foundation
 
 // Re-export immutable `Sendable` FFI value types so downstream modules (`CubbyAppCore`, Sync,
 // Gemini, Operate UI) consume the single source of truth (`ADR-0004`) without needing direct
@@ -90,6 +91,397 @@ public typealias FfiProvisionedPrinter = CubbyCoreFFI.FfiProvisionedPrinter
 public typealias FfiResolvedPrintBatch = CubbyCoreFFI.FfiResolvedPrintBatch
 public typealias FfiSkippedPrintItem = CubbyCoreFFI.FfiSkippedPrintItem
 public typealias MobilePrintHostCallback = CubbyCoreFFI.MobilePrintHostCallback
+
+// Lightweight Swift UI & domain-convenience extensions on the single-source-of-truth FFI print
+// value types (`ADR-0004`, `ADR-0017`).
+
+extension FfiPrintPaperSize: CaseIterable {
+    public static var allCases: [FfiPrintPaperSize] { [.a4, .a3] }
+
+    public var label: String {
+        switch self {
+        case .a4: "A4"
+        case .a3: "A3"
+        }
+    }
+
+    /// Exact portrait page width in PDF points (ISO 216, `72 pt/in`).
+    public var widthPoints: Double {
+        switch self {
+        case .a4: 595.28
+        case .a3: 841.89
+        }
+    }
+
+    /// Exact portrait page height in PDF points (ISO 216, `72 pt/in`).
+    public var heightPoints: Double {
+        switch self {
+        case .a4: 841.89
+        case .a3: 1190.55
+        }
+    }
+}
+
+extension FfiPrintPaperSource: CaseIterable {
+    public static var allCases: [FfiPrintPaperSource] { [.auto, .bypassTray] }
+
+    public var label: String {
+        switch self {
+        case .auto: "Auto"
+        case .bypassTray: "Bypass"
+        }
+    }
+}
+
+extension FfiPrintColorMode: CaseIterable {
+    public static var allCases: [FfiPrintColorMode] { [.grayscale, .color] }
+
+    public var label: String {
+        switch self {
+        case .grayscale: "Gray"
+        case .color: "Color"
+        }
+    }
+}
+
+extension FfiPrintDuplexMode: CaseIterable {
+    public static var allCases: [FfiPrintDuplexMode] {
+        [.oneSided, .twoSidedLongEdge, .twoSidedShortEdge]
+    }
+
+    /// Compact segmented-control label.
+    public var label: String {
+        switch self {
+        case .oneSided: "1-Sided"
+        case .twoSidedLongEdge: "Long"
+        case .twoSidedShortEdge: "Short"
+        }
+    }
+
+    /// Recipe-line label (`Class Worksheet · 20× · A4 · Gray · 2-sided`).
+    public var recipeLabel: String {
+        switch self {
+        case .oneSided: "1-sided"
+        case .twoSidedLongEdge: "2-sided"
+        case .twoSidedShortEdge: "2-sided short"
+        }
+    }
+
+    public var isDuplex: Bool { self != .oneSided }
+}
+
+extension FfiPrintScalingMode: CaseIterable {
+    public static var allCases: [FfiPrintScalingMode] { [.actualSize, .fitToPage] }
+
+    public var label: String {
+        switch self {
+        case .actualSize: "Actual"
+        case .fitToPage: "Fit"
+        }
+    }
+}
+
+extension FfiPrintSettings {
+    public static let copiesRange: ClosedRange<Int> = 1 ... 999
+
+    public static let `default` = FfiPrintSettings(
+        paperSize: .a4,
+        paperSource: .auto,
+        copies: 1,
+        colorMode: .grayscale,
+        duplexMode: .oneSided,
+        pageRange: nil,
+        scalingMode: .actualSize,
+        collate: true
+    )
+
+    public init(
+        paperSize: FfiPrintPaperSize = .a4,
+        paperSource: FfiPrintPaperSource = .auto,
+        copies: Int = 1,
+        colorMode: FfiPrintColorMode = .grayscale,
+        duplexMode: FfiPrintDuplexMode = .oneSided,
+        pageRange: String? = nil,
+        scalingMode: FfiPrintScalingMode = .actualSize,
+        collate: Bool = true
+    ) {
+        self.init(
+            paperSize: paperSize,
+            paperSource: paperSource,
+            copies: UInt16(clamping: max(0, copies)),
+            colorMode: colorMode,
+            duplexMode: duplexMode,
+            pageRange: pageRange,
+            scalingMode: scalingMode,
+            collate: collate
+        )
+    }
+
+    /// Returns a copy with selected fields replaced (pass `.some(nil)` to clear `pageRange`).
+    public func updating(
+        paperSize: FfiPrintPaperSize? = nil,
+        paperSource: FfiPrintPaperSource? = nil,
+        copies: Int? = nil,
+        colorMode: FfiPrintColorMode? = nil,
+        duplexMode: FfiPrintDuplexMode? = nil,
+        pageRange: String?? = nil,
+        scalingMode: FfiPrintScalingMode? = nil,
+        collate: Bool? = nil
+    ) -> FfiPrintSettings {
+        FfiPrintSettings(
+            paperSize: paperSize ?? self.paperSize,
+            paperSource: paperSource ?? self.paperSource,
+            copies: copies.map { UInt16(clamping: max(0, $0)) } ?? self.copies,
+            colorMode: colorMode ?? self.colorMode,
+            duplexMode: duplexMode ?? self.duplexMode,
+            pageRange: pageRange ?? self.pageRange,
+            scalingMode: scalingMode ?? self.scalingMode,
+            collate: collate ?? self.collate
+        )
+    }
+
+    /// Trimmed page range, or `nil` when blank.
+    public var normalizedPageRange: String? {
+        guard let trimmed = pageRange?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty
+        else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Crisp one-line recipe such as `Class Worksheet · 20× · A4 · Gray · 2-sided`.
+    public func recipeSummary(profileName: String? = nil) -> String {
+        var parts: [String] = []
+        if let profileName, !profileName.isEmpty {
+            parts.append(profileName)
+        }
+        parts.append("\(copies)×")
+        parts.append(paperSize.label)
+        if paperSource == .bypassTray {
+            parts.append("Bypass")
+        }
+        parts.append(colorMode.label)
+        parts.append(duplexMode.recipeLabel)
+        if let range = normalizedPageRange {
+            parts.append("p. \(range)")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+extension FfiPrintSettingsPatch {
+    public init(
+        paperSize: FfiPrintPaperSize? = nil,
+        paperSource: FfiPrintPaperSource? = nil,
+        copies: Int? = nil,
+        colorMode: FfiPrintColorMode? = nil,
+        duplexMode: FfiPrintDuplexMode? = nil,
+        pageRange: String? = nil,
+        scalingMode: FfiPrintScalingMode? = nil,
+        collate: Bool? = nil
+    ) {
+        let ffiCopies: UInt16? = copies.map { UInt16(clamping: max(1, $0)) }
+        self.init(
+            paperSize: paperSize,
+            paperSource: paperSource,
+            copies: ffiCopies,
+            colorMode: colorMode,
+            duplexMode: duplexMode,
+            pageRange: pageRange,
+            scalingMode: scalingMode,
+            collate: collate
+        )
+    }
+
+    public var isEmpty: Bool { self == FfiPrintSettingsPatch() }
+
+    /// Patch containing only the fields where `edited` differs from `base`.
+    public static func diff(
+        from base: FfiPrintSettings,
+        to edited: FfiPrintSettings
+    ) -> FfiPrintSettingsPatch {
+        FfiPrintSettingsPatch(
+            paperSize: edited.paperSize != base.paperSize ? edited.paperSize : nil,
+            paperSource: edited.paperSource != base.paperSource ? edited.paperSource : nil,
+            copies: edited.copies != base.copies ? edited.copies : nil,
+            colorMode: edited.colorMode != base.colorMode ? edited.colorMode : nil,
+            duplexMode: edited.duplexMode != base.duplexMode ? edited.duplexMode : nil,
+            pageRange: edited.normalizedPageRange != base.normalizedPageRange
+                ? (edited.normalizedPageRange ?? "")
+                : nil,
+            scalingMode: edited.scalingMode != base.scalingMode ? edited.scalingMode : nil,
+            collate: edited.collate != base.collate ? edited.collate : nil
+        )
+    }
+}
+
+extension FfiPrintProfile: Identifiable {}
+
+extension FfiPrinterAuthStatus {
+    /// `true` when a job can be authenticated (or does not need authentication).
+    public var isUsable: Bool { self == .ready || self == .notRequired }
+}
+
+extension FfiPrinterState {
+    public var displayLabel: String {
+        switch self {
+        case .idle: "Idle"
+        case .processing: "Processing"
+        case .stopped: "Stopped"
+        case .unknown: "Unknown"
+        }
+    }
+}
+
+extension FfiPrinterTray {
+    public var levelPercent: Int? {
+        if let level, let maxCapacity, level >= 0, maxCapacity > 0 {
+            return min(100, max(0, Int((Double(level) / Double(maxCapacity)) * 100.0)))
+        }
+        if let level, (0 ... 100).contains(level) {
+            return Int(level)
+        }
+        return nil
+    }
+
+    public var isEmpty: Bool {
+        if let percent = levelPercent { return percent == 0 }
+        return level == 0
+    }
+
+    public var isLow: Bool {
+        guard let percent = levelPercent else { return false }
+        return percent > 0 && percent <= 15
+    }
+
+    public var statusLabel: String {
+        if isEmpty { return "Empty" }
+        if isLow { return "Low" }
+        if levelPercent != nil { return "Ok" }
+        return "Unknown"
+    }
+}
+
+extension FfiPrinterMarker {
+    public var levelPercent: Int? {
+        guard let level, level >= 0 else { return nil }
+        let high = highLevel ?? 100
+        if high > 0 {
+            return min(100, max(0, Int((Double(level) / Double(high)) * 100.0)))
+        }
+        return min(100, Int(level))
+    }
+
+    public var isLow: Bool {
+        guard let percent = levelPercent else { return false }
+        let threshold = Int(lowLevel ?? 15)
+        return percent <= max(10, threshold)
+    }
+}
+
+extension FfiPrinterStatus {
+    public init(
+        printerId: String,
+        ippConfigured: Bool = true,
+        reachable: Bool = true,
+        state: FfiPrinterState = .idle,
+        acceptingJobs: Bool = true,
+        queuedJobCount: Int = 0,
+        stateReasons: [String] = [],
+        alertDescriptions: [String] = [],
+        trays: [FfiPrinterTray] = [],
+        markers: [FfiPrinterMarker] = [],
+        blockingErrors: [String] = [],
+        warnings: [String] = []
+    ) {
+        self.init(
+            printerId: printerId,
+            ippConfigured: ippConfigured,
+            reachable: reachable,
+            state: state,
+            acceptingJobs: acceptingJobs,
+            queuedJobCount: UInt32(clamping: max(0, queuedJobCount)),
+            stateReasons: stateReasons,
+            alertDescriptions: alertDescriptions,
+            trays: trays,
+            markers: markers,
+            blockingErrors: blockingErrors,
+            warnings: warnings
+        )
+    }
+
+    /// Status used when the copier cannot be reached (off school Wi-Fi, powered off…).
+    public static func unreachable(printerId: String, message: String) -> FfiPrinterStatus {
+        FfiPrinterStatus(
+            printerId: printerId,
+            ippConfigured: true,
+            reachable: false,
+            state: .unknown,
+            acceptingJobs: false,
+            queuedJobCount: 0,
+            stateReasons: [],
+            alertDescriptions: [],
+            trays: [],
+            markers: [],
+            blockingErrors: [message],
+            warnings: []
+        )
+    }
+
+    /// Transient IPP findings that block printing unless the teacher explicitly overrides them.
+    public var transientBlockMessages: [String] {
+        var messages = blockingErrors
+        if messages.isEmpty {
+            if !reachable {
+                messages.append("Copier unreachable — join school Wi-Fi.")
+            } else if state == .stopped {
+                messages.append("Copier is stopped.")
+            } else if !acceptingJobs {
+                messages.append("Copier is not accepting jobs.")
+            }
+        }
+        return messages
+    }
+}
+
+extension FfiPrintBatchItem: Identifiable {
+    public var id: String { assetId }
+
+    public var filename: String? {
+        let name = URL(fileURLWithPath: localFilePath).lastPathComponent
+        return name.isEmpty ? nil : name
+    }
+
+    /// Slot context pills such as `"Circle Time"` or `"Mon 09:00"`.
+    public var slotLabels: [String] {
+        slotContexts.map { ctx in
+            if let label = ctx.slotLabel, !label.isEmpty {
+                return label
+            }
+            return "\(ctx.dayName) \(ctx.timeLabel)"
+        }
+    }
+
+    /// Non-nil when the Asset is *Already Made* or its `print` Prep Step is already complete.
+    public var alreadyReadyReason: String? {
+        switch prepPrintState {
+        case .alreadyPrinted: "Already printed this week"
+        case .alreadyMade: "Marked Already Made"
+        case .needsPrint, .noPrintNeeded: nil
+        }
+    }
+}
+
+extension FfiSkippedPrintItem: Identifiable {
+    public var id: String { assetId }
+
+    public var filename: String? {
+        localFilePath.map { URL(fileURLWithPath: $0).lastPathComponent }
+    }
+
+    public static let officeNotCachedReason = "Office file — schedule & sync with Mac to cache PDF"
+}
 
 // Classroom Hub Phase 2 FFI value types (`ADR-0016`, Ticket 07).
 public typealias CaptureMobileQuickNoteInput = CubbyCoreFFI.CaptureMobileQuickNoteInput

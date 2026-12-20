@@ -921,8 +921,10 @@ public struct InboxTriageSheetView: View {
                     .audioMiniPlayer(environment.audioPlayerStore)
             }
             .sheet(item: $nestedPrintTarget) { target in
-                PrintBatchSheetHost(target: target, environment: environment)
-                    .id(target.id)
+                if let coordinator = environment.printCoordinator {
+                    PrintBatchSheetHost(target: target, coordinator: coordinator, environment: environment)
+                        .id(target.id)
+                }
             }
             .task {
                 if store.inboxView == nil {
@@ -933,7 +935,7 @@ public struct InboxTriageSheetView: View {
         .tint(CubbyTheme.emerald)
     }
 
-    private func printableKind(for kind: MobileAssetKind) -> MobilePrintAssetKind? {
+    private func printableKind(for kind: MobileAssetKind) -> MobileAssetKind? {
         switch kind {
         case .pdf:
             return .pdf

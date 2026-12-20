@@ -369,7 +369,7 @@ public struct PrintBatchSheetView: View {
         }
     }
 
-    private func telemetryDetailsView(status: MobilePrinterStatus) -> some View {
+    private func telemetryDetailsView(status: FfiPrinterStatus) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
 
@@ -378,29 +378,21 @@ public struct PrintBatchSheetView: View {
                     Text("Paper Trays")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    ForEach(status.trays) { tray in
+                    ForEach(Array(status.trays.enumerated()), id: \.offset) { _, tray in
                         HStack(spacing: 8) {
                             Text(tray.name)
                                 .font(.caption)
                                 .foregroundStyle(.primary)
-                            if let media = tray.media, !media.isEmpty {
-                                Text(media)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(CubbyTheme.secondaryBackground, in: Capsule())
-                            }
                             Spacer()
                             if let percent = tray.levelPercent {
                                 Text("\(percent)%")
                                     .font(.caption.weight(.medium))
                                     .monospacedDigit()
-                                    .foregroundStyle(trayColor(for: tray.level))
+                                    .foregroundStyle(trayColor(for: tray))
                             } else {
-                                Text(tray.level.rawValue.capitalized)
+                                Text(tray.statusLabel)
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(trayColor(for: tray.level))
+                                    .foregroundStyle(trayColor(for: tray))
                             }
                         }
                     }
@@ -413,10 +405,10 @@ public struct PrintBatchSheetView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     HStack(spacing: 10) {
-                        ForEach(status.markers) { marker in
+                        ForEach(Array(status.markers.enumerated()), id: \.offset) { _, marker in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 4) {
-                                    Text(markerShortLabel(marker.color, fallback: marker.name))
+                                    Text(markerShortLabel(for: marker))
                                         .font(.caption2.weight(.bold))
                                         .foregroundStyle(.secondary)
                                     Spacer(minLength: 2)
@@ -433,7 +425,7 @@ public struct PrintBatchSheetView: View {
                                         Capsule()
                                             .fill(CubbyTheme.separator.opacity(0.35))
                                         Capsule()
-                                            .fill(markerColor(marker.color))
+                                            .fill(markerColor(for: marker))
                                             .frame(width: geo.size.width * fraction)
                                     }
                                 }
@@ -447,40 +439,39 @@ public struct PrintBatchSheetView: View {
         }
     }
 
-    private func trayColor(for level: MobileTrayLevel) -> Color {
-        switch level {
-        case .ok: CubbyTheme.emerald
-        case .low: .orange
-        case .empty: .red
-        case .unknown: .secondary
-        }
+    private func trayColor(for tray: FfiPrinterTray) -> Color {
+        if tray.isEmpty { return .red }
+        if tray.isLow { return .orange }
+        if tray.levelPercent != nil { return CubbyTheme.emerald }
+        return .secondary
     }
 
-    private func markerShortLabel(_ color: MobileMarkerColor, fallback: String) -> String {
-        switch color {
-        case .cyan: "C"
-        case .magenta: "M"
-        case .yellow: "Y"
-        case .black: "K"
-        case .other: String(fallback.prefix(3)).uppercased()
-        }
+    private func markerShortLabel(for marker: FfiPrinterMarker) -> String {
+        let lower = marker.name.lowercased()
+        let hex = marker.color?.lowercased()
+        if lower.contains("cyan") || hex == "#00ffff" { return "C" }
+        if lower.contains("magenta") || hex == "#ff00ff" { return "M" }
+        if lower.contains("yellow") || hex == "#ffff00" { return "Y" }
+        if lower.contains("black") || lower.contains("toner k") || hex == "#000000" { return "K" }
+        return String(marker.name.prefix(3)).uppercased()
     }
 
-    private func markerColor(_ color: MobileMarkerColor) -> Color {
-        switch color {
-        case .cyan: .cyan
-        case .magenta: .pink
-        case .yellow: .yellow
-        case .black: .primary
-        case .other: .secondary
-        }
+    private func markerColor(for marker: FfiPrinterMarker) -> Color {
+        let lower = marker.name.lowercased()
+        let hex = marker.color?.lowercased()
+        if lower.contains("cyan") || hex == "#00ffff" { return .cyan }
+        if lower.contains("magenta") || hex == "#ff00ff" { return .pink }
+        if lower.contains("yellow") || hex == "#ffff00" { return .yellow }
+        if lower.contains("black") || lower.contains("toner k") || hex == "#000000" { return .primary }
+        return .secondary
     }
 
     // MARK: - Printable Asset Row
 
     private func printRowView(row: PrintBatchRow) -> some View {
         let isExpanded = expandedRowIds.contains(row.id)
-        let previewPath = row.cachedOfficeURL?.path ?? row.item.localFilePath
+        let previewPath: String? = row.cachedOfficeURL?.path
+            ?? (row.item.localFilePath.isEmpty ? nil : row.item.localFilePath)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
@@ -596,8 +587,8 @@ public struct PrintBatchSheetView: View {
             Label("Sending to copier…", systemImage: "printer.fill")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(CubbyTheme.emerald)
-        case .succeeded(let ref):
-            Label(ref.map { "Sent · \($0)" } ?? "Sent", systemImage: "checkmark.circle.fill")
+        case .succeeded:
+            Label("Sent", systemImage: "checkmark.circle.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(CubbyTheme.emerald)
         case .failed(let message):
@@ -664,10 +655,10 @@ public struct PrintBatchSheetView: View {
                 TextField(
                     "1",
                     value: Binding(
-                        get: { row.settings.copies },
+                        get: { Int(row.settings.copies) },
                         set: { value in
-                            let clamped = max(1, min(MobilePrintSettings.copiesRange.upperBound, value))
-                            store.updateSettings(for: row.id) { $0.copies = clamped }
+                            let clamped = max(1, min(FfiPrintSettings.copiesRange.upperBound, value))
+                            store.updateSettings(for: row.id) { $0.updating(copies: clamped) }
                         }
                     ),
                     format: .number
@@ -685,13 +676,13 @@ public struct PrintBatchSheetView: View {
                 Stepper(
                     "",
                     value: Binding(
-                        get: { row.settings.copies },
+                        get: { Int(row.settings.copies) },
                         set: { value in
                             CubbyTheme.triggerSelectionHaptic()
-                            store.updateSettings(for: row.id) { $0.copies = value }
+                            store.updateSettings(for: row.id) { $0.updating(copies: value) }
                         }
                     ),
-                    in: MobilePrintSettings.copiesRange
+                    in: FfiPrintSettings.copiesRange
                 )
                 .labelsHidden()
                 .disabled(store.state.isRunning)
@@ -705,11 +696,11 @@ public struct PrintBatchSheetView: View {
                         get: { row.settings.paperSize },
                         set: { size in
                             CubbyTheme.triggerSelectionHaptic()
-                            store.updateSettings(for: row.id) { $0.paperSize = size }
+                            store.updateSettings(for: row.id) { $0.updating(paperSize: size) }
                         }
                     )
                 ) {
-                    ForEach(MobilePrintPaperSize.allCases, id: \.self) { size in
+                    ForEach(FfiPrintPaperSize.allCases, id: \.self) { size in
                         Text(size.label).tag(size)
                     }
                 }
@@ -724,11 +715,11 @@ public struct PrintBatchSheetView: View {
                         get: { row.settings.paperSource },
                         set: { source in
                             CubbyTheme.triggerSelectionHaptic()
-                            store.updateSettings(for: row.id) { $0.paperSource = source }
+                            store.updateSettings(for: row.id) { $0.updating(paperSource: source) }
                         }
                     )
                 ) {
-                    ForEach(MobilePrintPaperSource.allCases, id: \.self) { source in
+                    ForEach(FfiPrintPaperSource.allCases, id: \.self) { source in
                         Text(source.label).tag(source)
                     }
                 }
@@ -743,11 +734,11 @@ public struct PrintBatchSheetView: View {
                         get: { row.settings.colorMode },
                         set: { mode in
                             CubbyTheme.triggerSelectionHaptic()
-                            store.updateSettings(for: row.id) { $0.colorMode = mode }
+                            store.updateSettings(for: row.id) { $0.updating(colorMode: mode) }
                         }
                     )
                 ) {
-                    ForEach(MobilePrintColorMode.allCases, id: \.self) { mode in
+                    ForEach(FfiPrintColorMode.allCases, id: \.self) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
@@ -762,11 +753,11 @@ public struct PrintBatchSheetView: View {
                         get: { row.settings.duplexMode },
                         set: { duplex in
                             CubbyTheme.triggerSelectionHaptic()
-                            store.updateSettings(for: row.id) { $0.duplexMode = duplex }
+                            store.updateSettings(for: row.id) { $0.updating(duplexMode: duplex) }
                         }
                     )
                 ) {
-                    ForEach(MobilePrintDuplexMode.allCases, id: \.self) { duplex in
+                    ForEach(FfiPrintDuplexMode.allCases, id: \.self) { duplex in
                         Text(duplex.label).tag(duplex)
                     }
                 }
@@ -781,11 +772,11 @@ public struct PrintBatchSheetView: View {
                         get: { row.settings.scalingMode },
                         set: { scaling in
                             CubbyTheme.triggerSelectionHaptic()
-                            store.updateSettings(for: row.id) { $0.scalingMode = scaling }
+                            store.updateSettings(for: row.id) { $0.updating(scalingMode: scaling) }
                         }
                     )
                 ) {
-                    ForEach(MobilePrintScalingMode.allCases, id: \.self) { scaling in
+                    ForEach(FfiPrintScalingMode.allCases, id: \.self) { scaling in
                         Text(scaling.label).tag(scaling)
                     }
                 }
@@ -806,7 +797,7 @@ public struct PrintBatchSheetView: View {
                             get: { row.settings.pageRange ?? "" },
                             set: { value in
                                 store.updateSettings(for: row.id) {
-                                    $0.pageRange = value.isEmpty ? nil : value
+                                    $0.updating(pageRange: .some(value.isEmpty ? nil : value))
                                 }
                             }
                         )
@@ -831,7 +822,7 @@ public struct PrintBatchSheetView: View {
             }
 
             // Calm "Save as Default" button (only visible when modified for Vault Assets)
-            if row.isModifiedFromBaseline && !row.item.isUnsavedLocalFile {
+            if row.isModifiedFromBaseline && !row.isUnsavedLocalFile {
                 Button {
                     CubbyTheme.triggerLightImpactHaptic()
                     Task { await store.saveRowAsDefault(rowId: row.id) }
@@ -878,7 +869,7 @@ public struct PrintBatchSheetView: View {
 
     // MARK: - Skipped Row
 
-    private func skippedRowView(_ item: MobileSkippedPrintItem) -> some View {
+    private func skippedRowView(_ item: FfiSkippedPrintItem) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.title)

@@ -70,8 +70,10 @@ public struct CubbyRootView: View {
             }
         }
         .sheet(item: $environment.presentedPrintTarget) { target in
-            PrintBatchSheetHost(target: target, environment: environment)
-                .id(target.id)
+            if let coordinator = environment.printCoordinator {
+                PrintBatchSheetHost(target: target, coordinator: coordinator, environment: environment)
+                    .id(target.id)
+            }
         }
         .sheet(item: $environment.presentedReflectionDraft) { target in
             if let client = environment.client {
@@ -411,8 +413,14 @@ struct PrintBatchSheetHost: View {
     @State private var store: PrintBatchStore
     let environment: CubbyAppEnvironment
 
-    init(target: MobilePrintBatchTarget, environment: CubbyAppEnvironment) {
-        self._store = State(initialValue: environment.makePrintBatchStore(for: target))
+    init(
+        target: MobilePrintBatchTarget,
+        coordinator: MobilePrintCoordinator,
+        environment: CubbyAppEnvironment
+    ) {
+        self._store = State(
+            initialValue: environment.makePrintBatchStore(for: target, coordinator: coordinator)
+        )
         self.environment = environment
     }
 

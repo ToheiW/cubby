@@ -3,6 +3,40 @@ import CubbyShareStaging
 import Foundation
 import os
 
+/// Read-only view of a printer provisioned from the paired MacBook. Never carries opaque
+/// `@PJL SET` auth lines (`ADR-0017`).
+public struct ProvisionedPrinter: Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let host: String
+    public let isDefault: Bool
+    public let authStatus: FfiPrinterAuthStatus
+    /// `false` for printers without IPP telemetry (preflight is skipped, never blocking).
+    public let supportsIppStatus: Bool
+    public let maxCopiesPerItem: Int
+    public let maxTotalSheetsPerBatch: Int
+
+    public init(
+        id: String,
+        name: String,
+        host: String,
+        isDefault: Bool,
+        authStatus: FfiPrinterAuthStatus,
+        supportsIppStatus: Bool = true,
+        maxCopiesPerItem: Int = 100,
+        maxTotalSheetsPerBatch: Int = 500
+    ) {
+        self.id = id
+        self.name = name
+        self.host = host
+        self.isDefault = isDefault
+        self.authStatus = authStatus
+        self.supportsIppStatus = supportsIppStatus
+        self.maxCopiesPerItem = maxCopiesPerItem
+        self.maxTotalSheetsPerBatch = maxTotalSheetsPerBatch
+    }
+}
+
 /// Non-secret provisioned printer metadata stored in `PrivateVaultStorage.provisionedPrintersMetadataURL`
 /// (outside `CubbyVault/` and outside any App Group). Never carries `pjlAuthLines`.
 public struct StoredProvisionedPrinterMetadata: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -15,8 +49,13 @@ public struct StoredProvisionedPrinterMetadata: Codable, Equatable, Hashable, Id
     public let isDefault: Bool
     public let maxCopiesPerItem: UInt16
     public let maxTotalSheetsPerBatch: UInt32
-    public let authStatus: PrinterAuthStatus
+    public let authStatus: FfiPrinterAuthStatus
     public let authSummary: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, host, rawPort, ippUri, driverDialect, isDefault
+        case maxCopiesPerItem, maxTotalSheetsPerBatch, authStatus, authSummary
+    }
 
     public init(
         id: String,
@@ -28,7 +67,7 @@ public struct StoredProvisionedPrinterMetadata: Codable, Equatable, Hashable, Id
         isDefault: Bool,
         maxCopiesPerItem: UInt16,
         maxTotalSheetsPerBatch: UInt32,
-        authStatus: PrinterAuthStatus,
+        authStatus: FfiPrinterAuthStatus,
         authSummary: String
     ) {
         self.id = id
@@ -42,6 +81,37 @@ public struct StoredProvisionedPrinterMetadata: Codable, Equatable, Hashable, Id
         self.maxTotalSheetsPerBatch = maxTotalSheetsPerBatch
         self.authStatus = authStatus
         self.authSummary = authSummary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        host = try container.decode(String.self, forKey: .host)
+        rawPort = try container.decode(UInt16.self, forKey: .rawPort)
+        ippUri = try container.decodeIfPresent(String.self, forKey: .ippUri)
+        driverDialect = try container.decode(String.self, forKey: .driverDialect)
+        isDefault = try container.decode(Bool.self, forKey: .isDefault)
+        maxCopiesPerItem = try container.decode(UInt16.self, forKey: .maxCopiesPerItem)
+        maxTotalSheetsPerBatch = try container.decode(UInt32.self, forKey: .maxTotalSheetsPerBatch)
+        let rawStatus = try container.decode(String.self, forKey: .authStatus)
+        authStatus = Self.decodeAuthStatus(rawStatus)
+        authSummary = try container.decode(String.self, forKey: .authSummary)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(host, forKey: .host)
+        try container.encode(rawPort, forKey: .rawPort)
+        try container.encodeIfPresent(ippUri, forKey: .ippUri)
+        try container.encode(driverDialect, forKey: .driverDialect)
+        try container.encode(isDefault, forKey: .isDefault)
+        try container.encode(maxCopiesPerItem, forKey: .maxCopiesPerItem)
+        try container.encode(maxTotalSheetsPerBatch, forKey: .maxTotalSheetsPerBatch)
+        try container.encode(Self.encodeAuthStatus(authStatus), forKey: .authStatus)
+        try container.encode(authSummary, forKey: .authSummary)
     }
 
     public var uiPrinter: ProvisionedPrinter {
@@ -61,13 +131,6 @@ public struct StoredProvisionedPrinterMetadata: Codable, Equatable, Hashable, Id
         let dialect: FfiDriverDialect = driverDialect == "genericCups"
             ? .genericCups
             : .konicaMinoltaC458
-        let ffiAuthStatus: FfiPrinterAuthStatus
-        switch authStatus {
-        case .ready: ffiAuthStatus = .ready
-        case .missingPreset: ffiAuthStatus = .missingPreset
-        case .incompleteCredentials: ffiAuthStatus = .incompleteCredentials
-        case .notRequired: ffiAuthStatus = .notRequired
-        }
         return FfiProvisionedPrinter(
             id: id,
             name: name,
@@ -78,10 +141,29 @@ public struct StoredProvisionedPrinterMetadata: Codable, Equatable, Hashable, Id
             isDefault: isDefault,
             maxCopiesPerItem: maxCopiesPerItem,
             maxTotalSheetsPerBatch: maxTotalSheetsPerBatch,
-            authStatus: ffiAuthStatus,
+            authStatus: authStatus,
             authSummary: authSummary,
             pjlAuthLines: pjlAuthLines
         )
+    }
+
+    private static func encodeAuthStatus(_ status: FfiPrinterAuthStatus) -> String {
+        switch status {
+        case .ready: "ready"
+        case .missingPreset: "missingPreset"
+        case .incompleteCredentials: "incompleteCredentials"
+        case .notRequired: "notRequired"
+        }
+    }
+
+    private static func decodeAuthStatus(_ raw: String) -> FfiPrinterAuthStatus {
+        switch raw {
+        case "ready": .ready
+        case "missingPreset": .missingPreset
+        case "incompleteCredentials": .incompleteCredentials
+        case "notRequired": .notRequired
+        default: .missingPreset
+        }
     }
 }
 
@@ -116,13 +198,6 @@ public struct ProvisionedPrinterStore: Sendable {
         var authByPrinterId: [String: [String]] = [:]
 
         for printer in payload.printers {
-            let status: PrinterAuthStatus
-            switch printer.authStatus {
-            case .ready: status = .ready
-            case .missingPreset: status = .missingPreset
-            case .incompleteCredentials: status = .incompleteCredentials
-            case .notRequired: status = .notRequired
-            }
             let dialect = printer.driverDialect == .genericCups
                 ? "genericCups"
                 : "konicaMinoltaC458"
@@ -138,7 +213,7 @@ public struct ProvisionedPrinterStore: Sendable {
                     isDefault: printer.isDefault,
                     maxCopiesPerItem: printer.maxCopiesPerItem,
                     maxTotalSheetsPerBatch: printer.maxTotalSheetsPerBatch,
-                    authStatus: status,
+                    authStatus: printer.authStatus,
                     authSummary: printer.authSummary
                 )
             )
@@ -220,6 +295,22 @@ public struct OfficePdfCacheStore: Sendable {
         public let pdfSizeBytes: UInt64
         public let convertedAt: String
         public let localPdfPath: String
+
+        public init(
+            assetId: String,
+            sourceSha256: String,
+            pdfSha256: String,
+            pdfSizeBytes: UInt64,
+            convertedAt: String,
+            localPdfPath: String
+        ) {
+            self.assetId = assetId
+            self.sourceSha256 = sourceSha256
+            self.pdfSha256 = pdfSha256
+            self.pdfSizeBytes = pdfSizeBytes
+            self.convertedAt = convertedAt
+            self.localPdfPath = localPdfPath
+        }
     }
 
     public let cacheDirectoryURL: URL
