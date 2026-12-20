@@ -8,66 +8,33 @@
     Wifi,
     XCircle,
   } from 'lucide-svelte';
-  import type {
-    PrinterConfig,
-    PrinterPreflightDiagnostics,
-    PrinterStatus,
-  } from '$lib/types';
+  import type { PrinterConfig } from '$lib/types';
+  import {
+    formatFriendlyQueueName,
+    type PrinterSettingsSession,
+  } from '$lib/store/printerSettingsSession.svelte';
   import InlineConfirmBanner from './InlineConfirmBanner.svelte';
   import PrinterStatusBanner from './PrinterStatusBanner.svelte';
-  import { formatFriendlyQueueName } from './printerSettingsHelpers';
 
   let {
     printer,
-    status,
-    testError,
-    testTimestamp,
-    isTesting,
-    isEditingCard,
-    isDeletingCard,
-    deletingPrinter,
-    nextDefaultAfterDelete,
-    isHighlightedCard,
-    isSaving,
-    isDeleting,
-    deleteError,
-    preflight,
-    onTestConnection,
-    onSetDefault,
-    onEdit,
-    onRequestDelete,
-    onDismissTestStatus,
-    onDismissDeleteError,
-    onCancelDelete,
-    onConfirmDelete,
+    session,
   }: {
     printer: PrinterConfig;
-    status: PrinterStatus | undefined;
-    testError: string | undefined;
-    testTimestamp: string | undefined;
-    isTesting: boolean;
-    isEditingCard: boolean;
-    isDeletingCard: boolean;
-    deletingPrinter: PrinterConfig | null;
-    nextDefaultAfterDelete: PrinterConfig | null;
-    isHighlightedCard: boolean;
-    isSaving: boolean;
-    isDeleting: boolean;
-    deleteError: string | null;
-    preflight: PrinterPreflightDiagnostics | undefined;
-    onTestConnection: (printer: PrinterConfig) => void;
-    onSetDefault: (printerId: string) => void;
-    onEdit: (printer: PrinterConfig) => void;
-    onRequestDelete: (printer: PrinterConfig) => void;
-    onDismissTestStatus: (printerId: string) => void;
-    onDismissDeleteError: () => void;
-    onCancelDelete: () => void;
-    onConfirmDelete: () => void;
+    session: PrinterSettingsSession;
   } = $props();
 
   let deleteConfirmRef: InlineConfirmBanner | null = $state(null);
 
   const friendlyQueue = $derived(formatFriendlyQueueName(printer.cupsQueue));
+  const status = $derived(session.testStatuses[printer.id]);
+  const testError = $derived(session.testErrors[printer.id]);
+  const testTimestamp = $derived(session.testTimestamps[printer.id]);
+  const isTesting = $derived(Boolean(session.testingPrinterIds[printer.id]));
+  const isEditingCard = $derived(session.formMode === 'edit' && session.editingId === printer.id);
+  const isDeletingCard = $derived(session.deletingPrinter?.id === printer.id);
+  const isHighlightedCard = $derived(session.highlightedPrinterId === printer.id);
+  const preflight = $derived(session.cardPreflights[printer.id]);
 
   const authProblem = $derived(
     preflight &&
@@ -83,11 +50,8 @@
       : null
   );
 
-  export function scrollDeleteConfirmIntoView() {
+  export function focusDeleteConfirm() {
     deleteConfirmRef?.scrollIntoView();
-  }
-
-  export function focusDeleteConfirmCancel() {
     deleteConfirmRef?.focusCancel();
   }
 </script>
@@ -180,7 +144,7 @@
         <button
           type="button"
           disabled={isTesting}
-          onclick={() => onTestConnection(printer)}
+          onclick={() => void session.testConnection(printer)}
           class="lv-press inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-1 disabled:opacity-60"
         >
           {#if isTesting}
@@ -195,8 +159,8 @@
       {#if !printer.isDefault}
         <button
           type="button"
-          disabled={isSaving || isDeleting}
-          onclick={() => onSetDefault(printer.id)}
+          disabled={session.isSaving || session.isDeleting}
+          onclick={() => void session.setDefault(printer.id)}
           class="lv-press rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-1 disabled:opacity-60"
         >
           Set Default
@@ -206,7 +170,7 @@
         type="button"
         aria-label="Edit {printer.name}"
         title="Edit printer"
-        onclick={() => onEdit(printer)}
+        onclick={() => void session.openEditForm(printer)}
         class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-1"
       >
         <Pencil class="h-4 w-4" />
@@ -216,8 +180,8 @@
         type="button"
         aria-label="Delete {printer.name}"
         title="Delete printer"
-        disabled={isSaving || isDeleting}
-        onclick={() => onRequestDelete(printer)}
+        disabled={session.isSaving || session.isDeleting}
+        onclick={() => void session.requestDelete(printer)}
         class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-1 disabled:opacity-60"
       >
         <Trash2 class="h-4 w-4" />
@@ -277,7 +241,7 @@
         {#if authProblem && !isEditingCard}
           <button
             type="button"
-            onclick={() => onEdit(printer)}
+            onclick={() => void session.openEditForm(printer)}
             class="lv-press shrink-0 rounded-md border bg-white px-2 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-1 {isDanger
               ? 'border-rose-300 text-rose-900 hover:bg-rose-100'
               : 'border-amber-300 text-amber-950 hover:bg-amber-100'}"
@@ -298,33 +262,33 @@
       testId="printer-test-status"
       traysTestId="printer-test-trays"
       markersTestId="printer-test-markers"
-      onDismiss={() => onDismissTestStatus(printer.id)}
+      onDismiss={() => session.clearTestCacheForPrinter(printer.id)}
       class="mt-2.5"
     />
   {/if}
 
-  {#if isDeletingCard && deletingPrinter}
+  {#if isDeletingCard && session.deletingPrinter}
     <InlineConfirmBanner
       bind:this={deleteConfirmRef}
       tone="danger"
       ariaLabel="Confirm delete printer"
       testId="delete-printer-confirm"
-      title={`Delete \u201C${deletingPrinter.name}\u201D?`}
+      title={`Delete \u201C${session.deletingPrinter.name}\u201D?`}
       confirmLabel="Delete Printer"
       busyLabel="Deleting…"
-      isBusy={isDeleting}
-      error={deleteError}
+      isBusy={session.isDeleting}
+      error={session.deleteError}
       errorTestId="delete-printer-error"
-      onDismissError={onDismissDeleteError}
-      onCancel={onCancelDelete}
-      onConfirm={onConfirmDelete}
+      onDismissError={session.dismissDeleteError}
+      onCancel={() => void session.cancelDelete(true)}
+      onConfirm={() => void session.confirmDelete()}
       class="mt-3"
     >
-      {#if deletingPrinter.isDefault && nextDefaultAfterDelete}
+      {#if session.deletingPrinter.isDefault && session.nextDefaultAfterDelete}
         This is your current Default printer. Deleting it will automatically make
-        <strong class="font-semibold">&ldquo;{nextDefaultAfterDelete.name}&rdquo;</strong>
+        <strong class="font-semibold">&ldquo;{session.nextDefaultAfterDelete.name}&rdquo;</strong>
         your new Default printer.
-      {:else if deletingPrinter.isDefault}
+      {:else if session.deletingPrinter.isDefault}
         This is your only configured printer on this Mac. You can add another printer
         anytime.
       {:else}
