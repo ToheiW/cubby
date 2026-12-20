@@ -82,6 +82,7 @@ impl Drop for RunningServer {
 /// commands and loopback tests.
 pub struct SyncServerManager {
     config_dir: PathBuf,
+    face_cache_path: Option<PathBuf>,
     trash: Arc<dyn TrashAdapter>,
     discovery: Arc<dyn LanDiscoveryAdapter>,
     print_provider: Arc<dyn SyncPrintProvider>,
@@ -100,6 +101,7 @@ impl SyncServerManager {
     pub fn for_macos(config_dir: PathBuf, trash: Arc<dyn TrashAdapter>) -> Self {
         Self {
             config_dir,
+            face_cache_path: None,
             trash,
             discovery: Arc::new(BonjourDiscoveryAdapter::new()),
             print_provider: Arc::new(MacSyncPrintProvider::default_macos()),
@@ -123,6 +125,7 @@ impl SyncServerManager {
     ) -> Self {
         Self {
             config_dir,
+            face_cache_path: None,
             trash,
             discovery,
             print_provider: Arc::new(MacSyncPrintProvider::default_macos()),
@@ -137,6 +140,14 @@ impl SyncServerManager {
 
     pub fn with_max_blob_upload_bytes(mut self, max_bytes: u64) -> Self {
         self.max_blob_upload_bytes = max_bytes;
+        self
+    }
+
+    /// Configures the device-local SQLite `FaceCache` path (strictly outside the **Vault**
+    /// directory, `ADR-0019`) so incoming `POST /sync/ops` requests attach `FaceCache` and
+    /// execute Phase 7 `reconcile_after_sync` atomically on MacBook.
+    pub fn with_face_cache_path(mut self, face_cache_path: PathBuf) -> Self {
+        self.face_cache_path = Some(face_cache_path);
         self
     }
 
@@ -616,6 +627,7 @@ impl SyncServerManager {
             vault_root: vault_root.to_path_buf(),
             vault_id: vault_id.to_string(),
             config_dir: self.config_dir.clone(),
+            face_cache_path: self.face_cache_path.clone(),
             device_name: device_name.clone(),
             cert_fingerprint: identity.cert_fingerprint.clone(),
             auth: Arc::clone(&auth),

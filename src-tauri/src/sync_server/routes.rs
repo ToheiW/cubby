@@ -16,7 +16,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use axum::body::Body;
@@ -28,11 +28,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, head, post};
 use axum::{Json, Router};
 use bytes::Bytes;
+use cubby_core::face_analysis;
 use cubby_core::vault::trash::TrashAdapter;
 use cubby_core::vault::{
     compute_file_sha256, encode_bootstrap_frame_header, resolve_contained_file,
     validate_sha256_hex, BlobInstallError, BlobInstallOptions, BlobUploadResponse,
-    BootstrapManifest, HandshakeRequest, HandshakeResponse, PairRequest, PairResponse,
+    BootstrapManifest, FaceCache, HandshakeRequest, HandshakeResponse, PairRequest, PairResponse,
     RemoteApplyContext, StagedBlobInstall, SyncErrorResponse, SyncOpsPullResponse,
     SyncOpsPushRequest, SyncOpsPushResponse, TempFileGuard, Vault, VaultError, VaultPathScope,
     SYNC_PROTOCOL_VERSION,
@@ -61,6 +62,7 @@ pub struct SyncServerState {
     pub vault_root: PathBuf,
     pub vault_id: String,
     pub config_dir: PathBuf,
+    pub face_cache_path: Option<PathBuf>,
     pub device_name: String,
     pub cert_fingerprint: String,
     pub auth: Arc<SyncAuthStore>,
@@ -193,6 +195,18 @@ fn open_server_vault(state: &SyncServerState) -> Result<Vault, ApiError> {
     Vault::open(&state.vault_root)
         .map(|v| v.with_trash_adapter(Arc::clone(&state.trash)))
         .map_err(|e| ApiError::internal(format!("Failed to open Vault: {e}")))
+}
+
+fn open_server_vault_with_face_cache(state: &SyncServerState) -> Result<Vault, ApiError> {
+    let mut vault = open_server_vault(state)?;
+    if let Some(ref face_cache_path) = state.face_cache_path {
+        let cache = FaceCache::open_for_vault(face_cache_path, &vault)
+            .map_err(|e| ApiError::internal(format!("Failed to open FaceCache: {e}")))?;
+        vault
+            .set_face_cache(Some(Arc::new(Mutex::new(cache))))
+            .map_err(|e| ApiError::internal(format!("Failed to attach FaceCache: {e}")))?;
+    }
+    Ok(vault)
 }
 
 async fn handle_pair(
@@ -447,7 +461,7 @@ async fn handle_push_ops(
 
     let state_clone = state.clone();
     let response = tokio::task::spawn_blocking(move || {
-        let mut vault = open_server_vault(&state_clone)?;
+        let mut vault = open_server_vault_with_face_cache(&state_clone)?;
         let peer_name = if req.device_name.trim().is_empty() {
             peer.device_name.clone()
         } else {
@@ -466,6 +480,16 @@ async fn handle_push_ops(
         let apply_result = vault
             .apply_remote_ops(&ctx, &req.ops)
             .map_err(|e| ApiError::bad_request("apply_ops_failed", e.to_string()))?;
+
+        if !req.ops.is_empty() {
+            if let Some(cache_arc) = vault.face_cache() {
+                let mut cache = cache_arc
+                    .lock()
+                    .map_err(|_| ApiError::internal("FaceCache lock poisoned"))?;
+                let _ = face_analysis::reconcile_face_cache(&vault, &mut cache, None)
+                    .map_err(|e| ApiError::internal(format!("FaceCache reconcile failed: {e}")))?;
+            }
+        }
 
         let inbox_result = vault
             .reconcile_remote_inbox_manifest(&req.inbox_entries)
@@ -982,6 +1006,7 @@ mod tests {
             vault_root: vault_root.clone(),
             vault_id,
             config_dir,
+            face_cache_path: None,
             device_name: "MacBook".to_string(),
             cert_fingerprint: "00".repeat(32),
             auth,

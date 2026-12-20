@@ -200,24 +200,23 @@ pub use search::{
 pub use snapshot::{AssetPickerInput, AssetPickerResult, VaultSnapshot, VaultSnapshotInput};
 pub use sync::{
     compute_bytes_sha256, compute_file_sha256, decode_bootstrap_manifest_json,
-    encode_bootstrap_frame_header, format_hlc_utc_date, install_bootstrap_snapshot,
-    install_bootstrap_snapshot_for_device_with_trash, install_bootstrap_snapshot_with_trash,
-    merge_concurrent_markdown_notes,
+    encode_bootstrap_frame_header, extract_referenced_blob_shas, format_hlc_utc_date,
+    install_bootstrap_snapshot, install_bootstrap_snapshot_for_device_with_trash,
+    install_bootstrap_snapshot_with_trash, merge_concurrent_markdown_notes,
     merge_prep_completed_steps_json, parse_bootstrap_frame_prefix,
     validate_classroom_photo_relative_path, validate_sha256_hex, validate_vault_blob_relative_path,
     verify_ancestors_no_symlinks, ApplySyncOpsResult, BlobKind, BlobManifestEntry,
     BlobRetentionPolicy, BlobUploadResponse, BootstrapManifest, BootstrapSnapshotMetadata,
-    ClassroomMediaKind,
-    CLASSROOM_MEDIA_AVATARS_SUBDIR, CLASSROOM_MEDIA_COVERS_SUBDIR,
-    CLASSROOM_MEDIA_ENROLMENTS_SUBDIR, CLASSROOM_MEDIA_PHOTOS_SUBDIR,
-    HandshakeRequest, HandshakeResponse, HlcClock, HlcError, HlcTimestamp,
+    ClassroomMediaKind, HandshakeRequest, HandshakeResponse, HlcClock, HlcError, HlcTimestamp,
     InboxManifestRefreshResult, InboxReconcileResult, LocalSyncStatus, NeededInboxBlob,
     OversizedInboxWarning, PairRequest, PairResponse, PairedDeviceInfo, QrPairingPayload,
-    RemoteApplyContext, SyncErrorResponse, SyncInboxManifestEntry, SyncMeta, SyncOpsPullResponse,
-    SyncOpsPushRequest, SyncOpsPushResponse, SyncOutboxEntry, SyncPeer, SyncRowClockEntry,
-    UniqueNameResolution, BONJOUR_SERVICE_TYPE, BONJOUR_SERVICE_TYPE_LOCAL, BOOTSTRAP_STREAM_MAGIC,
-    MAX_BOOTSTRAP_HEADER_BYTES, OVERSIZED_INBOX_WARNING_BYTES, QR_PAIRING_SCHEMA_VERSION,
-    SYNC_DOMAIN_TABLES, SYNC_PROTOCOL_VERSION,
+    ReferencedBlobShas, RemoteApplyContext, SyncErrorResponse, SyncInboxManifestEntry, SyncMeta,
+    SyncOpsPullResponse, SyncOpsPushRequest, SyncOpsPushResponse, SyncOutboxEntry, SyncPeer,
+    SyncRowClockEntry, UniqueNameResolution, BLOB_BEARING_SHA_COLUMNS, BONJOUR_SERVICE_TYPE,
+    BONJOUR_SERVICE_TYPE_LOCAL, BOOTSTRAP_STREAM_MAGIC, CLASSROOM_MEDIA_AVATARS_SUBDIR,
+    CLASSROOM_MEDIA_COVERS_SUBDIR, CLASSROOM_MEDIA_ENROLMENTS_SUBDIR,
+    CLASSROOM_MEDIA_PHOTOS_SUBDIR, MAX_BOOTSTRAP_HEADER_BYTES, OVERSIZED_INBOX_WARNING_BYTES,
+    QR_PAIRING_SCHEMA_VERSION, SYNC_DOMAIN_TABLES, SYNC_PROTOCOL_VERSION,
 };
 pub use tags::Tag;
 pub use themes::{CreateThemeInput, Theme, UpdateThemeInput};
@@ -247,7 +246,7 @@ pub const VAULT_CLASSROOM_PHOTOS_DIRNAME: &str = "classroom_photos";
 pub const VAULT_TRASH_DIRNAME: &str = trash::VAULT_TRASH_DIRNAME;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
 
-fn default_trash_adapter(vault_root: &Path) -> Arc<dyn TrashAdapter> {
+pub(crate) fn default_trash_adapter(vault_root: &Path) -> Arc<dyn TrashAdapter> {
     #[cfg(feature = "desktop-trash")]
     {
         let _ = vault_root;

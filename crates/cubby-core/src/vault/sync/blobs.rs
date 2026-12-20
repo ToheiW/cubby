@@ -2,12 +2,14 @@
 //! atomic installation for both **Assets** (`assets/...`) and **Inbox** (`inbox/...`) files
 //! (`ADR-0015`).
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub use crate::vault::blob_store::{
     validate_classroom_photo_relative_path, validate_sha256_hex, validate_vault_blob_relative_path,
@@ -18,8 +20,83 @@ pub use crate::vault::blob_store::{
 use crate::vault::blob_store::{
     resolve_existing_contained_file, BlobInstallOptions, StagedBlobInstall, VaultPathScope,
 };
-use crate::vault::sync::compute_file_sha256;
+use crate::vault::sync::{compute_file_sha256, SyncOutboxEntry};
 use crate::vault::{Vault, VaultError, VAULT_INBOX_DIRNAME};
+
+/// Authoritative registry of `(table_name, sha256_column, BlobKind)` for every blob-bearing
+/// synced domain table in `vault.db`.
+///
+/// Co-located with [`query_recorded_blob_manifest_with_policy`] and verified against
+/// `TABLE_SCHEMAS` in `vault::sync::tests` so new blob-bearing columns cannot silently drift out
+/// of sync upload probing.
+pub const BLOB_BEARING_SHA_COLUMNS: &[(&str, &str, BlobKind)] = &[
+    ("assets", "content_sha256", BlobKind::Asset),
+    ("classroom_photos", "content_sha256", BlobKind::ClassroomPhoto),
+    ("students", "avatar_sha256", BlobKind::ClassroomPhoto),
+    ("photo_activities", "cover_sha256", BlobKind::ClassroomPhoto),
+    ("face_references", "enrolment_sha256", BlobKind::ClassroomPhoto),
+];
+
+/// Content SHA-256 digests referenced by non-delete [`SyncOutboxEntry`] payloads, partitioned by
+/// blob domain for upload probing during incremental peer sync.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReferencedBlobShas {
+    pub asset_shas: HashSet<String>,
+    pub classroom_photo_shas: HashSet<String>,
+}
+
+impl ReferencedBlobShas {
+    /// Returns `true` when `entry` should be probed for upload against the peer:
+    /// - `BlobKind::Asset` if its SHA-256 appeared in pushed `assets` ops.
+    /// - `BlobKind::ClassroomPhoto` if its SHA-256 appeared in pushed Classroom Hub media ops.
+    /// - `BlobKind::Inbox` unconditionally (ensures mid-transfer upload recovery on retry).
+    pub fn should_probe_entry(&self, entry: &BlobManifestEntry) -> bool {
+        match entry.kind {
+            BlobKind::Asset => self.asset_shas.contains(&entry.sha256),
+            BlobKind::Inbox => true,
+            BlobKind::ClassroomPhoto => self.classroom_photo_shas.contains(&entry.sha256),
+        }
+    }
+}
+
+/// Extracts all content SHA-256 digests referenced by non-delete outbox ops using
+/// [`BLOB_BEARING_SHA_COLUMNS`].
+pub fn extract_referenced_blob_shas(ops: &[SyncOutboxEntry]) -> ReferencedBlobShas {
+    let mut refs = ReferencedBlobShas::default();
+    for op in ops {
+        if op.op == "delete" {
+            continue;
+        }
+        let Some(ref row_json) = op.row_json else {
+            continue;
+        };
+        let matching_cols: Vec<(&str, BlobKind)> = BLOB_BEARING_SHA_COLUMNS
+            .iter()
+            .filter(|(table, _, _)| *table == op.table_name.as_str())
+            .map(|(_, col, kind)| (*col, *kind))
+            .collect();
+        if matching_cols.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(row_json) else {
+            continue;
+        };
+        for (col, kind) in matching_cols {
+            if let Some(sha) = val.get(col).and_then(Value::as_str) {
+                match kind {
+                    BlobKind::Asset => {
+                        refs.asset_shas.insert(sha.to_string());
+                    }
+                    BlobKind::ClassroomPhoto => {
+                        refs.classroom_photo_shas.insert(sha.to_string());
+                    }
+                    BlobKind::Inbox => {}
+                }
+            }
+        }
+    }
+    refs
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

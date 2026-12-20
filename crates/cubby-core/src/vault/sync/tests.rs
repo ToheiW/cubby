@@ -312,7 +312,145 @@ fn sync_schema_matches_migrated_vault() -> rusqlite::Result<()> {
             "{name} sync foreign keys and delete actions"
         );
     }
+
+    // Verify `BLOB_BEARING_SHA_COLUMNS` matches every `*_sha256` column across `TABLE_SCHEMAS`
+    // so new blob-bearing columns are never missed during sync upload probing.
+    let mut schema_sha_cols: Vec<(&str, &str)> = TABLE_SCHEMAS
+        .iter()
+        .flat_map(|t| {
+            t.columns
+                .iter()
+                .filter(|c| c.ends_with("_sha256"))
+                .map(move |c| (t.name, *c))
+        })
+        .collect();
+    schema_sha_cols.sort_unstable();
+    let mut registered_sha_cols: Vec<(&str, &str)> = BLOB_BEARING_SHA_COLUMNS
+        .iter()
+        .map(|(table, col, _)| (*table, *col))
+        .collect();
+    registered_sha_cols.sort_unstable();
+    assert_eq!(
+        registered_sha_cols, schema_sha_cols,
+        "BLOB_BEARING_SHA_COLUMNS must cover every *_sha256 column in TABLE_SCHEMAS"
+    );
     Ok(())
+}
+
+#[test]
+fn is_virgin_empty_covers_every_domain_table_and_extract_referenced_blob_shas_maps_all_five_tables() {
+    use crate::vault::CreateClassInput;
+
+    let dir = TempDir::new().expect("temp dir");
+    let fresh_root = dir.path().join("FreshVault");
+    let fresh = Vault::create(&fresh_root).expect("fresh vault");
+    assert!(
+        fresh.is_virgin_empty().expect("virgin check"),
+        "fresh Vault with only starter learning_domains must be virgin empty"
+    );
+
+    // Adding an Inbox file on disk makes it non-virgin.
+    fs::write(fresh.inbox_dir().join("drop.txt"), b"hello").expect("write inbox");
+    assert!(
+        !fresh.is_virgin_empty().expect("virgin check with inbox"),
+        "Vault with Inbox file must not be virgin empty"
+    );
+    fs::remove_file(fresh.inbox_dir().join("drop.txt")).expect("remove inbox");
+    assert!(fresh.is_virgin_empty().expect("virgin restored"));
+
+    // Bootstrapping a Classroom-Hub-only Vault and unpairing leaves outbox=0 and peers=0,
+    // yet `is_virgin_empty` MUST return false so 409 VaultMismatch protects local data.
+    let source_root = dir.path().join("SourceVault");
+    let mut source = Vault::create(&source_root).expect("source");
+    source
+        .create_class(CreateClassInput {
+            name: "Sunbeam".into(),
+            academic_year: None,
+            coverage_radar_target: None,
+        })
+        .expect("class");
+    let source_meta = source.sync_meta().expect("meta");
+    let snap = dir.path().join("snap.db");
+    let manifest = source.create_bootstrap_snapshot(&snap).expect("snap");
+    let target_root = dir.path().join("TargetVault");
+    let mut target = install_bootstrap_snapshot(
+        &target_root,
+        &snap,
+        &source_meta.device_id,
+        "MacBook",
+        manifest.outbox_seq,
+    )
+    .expect("install");
+    target
+        .remove_sync_peer(&source_meta.device_id)
+        .expect("unpair");
+    assert_eq!(target.latest_outbox_seq().expect("seq"), 0);
+    assert!(target.list_sync_peers().expect("peers").is_empty());
+    assert!(
+        !target.is_virgin_empty().expect("non-empty check"),
+        "unpaired Classroom-Hub-only Vault must NOT be virgin empty"
+    );
+
+    // Verify `extract_referenced_blob_shas` extracts all 5 blob-bearing columns and ignores deletes.
+    let ops = vec![
+        SyncOutboxEntry {
+            seq: 1,
+            table_name: "assets".into(),
+            pk_json: "{\"id\":\"a1\"}".into(),
+            op: "insert".into(),
+            row_json: Some("{\"content_sha256\":\"sha-asset\"}".into()),
+            hlc: "0001-0000-d".into(),
+        },
+        SyncOutboxEntry {
+            seq: 2,
+            table_name: "assets".into(),
+            pk_json: "{\"id\":\"a2\"}".into(),
+            op: "delete".into(),
+            row_json: Some("{\"content_sha256\":\"sha-deleted\"}".into()),
+            hlc: "0002-0000-d".into(),
+        },
+        SyncOutboxEntry {
+            seq: 3,
+            table_name: "classroom_photos".into(),
+            pk_json: "{\"id\":\"p1\"}".into(),
+            op: "insert".into(),
+            row_json: Some("{\"content_sha256\":\"sha-photo\"}".into()),
+            hlc: "0003-0000-d".into(),
+        },
+        SyncOutboxEntry {
+            seq: 4,
+            table_name: "students".into(),
+            pk_json: "{\"id\":\"s1\"}".into(),
+            op: "update".into(),
+            row_json: Some("{\"avatar_sha256\":\"sha-avatar\"}".into()),
+            hlc: "0004-0000-d".into(),
+        },
+        SyncOutboxEntry {
+            seq: 5,
+            table_name: "photo_activities".into(),
+            pk_json: "{\"id\":\"act1\"}".into(),
+            op: "update".into(),
+            row_json: Some("{\"cover_sha256\":\"sha-cover\"}".into()),
+            hlc: "0005-0000-d".into(),
+        },
+        SyncOutboxEntry {
+            seq: 6,
+            table_name: "face_references".into(),
+            pk_json: "{\"id\":\"fr1\"}".into(),
+            op: "insert".into(),
+            row_json: Some("{\"enrolment_sha256\":\"sha-enrol\"}".into()),
+            hlc: "0006-0000-d".into(),
+        },
+    ];
+    let refs = extract_referenced_blob_shas(&ops);
+    assert!(refs.asset_shas.contains("sha-asset"));
+    assert!(!refs.asset_shas.contains("sha-deleted"));
+    assert!(refs.classroom_photo_shas.contains("sha-photo"));
+    assert!(refs.classroom_photo_shas.contains("sha-avatar"));
+    assert!(refs.classroom_photo_shas.contains("sha-cover"));
+    assert!(refs.classroom_photo_shas.contains("sha-enrol"));
+    assert_eq!(refs.asset_shas.len(), 1);
+    assert_eq!(refs.classroom_photo_shas.len(), 4);
 }
 
 #[test]

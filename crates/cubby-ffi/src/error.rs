@@ -1,3 +1,4 @@
+use cubby_core::sync_client::PeerSyncError;
 use cubby_core::vault::VaultError;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -92,6 +93,24 @@ impl From<VaultError> for CubbyFfiError {
             VaultError::LockPoisoned => Self::Internal {
                 message: "Application state lock poisoned".to_string(),
             },
+        }
+    }
+}
+
+impl From<PeerSyncError> for CubbyFfiError {
+    fn from(err: PeerSyncError) -> Self {
+        match err {
+            PeerSyncError::Vault(v) => Self::from(v),
+            PeerSyncError::Validation(message) => Self::Validation { message },
+            PeerSyncError::NotFound(message) => Self::NotFound { message },
+            PeerSyncError::Io(message) => Self::Io { message },
+            PeerSyncError::TlsPinMismatch(message) => Self::TlsPinMismatch { message },
+            PeerSyncError::Unauthorized(message) => Self::Unauthorized { message },
+            PeerSyncError::VaultMismatch(message) => Self::VaultMismatch { message },
+            PeerSyncError::Network(message) => Self::Network { message },
+            PeerSyncError::Integrity(message) => Self::IntegrityError { message },
+            PeerSyncError::Cancelled(message) => Self::Cancelled { message },
+            PeerSyncError::Internal(message) => Self::Internal { message },
         }
     }
 }

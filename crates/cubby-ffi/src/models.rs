@@ -1,6 +1,7 @@
 //! UniFFI value-type DTOs (`Record` and `Enum`) for the mobile companion (`ADR-0005`, `ADR-0016`).
 
-use cubby_core::vault::{AssetKind, TimetableItemKind};
+use cubby_core::sync_client::{PeerSyncPhase, PeerSyncProgress, PeerSyncSummary};
+use cubby_core::vault::{AssetKind, OversizedInboxWarning, TimetableItemKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum MobileAssetKind {
@@ -669,6 +670,14 @@ pub struct PeerSyncConfig {
     /// automatically offloaded locally after a verified sync (`ADR-0020`, default `true`).
     #[uniffi(default = true)]
     pub auto_offload_archived_semesters: bool,
+    /// Optional path to the device-local SQLite `FaceCache` strictly outside the **Vault**
+    /// directory (`ADR-0019`). When provided, Phase 7 biometric purge and post-sync `FaceCache`
+    /// reconciliation execute atomically during sync.
+    #[uniffi(default = None)]
+    pub face_cache_path: Option<String>,
+    /// Optional active CoreML face model ID used for post-sync `FaceCache` reconciliation.
+    #[uniffi(default = None)]
+    pub active_face_model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -682,6 +691,20 @@ pub enum SyncPhase {
     Completed,
 }
 
+impl From<PeerSyncPhase> for SyncPhase {
+    fn from(value: PeerSyncPhase) -> Self {
+        match value {
+            PeerSyncPhase::Handshaking => Self::Handshaking,
+            PeerSyncPhase::BootstrappingDatabase => Self::BootstrappingDatabase,
+            PeerSyncPhase::DownloadingBlobs => Self::DownloadingBlobs,
+            PeerSyncPhase::PushingOps => Self::PushingOps,
+            PeerSyncPhase::UploadingBlobs => Self::UploadingBlobs,
+            PeerSyncPhase::PullingOps => Self::PullingOps,
+            PeerSyncPhase::Completed => Self::Completed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SyncProgress {
     pub phase: SyncPhase,
@@ -690,6 +713,29 @@ pub struct SyncProgress {
     pub transferred_bytes: u64,
     pub total_bytes: u64,
     pub current_item: Option<String>,
+}
+
+impl From<PeerSyncProgress> for SyncProgress {
+    fn from(value: PeerSyncProgress) -> Self {
+        Self {
+            phase: value.phase.into(),
+            completed_files: value.completed_files,
+            total_files: value.total_files,
+            transferred_bytes: value.transferred_bytes,
+            total_bytes: value.total_bytes,
+            current_item: value.current_item,
+        }
+    }
+}
+
+impl From<OversizedInboxWarning> for MobileOversizedInboxWarning {
+    fn from(value: OversizedInboxWarning) -> Self {
+        Self {
+            relative_path: value.relative_path,
+            size_bytes: value.size_bytes,
+            threshold_bytes: value.threshold_bytes,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -712,4 +758,28 @@ pub struct SyncSummary {
     /// Bytes reclaimed by post-sync automatic offloading (`ADR-0020`).
     #[uniffi(default = 0)]
     pub offloaded_bytes: u64,
+}
+
+impl From<PeerSyncSummary> for SyncSummary {
+    fn from(value: PeerSyncSummary) -> Self {
+        Self {
+            did_bootstrap: value.did_bootstrap,
+            vault_id: value.vault_id,
+            server_device_id: value.server_device_id,
+            server_device_name: value.server_device_name,
+            pushed_ops: value.pushed_ops,
+            pulled_ops: value.pulled_ops,
+            uploaded_blobs: value.uploaded_blobs,
+            downloaded_blobs: value.downloaded_blobs,
+            note_conflicts_merged: value.note_conflicts_merged,
+            prep_unions_merged: value.prep_unions_merged,
+            oversized_inbox_warnings: value
+                .oversized_inbox_warnings
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            offloaded_photos: value.offloaded_photos,
+            offloaded_bytes: value.offloaded_bytes,
+        }
+    }
 }

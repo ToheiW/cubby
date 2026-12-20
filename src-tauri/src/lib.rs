@@ -52,17 +52,17 @@ pub fn run() {
                 export_dir,
                 Arc::new(SystemTrashAdapter),
             )
-            .with_face_cache_path(face_cache_path);
+            .with_face_cache_path(face_cache_path.clone());
             let app_handle_for_face = app.handle().clone();
             session.set_face_progress_callback(Some(Arc::new(move |activity_id| {
                 let _ = app_handle_for_face.emit(FACE_ANALYSIS_UPDATED_EVENT, activity_id);
             })));
 
             app.manage(PrintService::for_macos(config_dir.clone(), app_cache_dir));
-            app.manage(SyncServerManager::for_macos(
-                config_dir,
-                Arc::new(SystemTrashAdapter),
-            ));
+            app.manage(
+                SyncServerManager::for_macos(config_dir, Arc::new(SystemTrashAdapter))
+                    .with_face_cache_path(face_cache_path),
+            );
             app.manage(session);
             app.manage(ThumbnailCache::new(
                 thumbnail_cache_dir,

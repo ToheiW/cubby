@@ -184,6 +184,8 @@ async fn pairing_pinned_tls_mismatch_and_vault_mismatch_rejection() {
                 expected_vault_id: Some(paired.vault_id),
                 oversized_inbox_threshold_bytes: None,
                 auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
             },
             None,
             None,
@@ -210,6 +212,8 @@ async fn pairing_pinned_tls_mismatch_and_vault_mismatch_rejection() {
                 expected_vault_id: None,
                 oversized_inbox_threshold_bytes: None,
                 auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
             },
             None,
             None,
@@ -314,6 +318,8 @@ async fn full_bootstrap_with_determinate_progress_oversized_warning_and_live_eng
                 expected_vault_id: Some(paired.vault_id.clone()),
                 oversized_inbox_threshold_bytes: Some(128),
                 auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
             },
             Some(recorder.clone()),
             None,
@@ -374,6 +380,8 @@ async fn full_bootstrap_with_determinate_progress_oversized_warning_and_live_eng
                 expected_vault_id: Some(sync_status.vault_id),
                 oversized_inbox_threshold_bytes: Some(128),
                 auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
             },
             None,
             None,
@@ -456,6 +464,8 @@ async fn incremental_bidirectional_push_pull_conflict_merge_and_inbox_sync() {
         expected_vault_id: Some(paired.vault_id),
         oversized_inbox_threshold_bytes: None,
         auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
     };
 
     // Initial bootstrap.
@@ -851,6 +861,8 @@ async fn sha256_blob_tamper_rejection_and_mid_transfer_eof_recovery() {
             expected_vault_id: Some(vault_id),
             oversized_inbox_threshold_bytes: None,
             auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
         };
 
         let err = client
@@ -903,6 +915,8 @@ async fn sha256_blob_tamper_rejection_and_mid_transfer_eof_recovery() {
             expected_vault_id: Some(vault_id),
             oversized_inbox_threshold_bytes: None,
             auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
         };
 
         let err = client
@@ -967,6 +981,8 @@ async fn tokio_cancellation_token_aborts_in_flight_blob_transfer_cleanly() {
                 expected_vault_id: Some(vault_id),
                 oversized_inbox_threshold_bytes: None,
                 auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
             },
             None,
             Some(cancel_token.clone()),
@@ -1049,6 +1065,8 @@ async fn duplicate_content_asset_uploads_to_distinct_path_on_macbook() {
         expected_vault_id: Some(paired.vault_id),
         oversized_inbox_threshold_bytes: None,
         auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
     };
 
     // Bootstrap iPhone first.
@@ -1224,6 +1242,8 @@ async fn peer_sync_client_fetches_print_provisioning_and_syncs_office_pdf_cache_
         expected_vault_id: Some(paired.vault_id),
         oversized_inbox_threshold_bytes: None,
         auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
     };
 
     // 1. Fetch provisioned printers + verify Debug redacts opaque KM PJL auth lines.
@@ -1438,6 +1458,8 @@ async fn peer_sync_client_roundtrips_classroom_hub_ops_and_classroom_photos_blob
         expected_vault_id: Some(paired.vault_id),
         oversized_inbox_threshold_bytes: None,
         auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
     };
 
     // 1. First-time pinned-TLS bootstrap must hydrate all 4 classroom_photos/ blob types on iPhone!
@@ -1856,6 +1878,8 @@ async fn archive_and_prune_aware_bootstrap_skips_archived_and_pruned_photos_whil
         expected_vault_id: Some(paired.vault_id),
         oversized_inbox_threshold_bytes: None,
         auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
     };
 
     // Fresh bootstrap MUST download: active_photo, unassigned_photo, avatar, cover, enrolment (5 blobs)
@@ -2025,6 +2049,8 @@ async fn incremental_sync_auto_offloads_archived_semesters_after_push_redownload
         expected_vault_id: Some(paired.vault_id),
         oversized_inbox_threshold_bytes: None,
         auto_offload_archived_semesters: true,
+        face_cache_path: None,
+        active_face_model_id: None,
     };
 
     // 1. Initial bootstrap (semester is active): both mac_photo and enrolment portrait download.
@@ -2258,4 +2284,251 @@ async fn incremental_sync_auto_offloads_archived_semesters_after_push_redownload
         reconcile.deleted_orphaned_photo_state_count >= 1,
         "post-sync reconcile_face_cache must purge cached photo states for pruned photos; got {reconcile:?}"
     );
+}
+
+#[tokio::test]
+async fn phase7_face_cache_reconciliation_executes_atomically_on_both_mac_server_and_ios_client() {
+    use cubby_core::face_analysis;
+    use cubby_core::face_inference::COREML_FACE_MODEL_ID;
+    use cubby_core::face_matcher::{l2_normalize, EMBEDDING_DIM};
+    use cubby_core::vault::{
+        ActivityCategory, CreateClassInput, CreatePhotoActivityInput, CreateSemesterInput,
+        CreateStudentInput, DetectedFaceObservation, FaceCache, ImportClassroomPhotoBytesInput,
+        NormalizedFaceBox, RecordPhotoAnalysisInput, StoreEnrolmentEmbeddingInput,
+    };
+
+    let dir = TempDir::new().expect("tempdir");
+    let config_dir = dir.path().join("app_config");
+    let mac_root = dir.path().join("MacFaceVault");
+    let ios_root = dir.path().join("IosFaceVault");
+    let mac_face_cache_path = dir.path().join("MacLocalCache").join("face_cache.db");
+    let ios_face_cache_path = dir.path().join("IosLocalCache").join("face_cache.db");
+
+    let unit_vec = |idx: usize| {
+        let mut v = vec![0.0_f32; EMBEDDING_DIM];
+        v[idx] = 1.0;
+        l2_normalize(&v).expect("unit vec")
+    };
+
+    let (maya_id, leo_id, maya_ref_id, leo_ref_id, photo_id) = {
+        let mut mac = Vault::create(&mac_root)
+            .expect("create mac")
+            .with_trash_adapter(Arc::new(FakeTrashAdapter));
+        let cls = mac
+            .create_class(CreateClassInput {
+                name: "K2 Bears".to_string(),
+                ..Default::default()
+            })
+            .expect("class");
+        let sem = mac
+            .create_semester(CreateSemesterInput {
+                name: "2026-27 Fall".to_string(),
+                ..Default::default()
+            })
+            .expect("sem");
+        let maya = mac
+            .create_student(CreateStudentInput {
+                class_id: cls.id.clone(),
+                full_name: "Maya Chen".to_string(),
+                short_name: "Maya".to_string(),
+                face_consent: Some(true),
+                ..Default::default()
+            })
+            .expect("maya");
+        let leo = mac
+            .create_student(CreateStudentInput {
+                class_id: cls.id.clone(),
+                full_name: "Leo Park".to_string(),
+                short_name: "Leo".to_string(),
+                face_consent: Some(true),
+                ..Default::default()
+            })
+            .expect("leo");
+        let act = mac
+            .create_photo_activity(CreatePhotoActivityInput {
+                class_id: cls.id.clone(),
+                semester_id: sem.id.clone(),
+                name: "Blocks".to_string(),
+                activity_date: "2026-10-15".to_string(),
+                category: Some(ActivityCategory::Art),
+                description: None,
+            })
+            .expect("act");
+        let box_a = NormalizedFaceBox::new(0.1, 0.1, 0.3, 0.3);
+        let maya_ref = mac
+            .add_enrolment_face_reference_from_bytes(&maya.id, "maya.jpg", b"maya-ref", box_a)
+            .expect("maya ref");
+        let leo_ref = mac
+            .add_enrolment_face_reference_from_bytes(&leo.id, "leo.jpg", b"leo-ref", box_a)
+            .expect("leo ref");
+        let photo = mac
+            .import_classroom_photo_from_bytes(ImportClassroomPhotoBytesInput {
+                activity_id: Some(act.id.clone()),
+                filename: "blocks.jpg".to_string(),
+                bytes: b"blocks-photo".to_vec(),
+                captured_at: None,
+            })
+            .expect("photo");
+
+        // Seed Mac's FaceCache for both Maya and Leo.
+        let mut mac_cache =
+            FaceCache::open_for_vault(&mac_face_cache_path, &mac).expect("mac face cache");
+        face_analysis::store_enrolment_embedding(
+            &mac,
+            &mut mac_cache,
+            StoreEnrolmentEmbeddingInput {
+                face_reference_id: maya_ref.id.clone(),
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                embedding: unit_vec(0),
+            },
+        )
+        .expect("mac maya emb");
+        face_analysis::store_enrolment_embedding(
+            &mac,
+            &mut mac_cache,
+            StoreEnrolmentEmbeddingInput {
+                face_reference_id: leo_ref.id.clone(),
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                embedding: unit_vec(1),
+            },
+        )
+        .expect("mac leo emb");
+
+        (maya.id, leo.id, maya_ref.id, leo_ref.id, photo.id)
+    };
+
+    let manager = start_sync_manager(config_dir).with_face_cache_path(mac_face_cache_path.clone());
+    let status = manager.enable_for_vault(&mac_root).expect("enable server");
+    let qr = status.qr_payload.expect("qr");
+    let port = manager.bound_addr().expect("addr").port();
+
+    let client = PeerSyncClient::new();
+    let paired = client
+        .pair(
+            "127.0.0.1".to_string(),
+            port,
+            qr.cert_fingerprint.clone(),
+            qr.pairing_code,
+            "ios-phase7".to_string(),
+            "Teacher iPhone".to_string(),
+        )
+        .await
+        .expect("pair");
+
+    let cfg = PeerSyncConfig {
+        host: "127.0.0.1".to_string(),
+        port,
+        cert_fingerprint: qr.cert_fingerprint,
+        bearer_token: paired.bearer_token,
+        device_id: "ios-phase7".to_string(),
+        device_name: "Teacher iPhone".to_string(),
+        expected_vault_id: Some(paired.vault_id),
+        oversized_inbox_threshold_bytes: None,
+        auto_offload_archived_semesters: true,
+        face_cache_path: Some(ios_face_cache_path.to_string_lossy().into_owned()),
+        active_face_model_id: Some(COREML_FACE_MODEL_ID.to_string()),
+    };
+
+    // 1. Bootstrap iPhone Vault.
+    let boot = client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg.clone(), None, None)
+        .await
+        .expect("bootstrap");
+    assert!(boot.did_bootstrap);
+
+    // Seed iPhone's local FaceCache for Maya and Leo.
+    {
+        let mut ios = Vault::open(&ios_root).expect("open ios");
+        let mut ios_cache =
+            FaceCache::open_for_vault(&ios_face_cache_path, &ios).expect("ios face cache");
+        face_analysis::store_enrolment_embedding(
+            &ios,
+            &mut ios_cache,
+            StoreEnrolmentEmbeddingInput {
+                face_reference_id: maya_ref_id,
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                embedding: unit_vec(0),
+            },
+        )
+        .expect("ios maya emb");
+        face_analysis::store_enrolment_embedding(
+            &ios,
+            &mut ios_cache,
+            StoreEnrolmentEmbeddingInput {
+                face_reference_id: leo_ref_id,
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                embedding: unit_vec(1),
+            },
+        )
+        .expect("ios leo emb");
+        face_analysis::record_photo_analysis(
+            &mut ios,
+            &mut ios_cache,
+            RecordPhotoAnalysisInput {
+                photo_id: photo_id.clone(),
+                model_id: COREML_FACE_MODEL_ID.to_string(),
+                faces: vec![DetectedFaceObservation {
+                    face_box: NormalizedFaceBox::new(0.1, 0.1, 0.3, 0.3),
+                    pixel_width: 120.0,
+                    score: 0.95,
+                    sharpness: 85.0,
+                    frontal: true,
+                    embedding: unit_vec(0),
+                }],
+            },
+        )
+        .expect("ios photo face");
+    }
+
+    // 2. Mac forgets Maya's face data; iPhone forgets Leo's face data.
+    {
+        let mut mac = Vault::open(&mac_root)
+            .expect("open mac")
+            .with_trash_adapter(Arc::new(FakeTrashAdapter));
+        mac.forget_student_face_data(&maya_id)
+            .expect("mac forget maya");
+    }
+    {
+        let mut ios = Vault::open(&ios_root).expect("open ios");
+        ios.forget_student_face_data(&leo_id)
+            .expect("ios forget leo");
+    }
+
+    // 3. Single incremental sync over pinned TLS with NO manual `reconcile_face_cache` call!
+    client
+        .sync_with_peer(ios_root.to_string_lossy().into_owned(), cfg, None, None)
+        .await
+        .expect("incremental sync with Phase 7");
+
+    // 4. Both iPhone (pull apply) AND MacBook (`handle_push_ops`) MUST have purged the forgotten
+    //    students' biometric embeddings atomically during sync!
+    {
+        let ios = Vault::open(&ios_root).expect("ios check");
+        let ios_cache = FaceCache::open_for_vault(&ios_face_cache_path, &ios).expect("ios cache");
+        assert!(
+            ios_cache
+                .list_cached_enrolment_embeddings_for_student(&maya_id)
+                .unwrap()
+                .is_empty(),
+            "iPhone Phase 7 must purge Maya's enrolment embeddings atomically during sync"
+        );
+        assert!(
+            ios_cache
+                .list_cached_photo_faces(&photo_id)
+                .unwrap()
+                .is_empty(),
+            "iPhone Phase 7 must purge Maya's cached photo faces atomically during sync"
+        );
+    }
+    {
+        let mac = Vault::open(&mac_root).expect("mac check");
+        let mac_cache = FaceCache::open_for_vault(&mac_face_cache_path, &mac).expect("mac cache");
+        assert!(
+            mac_cache
+                .list_cached_enrolment_embeddings_for_student(&leo_id)
+                .unwrap()
+                .is_empty(),
+            "Mac server Phase 7 in handle_push_ops must purge Leo's enrolment embeddings atomically"
+        );
+    }
 }

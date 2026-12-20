@@ -19,11 +19,23 @@ use uuid::Uuid;
 use crate::vault::sync::blobs::{query_recorded_blob_manifest, BlobManifestEntry};
 use crate::vault::sync::hlc::{current_wall_ms, HlcClock, HlcTimestamp};
 use crate::vault::sync::inbox::{OversizedInboxWarning, OVERSIZED_INBOX_WARNING_BYTES};
+use crate::vault::sync::SYNC_DOMAIN_TABLES;
 use crate::vault::trash::TrashAdapter;
 use crate::vault::{
     Vault, VaultError, VAULT_ASSETS_DIRNAME, VAULT_CLASSROOM_PHOTOS_DIRNAME, VAULT_DB_FILENAME,
     VAULT_INBOX_DIRNAME,
 };
+
+/// Deterministic UUIDv5 IDs of the 6 starter **Learning Domains** seeded by migration 0010.
+/// Present in every freshly created Vault and therefore ignored when checking [`Vault::is_virgin_empty`].
+const STARTER_LEARNING_DOMAIN_IDS_SQL: &str = "(
+    '5f537db0-0c29-5563-8456-6cda29b3ed8a',
+    '5805aa54-5897-5ae9-8eb3-113501d1e441',
+    '3753e9ee-a2a0-5690-bfdc-e5e00c0d731a',
+    'a9862a85-2085-585c-9df7-d4165a7f718d',
+    '42125dc2-8947-5a05-ad23-a18a4bfec547',
+    '763eda1b-1f76-59d8-a136-92abe6c7d7e8'
+)";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +49,53 @@ pub struct BootstrapSnapshotMetadata {
 }
 
 impl Vault {
+    /// Returns `true` ONLY when this Vault is truly virgin empty and safe to overwrite during
+    /// first-time peer bootstrap (`ADR-0015`):
+    /// - Zero paired peers in `sync_peers`
+    /// - Zero recorded outbox ops (`latest_outbox_seq == 0`)
+    /// - Zero `sync_inbox_manifest` rows and zero files in `<vault>/inbox/`
+    /// - Zero user rows across EVERY table in [`SYNC_DOMAIN_TABLES`] (ignoring only the 6
+    ///   migration-seeded starter `learning_domains`)
+    ///
+    /// Any non-empty foreign Vault returns `false` so peer handshake sends its real `vault_id`
+    /// and enforces `409 VaultMismatch` rather than overwriting local teacher data.
+    pub fn is_virgin_empty(&self) -> Result<bool, VaultError> {
+        let has_peers: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_peers)",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_peers || self.latest_outbox_seq()? != 0 {
+            return Ok(false);
+        }
+
+        let has_inbox_manifest: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_inbox_manifest)",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_inbox_manifest || !self.scan_inbox()?.is_empty() {
+            return Ok(false);
+        }
+
+        for &table in SYNC_DOMAIN_TABLES {
+            let has_user_rows: bool = if table == "learning_domains" {
+                let sql = format!(
+                    "SELECT EXISTS(SELECT 1 FROM learning_domains WHERE id NOT IN {STARTER_LEARNING_DOMAIN_IDS_SQL})"
+                );
+                self.conn.query_row(&sql, [], |row| row.get(0))?
+            } else {
+                let sql = format!("SELECT EXISTS(SELECT 1 FROM \"{table}\")");
+                self.conn.query_row(&sql, [], |row| row.get(0))?
+            };
+            if has_user_rows {
+                return Ok(false);
+            }
+        }
+
+        Ok(true)
+    }
+
     /// Generates a consistent point-in-time SQLite snapshot at `dest_db_path` using SQLite
     /// `VACUUM INTO ?1` and returns the matching [`BootstrapSnapshotMetadata`] (including the
     /// exact `outbox_seq`, `vault_id`, `source_device_id`, complete SHA-256 blob manifest for

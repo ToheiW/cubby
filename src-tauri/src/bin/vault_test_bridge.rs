@@ -279,7 +279,8 @@ impl BridgeState {
             Arc::new(NoopDiscoveryAdapter),
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             Duration::seconds(300),
-        );
+        )
+        .with_face_cache_path(session.face_cache_path().to_path_buf());
 
         Ok(Self {
             _temp_dir: temp_dir,
