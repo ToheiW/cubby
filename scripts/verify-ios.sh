@@ -144,6 +144,12 @@ run_lint() {
     failed=1
   fi
 
+  if rg -n '\b(is|as\?|as!)\s+(URLSessionGeminiTransport|WebKitA4PdfRenderer|SecurityKeychainStore|RustDirectPrinterTransport|AVAudioPlaybackAdapter|NWPeerDiscoveryAdapter)\b' \
+    ios/Sources ios/Apps; then
+    echo "ERROR: Never downcast a port protocol to a concrete production adapter in ios/Sources or ios/Apps; extend the port seam instead." >&2
+    failed=1
+  fi
+
   if [[ "$failed" -ne 0 ]]; then
     exit 1
   fi
