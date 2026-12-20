@@ -57,13 +57,13 @@ extension GeminiStore {
             await refreshAvailableClassPulse()
             self.isLoaded = true
             if let saved, let cachedCatalog, selectionGen == threadSelectionGeneration, !isBusy, !isAwaitingConfirmation {
-                if saved.thread != activeThreadId {
-                    chatDatabase.clearJob(scope: jobScope)
-                } else if isOffline || !hasConfiguredAPIKey {
-                    currentJob = saved
-                    resumePending = true
-                    turnState = .failed(GeminiFailure(message: "Progress saved. Waiting for a connection or API key."))
-                } else { try await restore(saved, catalog: cachedCatalog) }
+                try await turnEngine.handleLoadedSavedJob(
+                    saved,
+                    activeThreadId: activeThreadId,
+                    catalog: cachedCatalog,
+                    isOffline: isOffline,
+                    hasConfiguredAPIKey: hasConfiguredAPIKey
+                )
             }
         } catch {
             CubbyLog.gemini.error(
@@ -178,11 +178,7 @@ extension GeminiStore {
     }
 
     func offerPendingRetry() {
-        if lastRetryablePrompt != nil {
-            turnState = .failed(GeminiFailure(message: "Ready to retry your previous message."))
-        } else {
-            turnState = .idle
-        }
+        turnEngine.offerPendingRetry(hasRetryablePrompt: lastRetryablePrompt != nil)
     }
 
     public func selectModel(_ id: String) async {

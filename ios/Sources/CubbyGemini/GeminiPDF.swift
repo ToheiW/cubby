@@ -29,11 +29,18 @@ extension URLSessionGeminiTransport {
         model.hasPrefix("gemini-4-") || model.hasPrefix("gemini-3.8-") || model.hasPrefix("gemini-3-")
     }
 
+    public var supportsBackgroundPDF: Bool { true }
+
     public func generatePDF(apiKey: String, model: String, brief: String) async throws -> Data {
         try await generatePDF(apiKey: apiKey, model: model, brief: brief, thinkingLevel: "low")
     }
 
-    func generatePDF(apiKey: String, model: String, brief: String, thinkingLevel: String) async throws -> Data {
+    public func generatePDF(
+        apiKey: String,
+        model: String,
+        brief: String,
+        thinkingLevel: String
+    ) async throws -> Data {
         do {
             return try await generatePDF(
                 apiKey: apiKey, model: model, brief: brief,
@@ -175,7 +182,7 @@ nonisolated enum GeminiPDF {
 
 extension URLSessionGeminiTransport {
     // Only the reviewed, standalone PDF brief crosses this boundary. No chat or MCP context.
-    func startPDF(
+    public func startBackgroundPDF(
         apiKey: String,
         model: String,
         brief: String,
@@ -210,25 +217,31 @@ extension URLSessionGeminiTransport {
         return request
     }
 
-    func cancelPDF(apiKey: String, id: String) async {
-        guard Self.validInteractionID(id) else { return }
+    public func cancelBackgroundPDF(apiKey: String, interactionId: String) async {
+        guard Self.validInteractionID(interactionId) else { return }
         var request = interactionRequest(apiKey: apiKey)
         request.httpMethod = "POST"
-        request.url?.append(path: id + "/cancel")
+        request.url?.append(path: interactionId + "/cancel")
         _ = try? await session.data(for: request)
     }
 
-    func readPDF(apiKey: String, id: String) async throws -> Data? {
-        guard Self.validInteractionID(id) else { throw GeminiTransportError.decodingError("Invalid PDF job.") }
+    public func pollBackgroundPDF(
+        apiKey: String,
+        interactionId: String
+    ) async throws -> GeminiBackgroundPDFPollResult {
+        guard Self.validInteractionID(interactionId) else {
+            throw GeminiTransportError.decodingError("Invalid PDF job.")
+        }
         var request = interactionRequest(apiKey: apiKey)
-        request.url?.append(path: id)
-        return try Self.interactionPDF(await checkedResponse(request))
+        request.url?.append(path: interactionId)
+        return try Self.interactionPDFResult(await checkedResponse(request))
     }
 
-    static func interactionPDF(_ data: Data) throws -> Data? {
+    static func interactionPDFResult(_ data: Data) throws -> GeminiBackgroundPDFPollResult {
         let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         switch root?["status"] as? String {
-        case "in_progress", "queued": return nil
+        case "in_progress", "queued":
+            return .inProgress
         case "completed":
             let steps = root?["steps"] as? [[String: Any]] ?? []
             for step in steps.reversed() where step["type"] as? String == "code_execution_result" {
@@ -236,17 +249,18 @@ extension URLSessionGeminiTransport {
                 let items = result as? [[String: Any]] ?? []
                 for item in items where item["mime_type"] as? String == "application/pdf" {
                     if let encoded = item["data"] as? String, let bytes = Data(base64Encoded: encoded) {
-                        return bytes
+                        return .completed(bytes)
                     }
                 }
                 for output in [result as? String].compactMap({ $0 }) + items.compactMap({ $0["text"] as? String }) {
                     if let bytes = Self.decodeStdoutPDF(output) {
-                        return bytes
+                        return .completed(bytes)
                     }
                 }
             }
-            throw GeminiTransportError.decodingError(Self.interactionPDFMissingError)
-        default: throw GeminiTransportError.decodingError("The background PDF job failed or expired.")
+            return .missingPDF
+        default:
+            throw GeminiTransportError.decodingError("The background PDF job failed or expired.")
         }
     }
 }

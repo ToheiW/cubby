@@ -4,51 +4,14 @@ import Foundation
 import Observation
 import os
 
-/// Internal state preserved while the turn state machine is paused at `.awaitingConfirmation`.
-struct PausedToolBatchContext {
-    let requestId: String
-    let threadId: String
-    let assistantMessageId: String
-    let apiKey: String
-    let catalog: GeminiMCPCatalog
-    let systemInstruction: String
-    let roundIndex: Int
-    let loopContents: [GeminiContentTurn]
-    let pendingCall: GeminiFunctionCall
-    let pendingDescriptor: GeminiMCPToolDescriptor
-    let remainingCalls: [GeminiFunctionCall]
-    let completedResponses: [GeminiMessagePart]
-    let toolPolicy: GeminiToolExecutionPolicy
-}
-
-/// Internal state preserved when a mid-turn round fails with a retryable error after prior rounds
-/// or partial output have already committed, so tapping Retry resumes cleanly without duplicating
-/// messages or re-running earlier tool calls.
-struct RetryableLoopContext {
-    let requestId: String
-    let threadId: String
-    let assistantMessageId: String
-    let apiKey: String
-    let catalog: GeminiMCPCatalog
-    let systemInstruction: String
-    let loopContents: [GeminiContentTurn]
-    let roundIndex: Int
-    let toolPolicy: GeminiToolExecutionPolicy
-}
-
-/// `@MainActor` `@Observable` state machine driving the embedded Gemini co-planner (`ADR-0016`).
+/// `@MainActor` `@Observable` store projecting Planning Chat UI state (`ADR-0016`, `ADR-0018`, `ADR-0021`).
 ///
-/// Coordinates:
-/// - Keychain-backed Gemini API key setup without blocking offline browsing of other tabs
-/// - Streaming Gemini SSE turns via `GeminiTransport` with cooperative `Task` cancellation
-/// - In-process `McpMode::EmbeddedMobile` execution via `CubbyClient` + direct Gemini and local HTML PDF tools
-/// - Fail-closed hard pause on any `destructiveHint == true` tool awaiting explicit user confirmation
-/// - Local iPhone-only SQLite chat persistence strictly outside `vault.db`
-/// - Typed navigation callbacks (`onNavigate`) for inline Cubby result cards and live Vault refresh (`onVaultDidMutate`)
+/// Owns thread/draft/context selection, Keychain & model preferences, and Temporary Preview
+/// projection while delegating turn execution, checkpointing, destructive-tool confirmation, and
+/// ADR-0021 resumable PDF orchestration to `PlanningChatTurnEngine`.
 @MainActor
 @Observable
 public final class GeminiStore {
-    public internal(set) var turnState: GeminiTurnState = .idle
     public internal(set) var threads: [GeminiChatThread] = []
     public internal(set) var activeThreadId: String?
     public internal(set) var messages: [GeminiChatMessage] = []
@@ -56,8 +19,7 @@ public final class GeminiStore {
     public internal(set) var isLoaded: Bool = false
     public internal(set) var lastRetryablePrompt: String?
 
-    var provisionalTurn: (user: String, assistant: String, newThread: String?)?
-    private var restoredDraft = false
+    var restoredDraft = false
     var isRestoringScopedDraft = false
     public var draftText: String = "" {
         didSet {
@@ -76,7 +38,6 @@ public final class GeminiStore {
     private let initialModel: String
     var preferences = GeminiModelPreferences()
     var draftAudience = GeminiAudience.auto
-    var turnGuidance = ""
 
     // MARK: - Context-Aware Planning, Scoped Drafts, Banners & Temporary Previews
 
@@ -98,22 +59,24 @@ public final class GeminiStore {
     var resolvedVaultId: String = ""
     var lastDraftFingerprint: String?
     var draftSaveTask: Task<Void, Never>?
-    var activeRequestId: String?
-    var currentJob: GeminiJob?
-    var resumePending = false
-    var progressText: String?
-    var background = GeminiBackground()
-    var cancelledRequestIds: Set<String> = []
-    var activeTurnCreatedPreviewTitle: String?
-    var activeTurnCreatedPreviewMaterialId: String?
 
-    public var isAwaitingConfirmation: Bool {
-        if case .awaitingConfirmation = turnState { return true }
-        return false
-    }
+    // MARK: - Turn Engine Projection
 
-    public var hasActiveRequest: Bool {
-        isBusy || isAwaitingConfirmation || resumePending
+    let turnEngine: PlanningChatTurnEngine
+
+    public var turnState: GeminiTurnState { turnEngine.turnState }
+    public var isBusy: Bool { turnEngine.isBusy }
+    public var isAwaitingConfirmation: Bool { turnEngine.isAwaitingConfirmation }
+    public var hasActiveRequest: Bool { turnEngine.hasActiveRequest }
+
+    var progressText: String? { turnEngine.progressText }
+    var resumePending: Bool { turnEngine.isResumePending }
+    var jobScope: String { turnEngine.jobScope }
+    var classroomThread: Bool { turnEngine.isClassroomThread }
+
+    var background: GeminiBackground {
+        get { turnEngine.background }
+        set { turnEngine.background = newValue }
     }
 
     public var canSendDraft: Bool {
@@ -202,6 +165,7 @@ public final class GeminiStore {
             throw error
         }
     }
+
     public internal(set) var refreshingModels = false
     public internal(set) var modelNotice: String?
     public var modelName: String {
@@ -231,22 +195,9 @@ public final class GeminiStore {
     let maxToolRounds: Int
 
     var cachedCatalog: GeminiMCPCatalog?
-    /// Models whose `v1beta/interactions` code execution did not emit native `application/pdf`
-    /// file parts in this session, so subsequent PDF calls include the compressed stdout fallback
-    /// on the first try instead of paying for a retry.
-    var pdfStdoutFallbackModels: Set<String> = []
-    var activeTask: Task<Void, Never>? {
-        didSet {
-            if activeTask == nil { background.end(success: false) }
-        }
-    }
-    var pausedContext: PausedToolBatchContext?
-    var retryableLoopContext: RetryableLoopContext?
     var lastRetryAttachments: [ComposerImageAttachment] = []
 
-    /// Monotonic generation counters guarding async turn teardown and thread loads against
-    /// out-of-order completion or cancelled-task clobbering.
-    var turnGeneration: UInt64 = 0
+    /// Monotonic generation counter guarding async thread loads against out-of-order completion.
     var threadSelectionGeneration: UInt64 = 0
 
     public init(
@@ -257,19 +208,32 @@ public final class GeminiStore {
         chatDatabase: GeminiChatDatabase,
         modelName: String = GeminiDefaults.defaultModel,
         maxToolRounds: Int = GeminiDefaults.maxToolRounds,
+        retryPolicy: GeminiRetryPolicy = .live,
         onVaultDidMutate: (@MainActor () -> Void)? = nil,
         onNavigate: (@MainActor (GeminiResultDestination) -> Void)? = nil
     ) {
+        let previewStorage = TemporaryPreviewStorage(chatDatabaseURL: chatDatabase.databaseURL)
         self.client = client
         self.transport = transport
         self.keychain = keychain
         self.pdfRenderer = pdfRenderer
         self.chatDatabase = chatDatabase
-        self.previewStorage = TemporaryPreviewStorage(chatDatabaseURL: chatDatabase.databaseURL)
+        self.previewStorage = previewStorage
         self.initialModel = modelName
         self.maxToolRounds = max(1, maxToolRounds)
         self.onVaultDidMutate = onVaultDidMutate
         self.onNavigate = onNavigate
+        self.turnEngine = PlanningChatTurnEngine(
+            client: client,
+            transport: transport,
+            keychain: keychain,
+            pdfRenderer: pdfRenderer,
+            chatDatabase: chatDatabase,
+            previewStorage: previewStorage,
+            maxToolRounds: maxToolRounds,
+            retryPolicy: retryPolicy
+        )
+        self.turnEngine.host = self
         self.refreshAPIKeyStatus()
     }
 
@@ -281,6 +245,7 @@ public final class GeminiStore {
         storage: PrivateVaultStorage = .live(),
         modelName: String = GeminiDefaults.defaultModel,
         maxToolRounds: Int = GeminiDefaults.maxToolRounds,
+        retryPolicy: GeminiRetryPolicy = .live,
         onVaultDidMutate: (@MainActor () -> Void)? = nil,
         onNavigate: (@MainActor (GeminiResultDestination) -> Void)? = nil
     ) throws {
@@ -293,6 +258,7 @@ public final class GeminiStore {
             chatDatabase: chatDatabase,
             modelName: modelName,
             maxToolRounds: maxToolRounds,
+            retryPolicy: retryPolicy,
             onVaultDidMutate: onVaultDidMutate,
             onNavigate: onNavigate
         )
@@ -301,7 +267,7 @@ public final class GeminiStore {
     // MARK: - Threads & Composer Attachments
 
     public func startNewThread() {
-        cancelCurrentTurn()
+        turnEngine.resetForNavigation()
         threadSelectionGeneration &+= 1
         activeThreadId = nil
         currentScope = .general
@@ -317,17 +283,15 @@ public final class GeminiStore {
         enabledToolGroups = []
         messages = []
         previewsByMaterialId = [:]
-        turnState = .idle
         lastRetryablePrompt = nil
         lastRetryAttachments = []
-        retryableLoopContext = nil
         Task { @MainActor [weak self] in
             await self?.refreshAvailableClassPulse()
         }
     }
 
     public func selectThread(_ threadId: String) async {
-        cancelCurrentTurn()
+        turnEngine.resetForNavigation()
         threadSelectionGeneration &+= 1
         let selectionGen = threadSelectionGeneration
         draftAudience = .auto
@@ -339,10 +303,8 @@ public final class GeminiStore {
         contextUpdateNotice = nil
         unavailableSourceNotice = nil
         activeShortcut = nil
-        turnState = .idle
         lastRetryablePrompt = nil
         lastRetryAttachments = []
-        retryableLoopContext = nil
         do {
             let loadedMessages = try await chatDatabase.loadMessages(threadId: threadId)
             let loadedPreviews = try await chatDatabase.loadPreviewMaterials(threadId: threadId)
@@ -360,8 +322,7 @@ public final class GeminiStore {
 
     public func deleteThread(_ threadId: String) async {
         if activeThreadId == threadId {
-            cancelCurrentTurn()
-            retryableLoopContext = nil
+            turnEngine.resetForNavigation()
         }
         if activeBanner?.identity.threadId == threadId {
             activeBanner = nil
@@ -417,23 +378,10 @@ public final class GeminiStore {
     }
 
     public func dismissFailureBanner() {
-        if resumePending { cancelCurrentTurn() }
-        retryableLoopContext = nil
-        if case .failed = turnState {
-            turnState = .idle
-        }
+        turnEngine.dismissFailure()
     }
 
-    // MARK: - Sending, Retry, Cancellation & Destructive Confirmation Gate
-
-    public var isBusy: Bool {
-        switch turnState {
-        case .streaming, .executingTool:
-            return true
-        case .idle, .awaitingConfirmation, .failed:
-            return false
-        }
-    }
+    // MARK: - Turn Intents (Delegated to PlanningChatTurnEngine)
 
     public func sendDraft() async {
         guard !isOffline else { return }
@@ -444,42 +392,13 @@ public final class GeminiStore {
 
     public func retryLastTurn() async {
         guard !isOffline, !isBusy, !modelUnavailable else { return }
-
-        if resumePending { await resumeSavedWork(); return }
-
-        // If a mid-turn round failed after initial message commit, resume that exact round cleanly.
-        if let loopCtx = retryableLoopContext {
-            retryableLoopContext = nil
-            let generation = advanceTurnGeneration()
-            activeRequestId = loopCtx.requestId
-            let task = Task { @MainActor in
-                defer {
-                    if self.isCurrentTurn(generation) {
-                        self.activeTask = nil
-                    }
-                }
-                await self.runToolLoop(
-                    generation: generation,
-                    requestId: loopCtx.requestId,
-                    threadId: loopCtx.threadId,
-                    userMessage: nil,
-                    assistantMessageId: loopCtx.assistantMessageId,
-                    createdNewThread: false,
-                    userMessagePersisted: true,
-                    apiKey: loopCtx.apiKey,
-                    catalog: loopCtx.catalog,
-                    systemInstruction: loopCtx.systemInstruction,
-                    loopContents: loopCtx.loopContents,
-                    startRound: loopCtx.roundIndex,
-                    toolPolicy: loopCtx.toolPolicy,
-                    sentScopeKey: nil
-                )
-            }
-            activeTask = task
-            await task.value
+        if resumePending {
+            await resumeSavedWork()
             return
         }
-
+        if await turnEngine.retryMidTurnLoopIfAvailable() {
+            return
+        }
         guard let prompt = lastRetryablePrompt else { return }
         await submit(prompt, attachments: lastRetryAttachments, clearComposer: restoredDraft)
     }
@@ -491,18 +410,46 @@ public final class GeminiStore {
         await submit(rawPrompt, attachments: attachments, clearComposer: false)
     }
 
+    public func resumeSavedWork() async {
+        guard resumePending, !isOffline, !isBusy, !isAwaitingConfirmation else { return }
+        await load()
+    }
+
+    /// Cooperatively cancels any in-flight Gemini stream, tool loop, or background PDF job.
+    public func cancelCurrentTurn() {
+        turnEngine.cancelCurrentTurn(offerRetryOnEarlyStop: true)
+    }
+
+    /// Explicitly confirms a paused `destructiveHint == true` MCP tool call and resumes the turn.
+    public func confirmPendingToolCall() async {
+        await turnEngine.confirmPendingToolCall()
+    }
+
+    /// Explicitly declines a paused `destructiveHint == true` MCP tool call.
+    /// Guarantees `mcpCallToolJSON` is NEVER invoked and returns cleanly to `.idle`.
+    public func cancelPendingToolCall() async {
+        await turnEngine.cancelPendingToolCall()
+    }
+
+    func preferredPDFModel(fallback: String) -> String {
+        turnEngine.preferredPDFModel(fallback: fallback)
+    }
+
+    func waitForActiveTurn() async {
+        await turnEngine.waitForActiveTurn()
+    }
+
     private func submit(
-        _ rawPrompt: String, attachments: [ComposerImageAttachment], clearComposer: Bool
+        _ rawPrompt: String,
+        attachments: [ComposerImageAttachment],
+        clearComposer: Bool
     ) async {
         guard !isOffline, !resumePending else { return }
         let trimmedPrompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPrompt.isEmpty || !attachments.isEmpty else {
             return
         }
-        guard !isBusy, !modelUnavailable else {
-            return
-        }
-        if case .awaitingConfirmation = turnState {
+        guard !isBusy, !modelUnavailable, !isAwaitingConfirmation else {
             return
         }
 
@@ -512,8 +459,7 @@ public final class GeminiStore {
             !apiKey.isEmpty
         else {
             hasConfiguredAPIKey = false
-            retryableLoopContext = nil
-            turnState = .failed(
+            turnEngine.failWithoutActiveTurn(
                 GeminiFailure(
                     message: "Add your Gemini API key to start planning with Cubby.",
                     isOffline: false,
@@ -524,9 +470,6 @@ public final class GeminiStore {
             return
         }
 
-        discardJob()
-        // Preserve prompt/attachments in case sending fails while offline before any output arrives.
-        retryableLoopContext = nil
         lastRetryablePrompt = rawPrompt
         lastRetryAttachments = attachments
         if clearComposer {
@@ -535,60 +478,12 @@ public final class GeminiStore {
             pendingAttachments = []
             isRestoringScopedDraft = false
         }
-        turnState = .streaming
 
-        let requestId = UUID().uuidString
-        activeRequestId = requestId
-        activeTurnCreatedPreviewTitle = nil
-        activeTurnCreatedPreviewMaterialId = nil
-        let generation = advanceTurnGeneration()
-        let task = Task { @MainActor in
-            await self.runInitialTurn(
-                generation: generation,
-                requestId: requestId,
-                trimmedPrompt: trimmedPrompt,
-                attachments: attachments,
-                apiKey: apiKey
-            )
-        }
-        activeTask = task
-        await task.value
-    }
-
-    /// Cooperatively cancels any in-flight Gemini stream or tool loop and restores idle state.
-    public func cancelCurrentTurn() {
-        if let id = currentJob?.interaction, let live = transport as? URLSessionGeminiTransport,
-           let key = try? keychain.readGeminiAPIKey() {
-            Task { await live.cancelPDF(apiKey: key, id: id) }
-        }
-        background.end(success: true)
-        discardJob()
-        let stoppedBeforeReply = isBusy && lastRetryablePrompt != nil
-        if let activeRequestId {
-            cancelledRequestIds.insert(activeRequestId)
-            if activeBanner?.identity.requestId == activeRequestId {
-                activeBanner = nil
-            }
-        }
-        if stoppedBeforeReply {
-            restorePendingDraft()
-            if let turn = provisionalTurn {
-                messages.removeAll { $0.id == turn.user || $0.id == turn.assistant }
-                if activeThreadId == turn.newThread { activeThreadId = nil }
-                provisionalTurn = nil
-            }
-        }
-        turnGeneration &+= 1
-        activeTask?.cancel()
-        activeTask = nil
-        activeRequestId = nil
-        pausedContext = nil
-        retryableLoopContext = nil
-        if case .idle = turnState {
-            return
-        }
-        turnState = .idle
-        if stoppedBeforeReply && !restoredDraft { offerPendingRetry() }
+        await turnEngine.startInitialTurn(
+            trimmedPrompt: trimmedPrompt,
+            attachments: attachments,
+            apiKey: apiKey
+        )
     }
 
     func restorePendingDraft() {
@@ -596,78 +491,6 @@ public final class GeminiStore {
         draftText = prompt
         pendingAttachments = lastRetryAttachments
         restoredDraft = true
-    }
-
-    /// Explicitly confirms a paused `destructiveHint == true` MCP tool call and resumes the turn.
-    public func confirmPendingToolCall() async {
-        guard case .awaitingConfirmation(let pending) = turnState,
-            let context = pausedContext
-        else {
-            return
-        }
-        pausedContext = nil
-        if activeBanner?.identity.requestId == context.requestId {
-            activeBanner = nil
-        }
-
-        CubbyLog.gemini.notice(
-            "User confirmed destructive MCP tool name=\(pending.toolName, privacy: .public)"
-        )
-
-        let generation = advanceTurnGeneration()
-        activeRequestId = context.requestId
-        let task = Task { @MainActor in
-            await self.resumeAfterConfirmation(generation: generation, context: context)
-        }
-        activeTask = task
-        await task.value
-    }
-
-    /// Explicitly declines a paused `destructiveHint == true` MCP tool call.
-    /// Guarantees `mcpCallToolJSON` is NEVER invoked and returns cleanly to `.idle`.
-    public func cancelPendingToolCall() async {
-        guard case .awaitingConfirmation(let pending) = turnState,
-            let context = pausedContext
-        else {
-            return
-        }
-        discardJob()
-        pausedContext = nil
-        cancelledRequestIds.insert(context.requestId)
-        if activeBanner?.identity.requestId == context.requestId {
-            activeBanner = nil
-        }
-        activeRequestId = nil
-
-        CubbyLog.gemini.notice(
-            "User cancelled destructive MCP tool name=\(pending.toolName, privacy: .public)"
-        )
-
-        let cancelledActivity = ToolActivitySummary(
-            toolName: pending.toolName,
-            displayLabel: "Cancelled \(GeminiMCPHost.humanLabel(for: pending.toolName))",
-            durationMilliseconds: 0,
-            succeeded: false,
-            errorSummary: "User declined destructive action."
-        )
-
-        appendToolActivity(cancelledActivity, toMessageId: context.assistantMessageId)
-        let cancellationSuffix: String
-        switch pending.toolName {
-        case "save_monthly_report_draft":
-            cancellationSuffix = "Your manually edited draft was kept unchanged."
-        case "update_class_teaching_pulse":
-            cancellationSuffix = "Your manually edited Class Pulse was kept unchanged."
-        default:
-            cancellationSuffix = "No items were removed."
-        }
-        appendAssistantText(
-            "Cancelled: \(pending.actionTitle) \(cancellationSuffix)",
-            toMessageId: context.assistantMessageId
-        )
-        await persistMessage(id: context.assistantMessageId)
-        await refreshThreadList()
-        turnState = .idle
     }
 
     // MARK: - Message Mutation & Persistence Helpers
@@ -724,8 +547,8 @@ public final class GeminiStore {
         }
     }
 
-    /// Converts persisted messages into valid Gemini conversation turns:
-    /// - Preserves photo-only user turns via a concise attachment placeholder so roles never drift
+    // MARK: - Pure History & Payload Formatting Helpers
+
     /// Builds Gemini REST `contents` history from persisted chat messages:
     /// - Caps history to the most recent `maxHistoryMessages` messages (default 8 = 4 exchanges)
     /// - Trims verbose earlier assistant replies before the most recent exchange
@@ -744,8 +567,6 @@ public final class GeminiStore {
             ? Array(messages.suffix(maxHistoryMessages))
             : messages
 
-        // Find the latest index of each identical formatted context block so repeated Lesson/Slot
-        // headers are not re-billed on every turn of a multi-message thread.
         var lastIndexByContext: [String: Int] = [:]
         var formattedContexts: [Int: String] = [:]
         var lastIndexByPulse: [String: Int] = [:]
@@ -805,7 +626,6 @@ public final class GeminiStore {
             appendTurnCoalescing(GeminiContentTurn(role: message.role, parts: parts), into: &turns)
         }
 
-        // Gemini REST API requires conversation history to start with a `user` turn.
         while turns.first?.role == .model {
             turns.removeFirst()
         }
@@ -813,8 +633,6 @@ public final class GeminiStore {
         return turns
     }
 
-    /// Compacts oversized MCP JSON tool outputs before appending them to the active tool loop so
-    /// large search/overview payloads do not bloat every subsequent round's input tokens.
     nonisolated static func compactToolResponseJSON(_ raw: String, maxChars: Int = 8_000) -> String {
         guard raw.count > maxChars else { return raw }
         let prefix = String(raw.prefix(maxChars))
@@ -830,8 +648,6 @@ public final class GeminiStore {
         return prefix
     }
 
-    /// Replaces inline binary attachments (photos / Vault PDFs) with lightweight text placeholders
-    /// after Round 0 so multi-round tool loops do not re-bill multimodal payloads on every round.
     nonisolated static func strippingInlineData(
         from turns: [GeminiContentTurn]
     ) -> [GeminiContentTurn] {
@@ -846,9 +662,6 @@ public final class GeminiStore {
         }
     }
 
-    /// Returns a concise local confirmation when a standalone PDF tool call succeeded
-    /// without needing a follow-up question, allowing the tool loop to skip an extra full-context
-    /// Gemini summary round.
     nonisolated static func standalonePDFCompletionText(
         for calls: [GeminiFunctionCall],
         responses: [GeminiMessagePart],
@@ -897,18 +710,5 @@ public final class GeminiStore {
             return String(decoding: data, as: UTF8.self)
         }
         return #"{"error":"Tool execution failed."}"#
-    }
-
-    private static func deriveThreadTitle(from prompt: String) -> String {
-        let singleLine = prompt
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !singleLine.isEmpty else {
-            return GeminiDefaults.defaultThreadTitle
-        }
-        if singleLine.count <= 48 {
-            return singleLine
-        }
-        return String(singleLine.prefix(47)) + "…"
     }
 }

@@ -516,7 +516,8 @@ struct GeminiStoreEndToEndTests {
             transport: transport,
             keychain: keychain,
             pdfRenderer: pdfRenderer,
-            chatDatabase: workspace.chatDatabase
+            chatDatabase: workspace.chatDatabase,
+            retryPolicy: .immediate
         )
         await store.load()
 
@@ -702,7 +703,8 @@ struct GeminiStoreEndToEndTests {
             transport: transport,
             keychain: keychain,
             pdfRenderer: pdfRenderer,
-            chatDatabase: workspace.chatDatabase
+            chatDatabase: workspace.chatDatabase,
+            retryPolicy: .immediate
         )
         await store.load()
 
@@ -809,7 +811,8 @@ struct GeminiStoreEndToEndTests {
             transport: transport,
             keychain: keychain,
             pdfRenderer: pdfRenderer,
-            chatDatabase: workspace.chatDatabase
+            chatDatabase: workspace.chatDatabase,
+            retryPolicy: .immediate
         )
         await store.load()
 

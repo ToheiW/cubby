@@ -12,7 +12,8 @@ struct PlanningChatTests {
         let store = GeminiStore(
             client: workspace.client, transport: transport,
             keychain: InMemoryGeminiKeychainStore(initialAPIKey: "test"),
-            pdfRenderer: StubA4PdfRenderer(), chatDatabase: workspace.chatDatabase
+            pdfRenderer: StubA4PdfRenderer(), chatDatabase: workspace.chatDatabase,
+            retryPolicy: .immediate
         )
         await store.load()
         store.draftText = "Original"

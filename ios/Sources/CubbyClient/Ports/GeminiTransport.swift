@@ -129,17 +129,98 @@ public enum GeminiTransportError: Error, Equatable, Hashable, Sendable, Localize
     }
 }
 
+public enum GeminiBackgroundPDFPollResult: Equatable, Hashable, Sendable {
+    case inProgress
+    case completed(Data)
+    /// The remote interaction completed without returning a PDF payload, allowing the caller
+    /// to retry once with stdout fallback instructions enabled.
+    case missingPDF
+}
+
 /// Thin `Sendable` external HTTP/SSE transport port for the embedded Gemini MCP host (Ticket 09).
 ///
 /// The live adapter streams Gemini SSE responses via `URLSession.bytes(for:)` with cooperative
-/// task cancellation; tests substitute scripted `AsyncThrowingStream` responses without hitting the
-/// network while still executing real Rust `McpServer` (`McpMode::EmbeddedMobile`) tools.
+/// task cancellation and supports ADR-0021 background PDF interactions; tests substitute scripted
+/// responses without hitting the network while still executing real Rust `McpServer`
+/// (`McpMode::EmbeddedMobile`) tools.
 public protocol GeminiTransport: Sendable {
+    /// Whether this transport supports ADR-0021 server-side background PDF interactions
+    /// (`v1beta/interactions`). Defaults to `false` so lightweight test stubs route through
+    /// standard `generatePDF(...)` unless they explicitly opt in.
+    var supportsBackgroundPDF: Bool { get }
+
     func generatePDF(apiKey: String, model: String, brief: String) async throws -> Data
+
+    func generatePDF(
+        apiKey: String,
+        model: String,
+        brief: String,
+        thinkingLevel: String
+    ) async throws -> Data
+
+    func startBackgroundPDF(
+        apiKey: String,
+        model: String,
+        brief: String,
+        includeStdoutFallback: Bool,
+        thinkingLevel: String
+    ) async throws -> String
+
+    func pollBackgroundPDF(
+        apiKey: String,
+        interactionId: String
+    ) async throws -> GeminiBackgroundPDFPollResult
+
+    func cancelBackgroundPDF(
+        apiKey: String,
+        interactionId: String
+    ) async
 
     func listModels(apiKey: String) async throws -> [String]
 
     func streamGenerateContent(
         _ request: GeminiStreamRequest
     ) -> AsyncThrowingStream<GeminiStreamEvent, Error>
+}
+
+public extension GeminiTransport {
+    var supportsBackgroundPDF: Bool { false }
+
+    func generatePDF(
+        apiKey: String,
+        model: String,
+        brief: String,
+        thinkingLevel: String
+    ) async throws -> Data {
+        _ = thinkingLevel
+        return try await generatePDF(apiKey: apiKey, model: model, brief: brief)
+    }
+
+    func startBackgroundPDF(
+        apiKey: String,
+        model: String,
+        brief: String,
+        includeStdoutFallback: Bool,
+        thinkingLevel: String
+    ) async throws -> String {
+        _ = (apiKey, model, brief, includeStdoutFallback, thinkingLevel)
+        throw GeminiTransportError.httpStatus(
+            400,
+            "Background PDF interactions are not supported by this transport."
+        )
+    }
+
+    func pollBackgroundPDF(
+        apiKey: String,
+        interactionId: String
+    ) async throws -> GeminiBackgroundPDFPollResult {
+        _ = (apiKey, interactionId)
+        throw GeminiTransportError.decodingError(
+            "Background PDF interactions are not supported by this transport."
+        )
+    }
+
+    func cancelBackgroundPDF(apiKey: String, interactionId: String) async {
+        _ = (apiKey, interactionId)
+    }
 }

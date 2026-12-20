@@ -269,9 +269,8 @@ extension GeminiStore {
         activeThreadId = nil
         messages = []
         previewsByMaterialId = [:]
-        turnState = .idle
+        turnEngine.resetForNavigation()
         lastRetryablePrompt = nil
-        retryableLoopContext = nil
         currentScope = targetScope
         contextUpdateNotice = nil
         unavailableSourceNotice = nil
@@ -434,15 +433,20 @@ extension GeminiStore {
 
     // MARK: - Global Banners (Vault + Conversation + Request Guarded)
 
-    func emitCompletionBannerIfHidden(threadId: String, requestId: String) {
+    func emitCompletionBannerIfHidden(
+        threadId: String,
+        requestId: String,
+        previewTitle: String?,
+        previewMaterialId: String?
+    ) {
         guard presentationMode == .hidden,
-            !cancelledRequestIds.contains(requestId),
+            !turnEngine.isRequestCancelled(requestId),
             !resolvedVaultId.isEmpty
         else {
             return
         }
         let title: String
-        if let previewTitle = activeTurnCreatedPreviewTitle, !previewTitle.isEmpty {
+        if let previewTitle, !previewTitle.isEmpty {
             title = previewTitle
         } else if let thread = threads.first(where: { $0.id == threadId }) {
             title = thread.title
@@ -457,7 +461,7 @@ extension GeminiStore {
             ),
             kind: .resultReady(
                 title: title,
-                previewMaterialId: activeTurnCreatedPreviewMaterialId
+                previewMaterialId: previewMaterialId
             )
         )
     }
@@ -468,7 +472,7 @@ extension GeminiStore {
         pending: PendingToolCall
     ) {
         guard presentationMode == .hidden,
-            !cancelledRequestIds.contains(requestId),
+            !turnEngine.isRequestCancelled(requestId),
             !resolvedVaultId.isEmpty
         else {
             return
@@ -492,7 +496,7 @@ extension GeminiStore {
     public func openBanner(_ banner: GeminiGlobalBanner) async -> Bool {
         await ensureVaultIdLoaded()
         guard banner.identity.vaultId == resolvedVaultId,
-            !cancelledRequestIds.contains(banner.identity.requestId),
+            !turnEngine.isRequestCancelled(banner.identity.requestId),
             threads.contains(where: { $0.id == banner.identity.threadId })
         else {
             if activeBanner?.id == banner.id {
@@ -502,11 +506,10 @@ extension GeminiStore {
         }
 
         if case .confirmationNeeded = banner.kind {
-            guard isAwaitingConfirmation,
-                let paused = pausedContext,
-                paused.threadId == banner.identity.threadId,
-                paused.requestId == banner.identity.requestId
-            else {
+            guard turnEngine.isAwaitingConfirmation(
+                threadId: banner.identity.threadId,
+                requestId: banner.identity.requestId
+            ) else {
                 if activeBanner?.id == banner.id {
                     activeBanner = nil
                 }

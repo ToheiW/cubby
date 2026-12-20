@@ -20,11 +20,11 @@ extension GeminiStore {
 
     func storeGeneratedPreview(
         _ draft: GeneratedPreviewDraft,
+        materialId: String,
         threadId: String,
         messageId: String,
         sourceLessonId: String?
     ) async throws -> TemporaryPreviewMaterial {
-        let materialId = currentJob?.previewID ?? UUID().uuidString
         let written = try await previewStorage.writePreviewPDF(
             data: draft.pdfData,
             threadId: threadId,
@@ -117,9 +117,7 @@ extension GeminiStore {
         recovering: GeminiJob? = nil
     ) async {
         guard !resumePending, !isOffline, !isBusy, !isAwaitingConfirmation, !modelUnavailable else { return }
-        guard let initialMaterial = previewsByMaterialId[materialId],
-            let baseVersion = initialMaterial.displayedVersion
-        else {
+        guard previewsByMaterialId[materialId]?.displayedVersion != nil else {
             return
         }
 
@@ -132,164 +130,12 @@ extension GeminiStore {
             return
         }
 
-        let requestId = recovering?.request ?? UUID().uuidString
-        activeRequestId = requestId
-        let generation = advanceTurnGeneration()
-        background.advance(to: .generating)
-
-        let task = Task { @MainActor in
-            defer {
-                if self.isCurrentTurn(generation) {
-                    self.discardJob()
-                    self.activeTask = nil
-                }
-            }
-
-            let nextNumber = (initialMaterial.versions.map(\.versionNumber).max() ?? initialMaterial.versions.count) + 1
-            let refinedFrom = refinementInstructions != nil ? baseVersion.versionNumber : nil
-
-            let effectiveInstructions: String
-            let effectiveMode: PreviewGenerationMode
-            if let refinementInstructions {
-                if baseVersion.generationMode == .htmlRender {
-                    effectiveInstructions = """
-                        Refine the previous HTML A4 document (Version \(baseVersion.versionNumber)) as a clean A4 PDF.
-                        Original HTML source:
-                        \(baseVersion.instructions)
-
-                        Requested changes:
-                        \(refinementInstructions)
-                        """
-                    effectiveMode = .directPDF
-                } else {
-                    effectiveInstructions = """
-                        \(baseVersion.instructions)
-
-                        Refinement based on Version \(baseVersion.versionNumber):
-                        \(refinementInstructions)
-                        """
-                    effectiveMode = .directPDF
-                }
-            } else {
-                effectiveInstructions = baseVersion.instructions
-                effectiveMode = baseVersion.generationMode
-            }
-
-            let label = refinementInstructions == nil
-                ? "Regenerating \(baseVersion.title)"
-                : "Refining \(baseVersion.title)"
-            self.turnState = .executingTool(
-                ToolActivitySummary(
-                    toolName: effectiveMode == .directPDF
-                        ? GeminiMCPHost.generatePDFToolName
-                        : GeminiMCPHost.renderHTMLToPDFAssetToolName,
-                    displayLabel: label,
-                    durationMilliseconds: 0,
-                    succeeded: true
-                )
-            )
-
-            do {
-                try Task.checkCancellation()
-                let pdfData: Data
-                switch effectiveMode {
-                case .directPDF:
-                    let guidance = self.preferences.pdfGuidance(for: self.audience)
-                    let brief = "\(baseVersion.title)\n\(effectiveInstructions)\n\n\(guidance)"
-                    let job = recovering ?? GeminiJob(
-                        request: requestId, thread: initialMaterial.threadId, model: self.modelName,
-                        guidance: guidance, stage: .version(material: materialId, base: baseVersion.id,
-                            refinement: refinementInstructions, number: nextNumber))
-                    try await self.checkpoint(job)
-                    pdfData = try await self.makePDF(apiKey: apiKey, brief: brief, generation: generation)
-                    try await GeminiPDF.validate(pdfData)
-                case .htmlRender:
-                    pdfData = try await self.pdfRenderer.renderHTMLToA4PDF(
-                        html: effectiveInstructions,
-                        baseURL: nil
-                    )
-                }
-
-                try Task.checkCancellation()
-                guard self.isCurrentTurn(generation) else { return }
-
-                let written = try await self.previewStorage.writePreviewPDF(
-                    data: pdfData,
-                    threadId: initialMaterial.threadId,
-                    materialId: initialMaterial.id,
-                    versionNumber: nextNumber,
-                    filename: baseVersion.filename
-                )
-                guard self.isCurrentTurn(generation) else { return }
-
-                let newVersion = TemporaryPreviewVersion(
-                    materialId: initialMaterial.id,
-                    versionNumber: nextNumber,
-                    refinedFromVersionNumber: refinedFrom,
-                    title: baseVersion.title,
-                    filename: baseVersion.filename,
-                    relativeFilePath: written.relativePath,
-                    localFilePath: written.fileURL.path,
-                    byteCount: pdfData.count,
-                    instructions: effectiveInstructions,
-                    generationMode: effectiveMode,
-                    suggestedTags: baseVersion.suggestedTags,
-                    notesMarkdown: baseVersion.notesMarkdown,
-                    savedAssetId: nil,
-                    attachedLessonIds: []
-                )
-
-                var updatedMaterial = self.previewsByMaterialId[materialId] ?? initialMaterial
-                updatedMaterial.versions.append(newVersion)
-                updatedMaterial.displayedVersionIndex = updatedMaterial.versions.count - 1
-                try await self.chatDatabase.upsertPreviewMaterial(updatedMaterial)
-                guard self.isCurrentTurn(generation) else { return }
-
-                self.previewsByMaterialId[updatedMaterial.id] = updatedMaterial
-                self.activeTurnCreatedPreviewTitle = newVersion.title
-                self.activeTurnCreatedPreviewMaterialId = updatedMaterial.id
-                self.finishJob()
-                GeminiBackground.notify()
-                self.turnState = .idle
-                self.emitCompletionBannerIfHidden(
-                    threadId: updatedMaterial.threadId,
-                    requestId: requestId
-                )
-                self.activeRequestId = nil
-            } catch is CancellationError {
-                if self.isCurrentTurn(generation) {
-                    self.turnState = .idle
-                    self.activeRequestId = nil
-                }
-            } catch GeminiTransportError.cancelled {
-                if self.isCurrentTurn(generation) {
-                    self.turnState = .idle
-                    self.activeRequestId = nil
-                }
-            } catch PdfRendererError.cancelled {
-                if self.isCurrentTurn(generation) {
-                    self.turnState = .idle
-                    self.activeRequestId = nil
-                }
-            } catch {
-                guard self.isCurrentTurn(generation) else { return }
-                CubbyLog.gemini.error(
-                    "Failed generating new preview version: \(error.localizedDescription, privacy: .public)"
-                )
-                self.turnState = .failed(
-                    GeminiFailure(
-                        message: "Could not create a new version: \(error.localizedDescription)",
-                        isOffline: false,
-                        isRetryable: false,
-                        isUnauthorized: false
-                    )
-                )
-                self.activeRequestId = nil
-            }
-        }
-
-        activeTask = task
-        if recovering == nil { await task.value }
+        await turnEngine.runPreviewVersion(
+            materialId: materialId,
+            refinementInstructions: refinementInstructions,
+            recovering: recovering,
+            apiKey: apiKey
+        )
     }
 
     // MARK: - Explicit Save to Vault & Attach to Lesson
