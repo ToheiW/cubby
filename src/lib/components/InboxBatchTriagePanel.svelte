@@ -1,7 +1,11 @@
 <script lang="ts">
-  import { CheckSquare, FolderInput, Send, Trash2, X } from 'lucide-svelte';
+  import { AlertTriangle, CheckSquare, FolderInput, Send, Trash2, X } from 'lucide-svelte';
   import { useInboxStore, useVaultStore } from '$lib/context/appContext';
-  import type { InboxItem } from '$lib/types';
+  import type { InboxItem, ReuseExistingAssetInput } from '$lib/types';
+  import {
+    getPrimaryDuplicateMatch,
+    isGroupConflictForTarget,
+  } from '$lib/utils/duplicateDetection';
   import InboxClassificationFields, {
     NEW_GROUP_SENTINEL,
   } from './InboxClassificationFields.svelte';
@@ -29,6 +33,13 @@
   const isCreatingNewGroup = $derived(selectedGroupChoice === NEW_GROUP_SENTINEL);
   const existingGroupId = $derived(isAddingToExistingGroup ? selectedGroupChoice : null);
   const trimmedNewGroupTitle = $derived(isCreatingNewGroup ? newGroupTitle.trim() : '');
+
+  const duplicateItems = $derived(
+    items.filter((item) => (item.duplicateMatches?.length ?? 0) > 0)
+  );
+  const newItems = $derived(
+    items.filter((item) => (item.duplicateMatches?.length ?? 0) === 0)
+  );
 
   const canFile = $derived.by(() => {
     if (inbox.isTriaging || items.length === 0) {
@@ -95,6 +106,84 @@
     await inbox.trashItems(items.map((item) => item.relativePath));
   }
 
+  const missingNewGroupTitle = $derived(isCreatingNewGroup && trimmedNewGroupTitle.length === 0);
+
+  async function handleReuseDuplicatesAndFileNew() {
+    if (inbox.isTriaging || duplicateItems.length === 0 || missingNewGroupTitle) {
+      return;
+    }
+    const duplicateResolutions: Array<{
+      input: ReuseExistingAssetInput;
+      attachToCreatedGroup?: boolean;
+    }> = [];
+    for (const item of duplicateItems) {
+      const match = getPrimaryDuplicateMatch(item.duplicateMatches);
+      if (!match) {
+        continue;
+      }
+      if (isCreatingNewGroup) {
+        const conflict = Boolean(match.groupId);
+        duplicateResolutions.push({
+          attachToCreatedGroup: !conflict,
+          input: {
+            assetId: match.assetId,
+            lessonId: selectedLessonId || undefined,
+            themeIds: [],
+            tagNames: [],
+            groupId: undefined,
+            allowMoveFromGroup: false,
+            inboxRelativePath: item.relativePath,
+          },
+        });
+      } else {
+        const conflict = isGroupConflictForTarget(match, existingGroupId);
+        duplicateResolutions.push({
+          attachToCreatedGroup: false,
+          input: {
+            assetId: match.assetId,
+            lessonId: selectedLessonId || undefined,
+            themeIds: isAddingToExistingGroup ? [] : selectedThemeIds,
+            tagNames: isAddingToExistingGroup ? [] : selectedTagNames,
+            groupId: existingGroupId && !conflict ? existingGroupId : undefined,
+            allowMoveFromGroup: false,
+            inboxRelativePath: item.relativePath,
+          },
+        });
+      }
+    }
+
+    const canFileRemaining =
+      newItems.length > 0 &&
+      (isCreatingNewGroup
+        ? trimmedNewGroupTitle.length > 0
+        : existingGroupId !== null ||
+          selectedThemeIds.length > 0 ||
+          selectedTagNames.length > 0 ||
+          selectedLessonId !== '');
+
+    await inbox.resolveBatchDuplicates({
+      createGroup: isCreatingNewGroup
+        ? {
+            title: trimmedNewGroupTitle,
+            themeIds: selectedThemeIds,
+            tagNames: selectedTagNames,
+          }
+        : null,
+      duplicateResolutions,
+      fileNewInput: canFileRemaining
+        ? {
+            relativePaths: newItems.map((item) => item.relativePath),
+            themeIds: isAddingToExistingGroup ? [] : selectedThemeIds,
+            tagNames: isAddingToExistingGroup ? [] : selectedTagNames,
+            lessonId: selectedLessonId || undefined,
+            groupId: existingGroupId ?? undefined,
+            createGroupTitle: isCreatingNewGroup ? trimmedNewGroupTitle : undefined,
+            allowUnassigned: false,
+          }
+        : null,
+    });
+  }
+
   function handleWindowKeydown(event: KeyboardEvent) {
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       if (canFile) {
@@ -144,6 +233,49 @@
   <!-- Main scrollable batch workspace -->
   <div class="min-h-0 flex-1 overflow-y-auto p-6">
     <div class="mx-auto flex max-w-3xl flex-col gap-5">
+      {#if duplicateItems.length > 0}
+        <div
+          data-testid="inbox-batch-duplicate-banner"
+          class="flex flex-col gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950"
+        >
+          <div class="flex items-start gap-2.5">
+            <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <p class="font-semibold">
+                {duplicateItems.length === 1
+                  ? '1 selected item is already in your Vault'
+                  : `${duplicateItems.length} selected items are already in your Vault`}
+              </p>
+              <p class="mt-0.5 text-[11px] text-amber-900/80">
+                Reuse existing Assets to avoid duplicates and move the redundant Inbox {duplicateItems.length === 1 ? 'copy' : 'copies'} to Trash. Any Asset already in a different Asset Group stays in its current group.
+              </p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 pl-6">
+            <button
+              type="button"
+              disabled={inbox.isTriaging || missingNewGroupTitle || (newItems.length > 0 && !canFile)}
+              onclick={() => void handleReuseDuplicatesAndFileNew()}
+              class="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>
+                {newItems.length > 0
+                  ? `Reuse existing & file ${newItems.length} new`
+                  : `Reuse existing & trash ${duplicateItems.length} Inbox ${duplicateItems.length === 1 ? 'file' : 'files'}`}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={!canFile}
+              onclick={() => void handleBatchFile()}
+              class="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-900 transition hover:bg-amber-100/60 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>File all as new copies</span>
+            </button>
+          </div>
+        </div>
+      {/if}
+
       <!-- Compact summary of checked filenames -->
       <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
         <div class="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">

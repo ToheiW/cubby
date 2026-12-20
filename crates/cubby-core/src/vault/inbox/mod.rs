@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::vault::assets::{detect_mime_and_kind, split_filename, AssetKind};
+use crate::vault::assets::{detect_mime_and_kind, split_filename, AssetKind, DuplicateAssetMatch};
 use crate::vault::{Asset, AssetGroup, Vault};
 
 pub const VAULT_INBOX_DIRNAME: &str = "inbox";
@@ -27,6 +27,8 @@ pub struct InboxItem {
     pub kind: AssetKind,
     pub size_bytes: i64,
     pub modified_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicate_matches: Vec<DuplicateAssetMatch>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -139,6 +141,7 @@ pub(super) fn build_inbox_item(
         kind,
         size_bytes: meta.len() as i64,
         modified_at: format_modified_at(meta),
+        duplicate_matches: Vec::new(),
     }
 }
 

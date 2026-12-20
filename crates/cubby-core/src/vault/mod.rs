@@ -53,7 +53,8 @@ pub use asset_groups::{
 pub(crate) use assets::detect_mime_and_kind;
 pub use assets::{
     Asset, AssetFilterKind, AssetKind, BulkUpdateAssetMetadataInput, CreateFileAssetFromBytesInput,
-    CreateTextAssetInput, ImportAssetsResult, ImportFileAssetsInput, ListAssetsInput,
+    CreateTextAssetInput, DuplicateAssetMatch, ImportAssetsResult, ImportFileAssetsInput,
+    IncomingDuplicateCheckItem, ListAssetsInput, ReuseExistingAssetInput, ReuseExistingAssetResult,
     UpdateAssetInput, MAX_GENERATED_ASSET_BYTES,
 };
 pub use blob_store::{

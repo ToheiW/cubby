@@ -118,7 +118,7 @@ pub(crate) fn detect_mime_and_kind(filename: &str) -> (&'static str, AssetKind) 
     }
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
+pub(super) fn normalize_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 

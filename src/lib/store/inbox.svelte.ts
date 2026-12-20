@@ -7,6 +7,8 @@ import type {
   InboxFilterKind,
   InboxIntakeResult,
   InboxItem,
+  ReuseExistingAssetInput,
+  ReuseExistingAssetResult,
   WarmInboxToast,
 } from '$lib/types';
 
@@ -260,26 +262,175 @@ export class InboxStore {
     if (input.relativePaths.length === 0) {
       return null;
     }
-    return this.triage(input.relativePaths, () =>
-      this.deps.vault.mutate({ op: 'fileInboxItems', input })
-    );
+    return this.triage(input.relativePaths, async (markMutated) => {
+      const result = await this.deps.vault.mutate({ op: 'fileInboxItems', input });
+      markMutated();
+      return result;
+    });
   }
 
   async trashItems(relativePaths: string[]): Promise<number | null> {
     if (relativePaths.length === 0) {
       return 0;
     }
-    return this.triage(relativePaths, () =>
-      this.deps.vault.mutate({ op: 'trashInboxItems', relativePaths })
-    );
+    return this.triage(relativePaths, async (markMutated) => {
+      const result = await this.deps.vault.mutate({ op: 'trashInboxItems', relativePaths });
+      markMutated();
+      return result;
+    });
   }
 
-  private async triage<T>(relativePaths: string[], action: () => Promise<T>): Promise<T | null> {
+  async reuseExistingItem(
+    input: ReuseExistingAssetInput,
+    options?: {
+      createGroup?: {
+        title: string;
+        themeIds: string[];
+        tagNames: string[];
+      } | null;
+    }
+  ): Promise<ReuseExistingAssetResult | null> {
+    const removedPaths = input.inboxRelativePath ? [input.inboxRelativePath] : [];
+    return this.triage(removedPaths, async (markMutated) => {
+      let effectiveGroupId = input.groupId ?? undefined;
+      if (options?.createGroup) {
+        const createdGroup = await this.deps.vault.mutate({
+          op: 'createAssetGroup',
+          input: {
+            title: options.createGroup.title,
+            assetIds: [],
+            themeIds: options.createGroup.themeIds,
+            tagNames: options.createGroup.tagNames,
+          },
+        });
+        markMutated();
+        effectiveGroupId = createdGroup.id;
+      }
+
+      const result = await this.deps.vault.mutate({
+        op: 'reuseExistingAsset',
+        input: {
+          ...input,
+          groupId: effectiveGroupId,
+          themeIds: effectiveGroupId ? [] : input.themeIds,
+          tagNames: effectiveGroupId ? [] : input.tagNames,
+        },
+      });
+      markMutated();
+      return result;
+    });
+  }
+
+  async resolveBatchDuplicates(options: {
+    createGroup?: {
+      title: string;
+      themeIds: string[];
+      tagNames: string[];
+    } | null;
+    duplicateResolutions: Array<{
+      input: ReuseExistingAssetInput;
+      attachToCreatedGroup?: boolean;
+    }>;
+    trashOnlyPaths?: string[];
+    fileNewInput: FileInboxItemsInput | null;
+  }): Promise<boolean> {
+    const removedPaths: string[] = [];
+    for (const item of options.duplicateResolutions) {
+      if (item.input.inboxRelativePath) {
+        removedPaths.push(item.input.inboxRelativePath);
+      }
+    }
+    if (options.trashOnlyPaths) {
+      removedPaths.push(...options.trashOnlyPaths);
+    }
+    if (options.fileNewInput) {
+      removedPaths.push(...options.fileNewInput.relativePaths);
+    }
+    if (removedPaths.length === 0) {
+      return false;
+    }
+
+    const result = await this.triage(removedPaths, async (markMutated) => {
+      let createdGroupId: string | undefined;
+      const hasNewFiles = Boolean(
+        options.fileNewInput && options.fileNewInput.relativePaths.length > 0
+      );
+      const hasDuplicatesForCreatedGroup = options.duplicateResolutions.some(
+        (resolution) => resolution.attachToCreatedGroup
+      );
+      if (options.createGroup && (hasNewFiles || hasDuplicatesForCreatedGroup)) {
+        const createdGroup = await this.deps.vault.mutate({
+          op: 'createAssetGroup',
+          input: {
+            title: options.createGroup.title,
+            assetIds: [],
+            themeIds: options.createGroup.themeIds,
+            tagNames: options.createGroup.tagNames,
+          },
+        });
+        markMutated();
+        createdGroupId = createdGroup.id;
+      }
+
+      for (const resolution of options.duplicateResolutions) {
+        const targetGroupId =
+          resolution.attachToCreatedGroup && createdGroupId
+            ? createdGroupId
+            : resolution.input.groupId ?? undefined;
+        await this.deps.vault.mutate({
+          op: 'reuseExistingAsset',
+          input: {
+            ...resolution.input,
+            groupId: targetGroupId,
+            themeIds: targetGroupId ? [] : resolution.input.themeIds,
+            tagNames: targetGroupId ? [] : resolution.input.tagNames,
+          },
+        });
+        markMutated();
+      }
+
+      if (options.trashOnlyPaths && options.trashOnlyPaths.length > 0) {
+        await this.deps.vault.mutate({
+          op: 'trashInboxItems',
+          relativePaths: options.trashOnlyPaths,
+        });
+        markMutated();
+      }
+
+      if (options.fileNewInput && options.fileNewInput.relativePaths.length > 0) {
+        const fileInput: FileInboxItemsInput = createdGroupId
+          ? {
+              ...options.fileNewInput,
+              themeIds: [],
+              tagNames: [],
+              groupId: createdGroupId,
+              createGroupTitle: undefined,
+            }
+          : options.fileNewInput;
+        await this.deps.vault.mutate({
+          op: 'fileInboxItems',
+          input: fileInput,
+        });
+        markMutated();
+      }
+      return true;
+    });
+    return result === true;
+  }
+
+  private async triage<T>(
+    relativePaths: string[],
+    action: (markMutated: () => void) => Promise<T>
+  ): Promise<T | null> {
     this.deps.setError(null);
     this.isTriaging = true;
     const nextPath = this.computeNextPath(relativePaths);
+    let anyMutated = false;
+    const markMutated = () => {
+      anyMutated = true;
+    };
     try {
-      const result = await action();
+      const result = await action(markMutated);
       this.activePath = nextPath;
       if (this.selectedPaths.length > 0) {
         this.clearSelection();
@@ -290,6 +441,13 @@ export class InboxStore {
       }
       return result;
     } catch (err) {
+      if (anyMutated) {
+        try {
+          await this.deps.syncSnapshot();
+        } catch {
+          // Preserve original mutation error below.
+        }
+      }
       this.deps.setError(formatError(err));
       return null;
     } finally {

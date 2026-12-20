@@ -122,4 +122,8 @@ extension GeminiStore: PlanningChatTurnHost {
     func triggerResumeReload() async {
         await resumeSavedWork()
     }
+
+    func refreshRecentMaterials() async {
+        await refreshRecentMaterials(limit: 50)
+    }
 }

@@ -55,6 +55,7 @@ extension GeminiStore {
                 cachedCatalog = try await GeminiMCPHost.loadCatalog(client: client)
             }
             await refreshAvailableClassPulse()
+            await refreshRecentMaterials()
             self.isLoaded = true
             if let saved, let cachedCatalog, selectionGen == threadSelectionGeneration, !isBusy, !isAwaitingConfirmation {
                 try await turnEngine.handleLoadedSavedJob(

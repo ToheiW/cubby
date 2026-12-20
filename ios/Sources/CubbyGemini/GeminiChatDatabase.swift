@@ -1,3 +1,4 @@
+import CoreGraphics
 import CubbyClient
 import Dispatch
 import Foundation
@@ -622,6 +623,210 @@ public nonisolated struct GeminiChatDatabase: Sendable {
                 guard sqlite3_step(statement) == SQLITE_DONE else {
                     throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
                 }
+            }
+        }
+    }
+
+    public func loadPreviewMaterial(id materialId: String) async throws -> TemporaryPreviewMaterial? {
+        let dbURL = databaseURL
+        return try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = """
+                    SELECT material_json
+                    FROM gemini_preview_materials
+                    WHERE id = ?1;
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                Self.bindText(statement, index: 1, value: materialId)
+                let step = sqlite3_step(statement)
+                if step == SQLITE_ROW {
+                    let raw = Self.columnString(statement, index: 0)
+                    return try? JSONDecoder().decode(
+                        TemporaryPreviewMaterial.self,
+                        from: Data(raw.utf8)
+                    )
+                } else if step == SQLITE_DONE {
+                    return nil
+                } else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    public func deletePreviewMaterial(id materialId: String) async throws -> TemporaryPreviewMaterial? {
+        let dbURL = databaseURL
+        return try await runSerialized {
+            try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let selectSQL = """
+                    SELECT material_json
+                    FROM gemini_preview_materials
+                    WHERE id = ?1;
+                    """
+                var selectStatement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, selectSQL, -1, &selectStatement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(selectStatement) }
+
+                Self.bindText(selectStatement, index: 1, value: materialId)
+                var deleted: TemporaryPreviewMaterial?
+                let selectStep = sqlite3_step(selectStatement)
+                if selectStep == SQLITE_ROW {
+                    let raw = Self.columnString(selectStatement, index: 0)
+                    deleted = try? JSONDecoder().decode(
+                        TemporaryPreviewMaterial.self,
+                        from: Data(raw.utf8)
+                    )
+                } else if selectStep != SQLITE_DONE {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+
+                let deleteSQL = "DELETE FROM gemini_preview_materials WHERE id = ?1;"
+                var deleteStatement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, deleteSQL, -1, &deleteStatement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(deleteStatement) }
+
+                Self.bindText(deleteStatement, index: 1, value: materialId)
+                guard sqlite3_step(deleteStatement) == SQLITE_DONE else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                return deleted
+            }
+        }
+    }
+
+    /// Loads recently generated preview materials across all Planning Chats, newest first.
+    ///
+    /// Orders by the displayed version's `createdAt` timestamp descending (falling back to
+    /// database `updated_at`) so saving or inspecting an older material does not reorder it
+    /// ahead of newer creations. Resolves local file availability and PDF page count off `MainActor`.
+    public func loadRecentPreviewMaterials(limit: Int = 50) async throws -> [RecentGeneratedMaterial] {
+        let dbURL = databaseURL
+        let previewStorage = TemporaryPreviewStorage(chatDatabaseURL: dbURL)
+        let cappedLimit = max(0, limit)
+        guard cappedLimit > 0 else { return [] }
+
+        struct CandidateRow {
+            let material: TemporaryPreviewMaterial
+            let version: TemporaryPreviewVersion
+            let threadTitle: String
+            let updatedAt: Date
+        }
+
+        return try await runSerialized {
+            // Read lightweight metadata inside SQLite, then close the database BEFORE touching
+            // the filesystem or opening CoreGraphics PDF handles.
+            var candidates: [CandidateRow] = try Self.withDatabase(at: dbURL) { db in
+                try Self.migrateSchema(db)
+                let sql = """
+                    SELECT
+                        pm.material_json,
+                        t.title,
+                        pm.updated_at
+                    FROM gemini_preview_materials pm
+                    INNER JOIN gemini_threads t ON t.id = pm.thread_id
+                    ORDER BY pm.updated_at DESC, pm.rowid DESC;
+                    """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                }
+                defer { sqlite3_finalize(statement) }
+
+                let decoder = JSONDecoder()
+                var rows: [CandidateRow] = []
+
+                while true {
+                    let step = sqlite3_step(statement)
+                    if step == SQLITE_ROW {
+                        let raw = Self.columnString(statement, index: 0)
+                        let threadTitle = Self.columnString(statement, index: 1)
+                        let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
+                        guard let material = try? decoder.decode(
+                            TemporaryPreviewMaterial.self,
+                            from: Data(raw.utf8)
+                        ),
+                            let version = material.displayedVersion
+                        else {
+                            continue
+                        }
+                        rows.append(
+                            CandidateRow(
+                                material: material,
+                                version: version,
+                                threadTitle: threadTitle,
+                                updatedAt: updatedAt
+                            )
+                        )
+                    } else if step == SQLITE_DONE {
+                        break
+                    } else {
+                        throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
+                    }
+                }
+                return rows
+            }
+
+            candidates.sort { lhs, rhs in
+                if lhs.version.createdAt != rhs.version.createdAt {
+                    return lhs.version.createdAt > rhs.version.createdAt
+                }
+                if lhs.updatedAt != rhs.updatedAt {
+                    return lhs.updatedAt > rhs.updatedAt
+                }
+                return lhs.material.id < rhs.material.id
+            }
+
+            let sliced = candidates.prefix(cappedLimit)
+            let fileManager = FileManager.default
+            return sliced.map { row in
+                let material = row.material
+                let version = row.version
+                let fileURL = previewStorage.fileURL(forRelativePath: version.relativeFilePath)
+                let isAvailable = fileManager.fileExists(atPath: fileURL.path)
+                let pageCount: Int? = if isAvailable,
+                    let pdf = CGPDFDocument(fileURL as CFURL),
+                    pdf.numberOfPages > 0
+                {
+                    pdf.numberOfPages
+                } else {
+                    nil
+                }
+
+                return RecentGeneratedMaterial(
+                    id: material.id,
+                    materialId: material.id,
+                    versionId: version.id,
+                    threadId: material.threadId,
+                    threadTitle: row.threadTitle,
+                    messageId: material.messageId,
+                    sourceLessonId: material.sourceLessonId,
+                    title: version.title,
+                    filename: version.filename,
+                    relativeFilePath: version.relativeFilePath,
+                    localFilePath: fileURL.path,
+                    byteCount: version.byteCount,
+                    generationMode: version.generationMode,
+                    versionNumber: version.versionNumber,
+                    versionCount: material.versions.count,
+                    savedAssetId: version.savedAssetId,
+                    attachedLessonIds: version.attachedLessonIds,
+                    createdAt: version.createdAt,
+                    updatedAt: row.updatedAt,
+                    isFileAvailable: isAvailable,
+                    pageCount: pageCount
+                )
             }
         }
     }

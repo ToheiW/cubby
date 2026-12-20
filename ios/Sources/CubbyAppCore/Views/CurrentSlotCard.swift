@@ -81,6 +81,24 @@ struct CurrentSlotCard: View {
                         .contentShape(Rectangle())
                     }
                     .accessibilityAddTraits(.isHeader)
+                    .contextMenu {
+                        if item.itemKind == .asset, let asset = item.asset, AssetSharePreparation.isShareable(asset) {
+                            Button {
+                                environment.shareAsset(asset)
+                            } label: {
+                                Label("Share", systemImage: "square.and.arrow.up")
+                            }
+                        } else if item.itemKind == .assetGroup,
+                                  let group = item.assetGroup,
+                                  group.assets.contains(where: AssetSharePreparation.isShareable)
+                        {
+                            Button {
+                                environment.shareAssets(group.assets)
+                            } label: {
+                                Label("Share All (\(group.assets.count))", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    }
 
                     TimetablePropsLine(labels: item.propLabels, onDarkSurface: true)
 

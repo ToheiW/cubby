@@ -124,12 +124,15 @@ struct TimetableAndLessonDetailTests {
         store.morningPropsExpanded = true
         await store.refresh()
         #expect(store.morningPropsExpanded)
+        // Selecting Tomorrow (2026-04-21) auto-expands Morning Props for Tomorrow preview.
         await store.selectDate("2026-04-21")
-        #expect(!store.morningPropsExpanded)
+        #expect(store.morningPropsExpanded)
 
+        // Shifting to another non-tomorrow day resets Morning Props back to collapsed.
         await store.shiftWeek(by: 1)
         #expect(store.todayView?.date == "2026-04-28")
         #expect(!store.isViewingToday)
+        #expect(!store.morningPropsExpanded)
 
         await store.shiftWeek(by: -1)
         #expect(store.todayView?.date == "2026-04-21")

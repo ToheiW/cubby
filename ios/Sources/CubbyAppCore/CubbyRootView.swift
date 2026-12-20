@@ -48,6 +48,7 @@ public struct CubbyRootView: View {
         }
         .tint(CubbyTheme.emerald)
         .cubbyQuickLook(store: environment.quickLookStore, audio: environment.audioPlayerStore)
+        .cubbyAssetShare(controller: environment.assetShareController)
         .sheet(
             isPresented: $environment.isSettingsSheetPresented,
             onDismiss: {

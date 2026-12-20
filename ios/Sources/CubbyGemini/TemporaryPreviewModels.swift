@@ -158,6 +158,81 @@ public nonisolated struct TemporaryPreviewMaterial: Identifiable, Codable, Equat
     }
 }
 
+/// One row in the cross-chat **Recent Materials** list (`GeminiChatDatabase` projection).
+public nonisolated struct RecentGeneratedMaterial: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let materialId: String
+    public let versionId: String
+    public let threadId: String
+    public let threadTitle: String
+    public let messageId: String
+    public let sourceLessonId: String?
+    public let title: String
+    public let filename: String
+    public let relativeFilePath: String
+    public var localFilePath: String
+    public let byteCount: Int
+    public let generationMode: PreviewGenerationMode
+    public let versionNumber: Int
+    public let versionCount: Int
+    public let savedAssetId: String?
+    public let attachedLessonIds: [String]
+    public let createdAt: Date
+    public let updatedAt: Date
+    public var isFileAvailable: Bool
+    public var pageCount: Int?
+
+    public init(
+        id: String? = nil,
+        materialId: String,
+        versionId: String,
+        threadId: String,
+        threadTitle: String,
+        messageId: String,
+        sourceLessonId: String? = nil,
+        title: String,
+        filename: String,
+        relativeFilePath: String,
+        localFilePath: String,
+        byteCount: Int,
+        generationMode: PreviewGenerationMode,
+        versionNumber: Int,
+        versionCount: Int,
+        savedAssetId: String? = nil,
+        attachedLessonIds: [String] = [],
+        createdAt: Date,
+        updatedAt: Date,
+        isFileAvailable: Bool,
+        pageCount: Int? = nil
+    ) {
+        self.id = id ?? materialId
+        self.materialId = materialId
+        self.versionId = versionId
+        self.threadId = threadId
+        self.threadTitle = threadTitle
+        self.messageId = messageId
+        self.sourceLessonId = sourceLessonId
+        self.title = title
+        self.filename = filename
+        self.relativeFilePath = relativeFilePath
+        self.localFilePath = localFilePath
+        self.byteCount = byteCount
+        self.generationMode = generationMode
+        self.versionNumber = versionNumber
+        self.versionCount = versionCount
+        self.savedAssetId = savedAssetId
+        self.attachedLessonIds = attachedLessonIds
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.isFileAvailable = isFileAvailable
+        self.pageCount = pageCount
+    }
+
+    public var isSavedToVault: Bool {
+        savedAssetId != nil
+    }
+}
+
 /// Private iPhone-local storage for Temporary Preview PDFs (`<CubbyLocal>/GeminiPreviews/`),
 /// strictly outside `CubbyVault/` so previews persist offline across launches and are deleted
 /// with their owning Planning Chat while saved Vault Assets remain independent (`ADR-0018`).
@@ -218,6 +293,16 @@ public nonisolated struct TemporaryPreviewStorage: Sendable {
             let fm = FileManager.default
             if fm.fileExists(atPath: threadDir.path) {
                 try fm.removeItem(at: threadDir)
+            }
+        }
+    }
+
+    public func deletePreviewFiles(relativePaths: [String]) async {
+        let urls = relativePaths.map { fileURL(forRelativePath: $0) }
+        _ = try? await runSerialized {
+            let fm = FileManager.default
+            for url in urls where fm.fileExists(atPath: url.path) {
+                try? fm.removeItem(at: url)
             }
         }
     }

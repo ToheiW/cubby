@@ -30,6 +30,8 @@ public struct GeminiTabView: View {
     @AppStorage("geminiPDFAlerts") private var pdfAlerts = false
     @State private var showModels = false
     @State private var showThreadsSheet = false
+    @State private var showRecentMaterialsSheet = false
+    @State private var pendingRecentMaterialAction: RecentMaterialDismissAction?
     @State private var showAPIKeySheet = false
     @State private var isReplacingKeyInSettings = false
     @State var apiKeyDraft = ""
@@ -126,6 +128,19 @@ public struct GeminiTabView: View {
                 #endif
 
                 ToolbarItemGroup(placement: .automatic) {
+                    if store.hasConfiguredAPIKey || !store.recentMaterials.isEmpty {
+                        Button {
+                            CubbyGeminiTheme.triggerLightImpactHaptic()
+                            dismissKeyboard()
+                            showRecentMaterialsSheet = true
+                        } label: {
+                            Label("Recent Materials", systemImage: "doc.on.doc")
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel("Recent Materials")
+                        .accessibilityIdentifier("cubby.gemini.recentMaterialsButton")
+                    }
+
                     if store.hasConfiguredAPIKey {
                         Button {
                             CubbyGeminiTheme.triggerLightImpactHaptic()
@@ -148,6 +163,17 @@ public struct GeminiTabView: View {
         .sheet(isPresented: $showThreadsSheet) {
             threadHistorySheet
         }
+        .sheet(isPresented: $showRecentMaterialsSheet, onDismiss: handleRecentMaterialDismissAction) {
+            RecentMaterialsSheet(
+                store: store,
+                canPreview: onPreviewLocalPdf != nil,
+                canPrint: onPrintLocalPdf != nil,
+                onDismissWithAction: { action in
+                    pendingRecentMaterialAction = action
+                    showRecentMaterialsSheet = false
+                }
+            )
+        }
         .sheet(isPresented: $showAPIKeySheet) {
             apiKeyManagementSheet
         }
@@ -169,7 +195,11 @@ public struct GeminiTabView: View {
             dismissKeyboard()
         }
         .task {
-            if !store.isLoaded { await store.load() }
+            if !store.isLoaded {
+                await store.load()
+            } else {
+                await store.refreshRecentMaterials()
+            }
         }
         .task(id: store.isLoaded ? store.modelKeyRevision : nil) {
             if store.isLoaded, store.hasConfiguredAPIKey { await store.refreshModels() }
@@ -273,6 +303,14 @@ public struct GeminiTabView: View {
 
                     Button {
                         dismissKeyboard()
+                        showRecentMaterialsSheet = true
+                    } label: {
+                        Label("Recent Materials", systemImage: "doc.on.doc")
+                    }
+                    .accessibilityIdentifier("cubby.gemini.menu.recentMaterials")
+
+                    Button {
+                        dismissKeyboard()
                         showModels = true
                     } label: {
                         Label("Model · \(store.modelTitle)", systemImage: "sparkles")
@@ -315,6 +353,16 @@ public struct GeminiTabView: View {
                         }
                     }
                     .disabled(!store.canChangeModel)
+                }
+            } else if !store.recentMaterials.isEmpty {
+                Section("Materials") {
+                    Button {
+                        dismissKeyboard()
+                        showRecentMaterialsSheet = true
+                    } label: {
+                        Label("Recent Materials", systemImage: "doc.on.doc")
+                    }
+                    .accessibilityIdentifier("cubby.gemini.menu.recentMaterials")
                 }
             }
 
@@ -947,6 +995,19 @@ public struct GeminiTabView: View {
 
     private var navigationTitleText: String {
         isSheetPresentation ? "Ask Cubby" : "Cubby"
+    }
+
+    private func handleRecentMaterialDismissAction() {
+        guard let action = pendingRecentMaterialAction else { return }
+        pendingRecentMaterialAction = nil
+        switch action {
+        case .preview(let filePath, let title, let filename):
+            onPreviewLocalPdf?(filePath, title, filename)
+        case .printPdf(let filePath, let title):
+            onPrintLocalPdf?(filePath, title)
+        case .openChat(let threadId):
+            Task { _ = await store.requestSelectThread(threadId) }
+        }
     }
 
     func dismissKeyboard() {

@@ -10,7 +10,9 @@ import SwiftUI
 public struct CalendarTabView: View {
     @Bindable public var store: CalendarStore
     @State private var eventDraft: CalendarEventDraft?
-    @State private var isAddTodoSheetPresented = false
+    @State private var todoSheet: CalendarTodoSheetItem?
+    @State private var pendingDeleteTodo: MobileCalendarTodo?
+    @State private var todoDeleteErrorMessage: String?
 
     private let weekdayHeaders = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     private let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
@@ -37,8 +39,49 @@ public struct CalendarTabView: View {
         .sheet(item: $eventDraft) { draft in
             CalendarEventEditor(store: store, draft: draft)
         }
-        .sheet(isPresented: $isAddTodoSheetPresented) {
-            AddTodoSheetView(store: store)
+        .sheet(item: $todoSheet) { item in
+            CalendarTodoEditorSheet(store: store, original: item.todo)
+        }
+        .confirmationDialog(
+            pendingDeleteTodo.map { "Delete “\($0.title)”?" } ?? "Delete Todo?",
+            isPresented: Binding(
+                get: { pendingDeleteTodo != nil },
+                set: { if !$0 { pendingDeleteTodo = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let todo = pendingDeleteTodo {
+                Button("Delete Todo", role: .destructive) {
+                    pendingDeleteTodo = nil
+                    Task {
+                        do {
+                            try await store.deleteTodo(todoId: todo.id)
+                            CubbyTheme.triggerSuccessHaptic()
+                        } catch {
+                            CubbyTheme.triggerErrorHaptic()
+                            todoDeleteErrorMessage = error.localizedDescription
+                        }
+                    }
+                }
+                .accessibilityIdentifier("cubby.calendar.confirmDeleteTodoFromList")
+            }
+        } message: {
+            Text("This action cannot be undone.")
+        }
+        .alert(
+            "Unable to Delete Todo",
+            isPresented: Binding(
+                get: { todoDeleteErrorMessage != nil },
+                set: { if !$0 { todoDeleteErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                todoDeleteErrorMessage = nil
+            }
+        } message: {
+            if let todoDeleteErrorMessage {
+                Text(todoDeleteErrorMessage)
+            }
         }
         .task {
             if store.monthView == nil {
@@ -312,7 +355,7 @@ public struct CalendarTabView: View {
                 Spacer()
 
                 Button {
-                    isAddTodoSheetPresented = true
+                    todoSheet = CalendarTodoSheetItem(todo: nil)
                 } label: {
                     Label("Add Todo", systemImage: "plus.circle.fill")
                         .font(.subheadline.weight(.semibold))
@@ -370,49 +413,90 @@ public struct CalendarTabView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(todo.title), \(todo.isCompleted ? "completed" : "not completed")")
+            .accessibilityIdentifier("cubby.calendar.todoToggle")
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(todo.title)
-                    .font(.body)
-                    .strikethrough(todo.isCompleted)
-                    .foregroundStyle(
-                        todo.isCompleted
-                            ? Color.secondary
-                            : (todo.isOverdue ? Color.red : Color.primary)
-                    )
+            Button {
+                todoSheet = CalendarTodoSheetItem(todo: todo)
+            } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(todo.title)
+                            .font(.body)
+                            .strikethrough(todo.isCompleted)
+                            .foregroundStyle(
+                                todo.isCompleted
+                                    ? Color.secondary
+                                    : (todo.isOverdue ? Color.red : Color.primary)
+                            )
 
-                HStack(spacing: 6) {
-                    if let dueDate = todo.dueDate {
-                        HStack(spacing: 4) {
-                            if todo.isOverdue {
-                                Text("Overdue")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.red, in: Capsule())
+                        if let notes = todo.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !notes.isEmpty
+                        {
+                            Text(notes)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+
+                        if todo.dueDate != nil || (todo.eventTitle?.isEmpty == false) {
+                            HStack(spacing: 6) {
+                                if let dueDate = todo.dueDate {
+                                    HStack(spacing: 4) {
+                                        if todo.isOverdue {
+                                            Text("Overdue")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.red, in: Capsule())
+                                        }
+                                        Text(CubbyISODate.readableDateLabel(from: dueDate))
+                                            .font(.caption)
+                                            .monospacedDigit()
+                                            .foregroundStyle(todo.isOverdue ? Color.red : Color.secondary)
+                                    }
+                                }
+
+                                if let eventTitle = todo.eventTitle, !eventTitle.isEmpty {
+                                    Label(eventTitle, systemImage: "calendar")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(CubbyTheme.emerald)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(CubbyTheme.emerald.opacity(0.12), in: Capsule())
+                                        .lineLimit(1)
+                                }
                             }
-                            Text(CubbyISODate.readableDateLabel(from: dueDate))
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(todo.isOverdue ? Color.red : Color.secondary)
                         }
                     }
+                    .padding(.vertical, 10)
 
-                    if let eventTitle = todo.eventTitle, !eventTitle.isEmpty {
-                        Label(eventTitle, systemImage: "calendar")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(CubbyTheme.emerald)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(CubbyTheme.emerald.opacity(0.12), in: Capsule())
-                            .lineLimit(1)
-                    }
+                    Spacer(minLength: 0)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .multilineTextAlignment(.leading)
+            .accessibilityHint("Edit todo")
+            .accessibilityIdentifier("cubby.calendar.todoRow")
+            .contextMenu {
+                Button {
+                    todoSheet = CalendarTodoSheetItem(todo: todo)
+                } label: {
+                    Label("Edit Todo", systemImage: "pencil")
+                }
+                Button(role: .destructive) {
+                    pendingDeleteTodo = todo
+                } label: {
+                    Label("Delete Todo", systemImage: "trash")
                 }
             }
-            .padding(.vertical, 10)
-
-            Spacer(minLength: 0)
         }
         .padding(.trailing, 14)
     }
@@ -437,19 +521,57 @@ public struct CalendarTabView: View {
     }
 }
 
-// MARK: - Add Todo Sheet
+// MARK: - Create / Edit Todo Sheet
 
-private struct AddTodoSheetView: View {
+private struct CalendarTodoSheetItem: Identifiable {
+    let id = UUID()
+    let todo: MobileCalendarTodo?
+}
+
+private struct CalendarTodoEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     let store: CalendarStore
+    let original: MobileCalendarTodo?
 
-    @State private var title = ""
-    @State private var notes = ""
-    @State private var includeDueDate = false
-    @State private var dueDate = Date()
+    @State private var title: String
+    @State private var notes: String
+    @State private var includeDueDate: Bool
+    @State private var dueDate: Date
     @State private var selectedEventId: String?
+    @State private var confirmingDelete = false
     @State private var errorMessage: String?
     @State private var isSaving = false
+
+    init(store: CalendarStore, original: MobileCalendarTodo?) {
+        self.store = store
+        self.original = original
+        _title = State(initialValue: original?.title ?? "")
+        _notes = State(initialValue: original?.notes ?? "")
+        _includeDueDate = State(initialValue: original?.dueDate != nil)
+        let seedDate = original?.dueDate
+            .flatMap { CubbyISODate.date(from: $0) }
+            ?? CubbyISODate.date(from: store.newEventDate)
+            ?? Date()
+        _dueDate = State(initialValue: seedDate)
+        _selectedEventId = State(initialValue: original?.eventId)
+    }
+
+    private var trimmedTitle: String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var hasEventPickerOptions: Bool {
+        !store.allMonthEvents.isEmpty || original?.eventId != nil
+    }
+
+    private var linkedEventOutsideCurrentMonth: (id: String, title: String)? {
+        guard let eventId = original?.eventId,
+              !store.allMonthEvents.contains(where: { $0.id == eventId })
+        else {
+            return nil
+        }
+        return (eventId, original?.eventTitle ?? "Linked Event")
+    }
 
     var body: some View {
         NavigationStack {
@@ -457,28 +579,59 @@ private struct AddTodoSheetView: View {
                 Section("Todo") {
                     TextField("What needs to be done?", text: $title)
                         .frame(minHeight: 44)
+                        .accessibilityIdentifier("cubby.calendar.todoTitle")
                     TextField("Notes (optional)", text: $notes, axis: .vertical)
                         .lineLimit(2 ... 4)
+                        .accessibilityIdentifier("cubby.calendar.todoNotes")
                 }
 
                 Section("Schedule") {
                     Toggle("Due Date", isOn: $includeDueDate)
                         .tint(CubbyTheme.emerald)
                         .frame(minHeight: 44)
+                        .accessibilityIdentifier("cubby.calendar.todoDueDateToggle")
                     if includeDueDate {
                         DatePicker(
                             "Date",
                             selection: $dueDate,
                             displayedComponents: .date
                         )
+                        .accessibilityIdentifier("cubby.calendar.todoDueDatePicker")
                     }
 
-                    if !store.allMonthEvents.isEmpty {
+                    if hasEventPickerOptions {
                         Picker("Linked Calendar Event", selection: $selectedEventId) {
                             Text("None").tag(Optional<String>.none)
+                            if let external = linkedEventOutsideCurrentMonth {
+                                Text(external.title).tag(Optional(external.id))
+                            }
                             ForEach(store.allMonthEvents, id: \.id) { event in
                                 Text(event.title).tag(Optional(event.id))
                             }
+                        }
+                        .accessibilityIdentifier("cubby.calendar.todoEventPicker")
+                    }
+                }
+
+                if let todo = original {
+                    Section {
+                        Button("Delete Todo", role: .destructive) {
+                            confirmingDelete = true
+                        }
+                        .accessibilityIdentifier("cubby.calendar.deleteTodo")
+                        .confirmationDialog(
+                            "Delete “\(todo.title)”?",
+                            isPresented: $confirmingDelete,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Delete Todo", role: .destructive) {
+                                perform {
+                                    try await store.deleteTodo(todoId: todo.id)
+                                }
+                            }
+                            .accessibilityIdentifier("cubby.calendar.confirmDeleteTodo")
+                        } message: {
+                            Text("This action cannot be undone.")
                         }
                     }
                 }
@@ -491,7 +644,8 @@ private struct AddTodoSheetView: View {
                     }
                 }
             }
-            .navigationTitle("New Todo")
+            .environment(\.timeZone, .gmt)
+            .navigationTitle(original == nil ? "New Todo" : "Edit Todo")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -500,29 +654,52 @@ private struct AddTodoSheetView: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        isSaving = true
-                        let dueISO = includeDueDate ? CubbyISODate.todayISO(now: dueDate) : nil
-                        Task {
-                            defer { isSaving = false }
-                            do {
+                    Button(original == nil ? "Add" : "Save") {
+                        let dueISO = includeDueDate
+                            ? CubbyISODate.todayISO(now: dueDate, timeZone: .gmt)
+                            : nil
+                        perform {
+                            if let original {
+                                _ = try await store.updateTodo(
+                                    todoId: original.id,
+                                    title: title,
+                                    notes: notes,
+                                    dueDate: dueISO,
+                                    eventId: selectedEventId
+                                )
+                            } else {
                                 _ = try await store.createTodo(
                                     title: title,
                                     notes: notes,
                                     dueDate: dueISO,
                                     eventId: selectedEventId
                                 )
-                                CubbyTheme.triggerSuccessHaptic()
-                                dismiss()
-                            } catch {
-                                errorMessage = error.localizedDescription
                             }
                         }
                     }
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+                    .disabled(trimmedTitle.isEmpty || isSaving)
+                    .accessibilityIdentifier("cubby.calendar.saveTodo")
                 }
             }
         }
+        .disabled(isSaving)
+        .interactiveDismissDisabled(isSaving)
         .tint(CubbyTheme.emerald)
+    }
+
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !isSaving else { return }
+        isSaving = true
+        errorMessage = nil
+        Task {
+            defer { isSaving = false }
+            do {
+                try await action()
+                CubbyTheme.triggerSuccessHaptic()
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 }

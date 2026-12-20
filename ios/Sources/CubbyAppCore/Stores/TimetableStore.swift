@@ -9,9 +9,12 @@ import os
 @Observable
 public final class TimetableStore {
     public private(set) var todayView: TodayView?
+    public private(set) var dayPrepChecklist: PrepChecklistView?
     public private(set) var selectedDateISO: String?
     public private(set) var isLoading = false
     public private(set) var errorMessage: String?
+    public private(set) var pendingPrepAssetIds: Set<String> = []
+    public private(set) var prepErrorMessage: String?
 
     var morningPropsExpanded = false
 
@@ -37,8 +40,11 @@ public final class TimetableStore {
         loadGeneration &+= 1
         morningPropsExpanded = false
         todayView = nil
+        dayPrepChecklist = nil
         selectedDateISO = defaultTodayOverride
         errorMessage = nil
+        pendingPrepAssetIds = []
+        prepErrorMessage = nil
     }
 
     public var activeDateISO: String {
@@ -49,9 +55,54 @@ public final class TimetableStore {
         defaultTodayOverride ?? CubbyISODate.todayISO()
     }
 
+    public var tomorrowISO: String {
+        TomorrowPreviewPlanner.tomorrowISO(from: effectiveTodayISO)
+    }
+
+    public var tomorrowCrossesWeekBoundary: Bool {
+        TomorrowPreviewPlanner.crossesWeekBoundary(todayISO: effectiveTodayISO, targetISO: tomorrowISO)
+    }
+
     public var isViewingToday: Bool {
         guard let todayView else { return true }
         return todayView.date == effectiveTodayISO
+    }
+
+    public var isViewingTomorrow: Bool {
+        guard let todayView else { return false }
+        return TomorrowPreviewPlanner.isViewingTomorrow(
+            activeDateISO: todayView.date,
+            todayISO: effectiveTodayISO
+        )
+    }
+
+    public var orderedSlotsForActiveDay: [MobileTodaySlot] {
+        guard let todayView else { return [] }
+        return TomorrowPreviewPlanner.orderedSlots(from: todayView)
+    }
+
+    public var requiredPropsForActiveDay: [MobileMorningProp] {
+        guard let todayView else { return [] }
+        return TomorrowPreviewPlanner.requiredProps(from: todayView)
+    }
+
+    /// Outstanding **Prep Steps** scoped to the active day's scheduled **Assets**, guarded so
+    /// stale checklists from a different **Timetable Week** are never displayed.
+    public var outstandingPrepItemsForActiveDay: [MobilePrepChecklistItem] {
+        guard let todayView,
+              let checklist = dayPrepChecklist,
+              checklist.weekStartDate == todayView.weekStartDate
+        else {
+            return []
+        }
+        return TomorrowPreviewPlanner.outstandingPrepItems(
+            from: checklist,
+            forWeekday: todayView.weekday
+        )
+    }
+
+    public var outstandingPrepStepCountForActiveDay: Int {
+        TomorrowPreviewPlanner.outstandingPrepStepCount(in: outstandingPrepItemsForActiveDay)
     }
 
     public var isScheduledTeachingDay: Bool {
@@ -89,8 +140,36 @@ public final class TimetableStore {
         do {
             let loaded = try await client.today(dateOverride: targetDate)
             guard generation == loadGeneration else { return }
-            if todayView?.date != loaded.date { morningPropsExpanded = false }
+            let viewingTomorrow = TomorrowPreviewPlanner.isViewingTomorrow(
+                activeDateISO: loaded.date,
+                todayISO: effectiveTodayISO
+            )
+            if todayView?.date != loaded.date {
+                morningPropsExpanded = viewingTomorrow
+            }
             todayView = loaded
+            prepErrorMessage = nil
+
+            if viewingTomorrow {
+                do {
+                    let loadedChecklist = try await client.prepChecklist(
+                        weekDate: loaded.weekStartDate,
+                        todayOverride: defaultTodayOverride
+                    )
+                    guard generation == loadGeneration else { return }
+                    dayPrepChecklist = loadedChecklist
+                } catch {
+                    guard generation == loadGeneration else { return }
+                    CubbyLog.ui.error(
+                        "TimetableStore failed loading week prep checklist: \(error.localizedDescription, privacy: .public)"
+                    )
+                    dayPrepChecklist = nil
+                    prepErrorMessage = error.localizedDescription
+                }
+            } else {
+                dayPrepChecklist = nil
+            }
+
             isLoading = false
         } catch {
             guard generation == loadGeneration else { return }
@@ -118,6 +197,61 @@ public final class TimetableStore {
             await jumpToToday()
         } else {
             await selectDate(shifted)
+        }
+    }
+
+    /// Jumps straight to tomorrow's date, rolling across week boundaries into the next
+    /// **Timetable Week** when today is Sunday.
+    public func jumpToTomorrowPreview() async {
+        let target = tomorrowISO
+        CubbyLog.ui.info("Jumping Timetable to Tomorrow preview date=\(target, privacy: .public)")
+        await selectDate(target)
+    }
+
+    /// Toggles a **Prep Step** for an **Asset** in the active day's **Timetable Week**, updating
+    /// both the day's prep checklist and the `TodayView` slot readiness indicators.
+    @discardableResult
+    public func togglePrepStepForActiveDay(assetId: String, step: String) async -> Bool {
+        guard let todayView,
+              let checklist = dayPrepChecklist,
+              checklist.weekStartDate == todayView.weekStartDate
+        else {
+            return false
+        }
+        guard !pendingPrepAssetIds.contains(assetId) else { return false }
+        pendingPrepAssetIds.insert(assetId)
+        defer { pendingPrepAssetIds.remove(assetId) }
+        prepErrorMessage = nil
+
+        let targetDate = todayView.date
+        let startGeneration = loadGeneration
+        do {
+            let updatedChecklist = try await client.togglePrepStep(
+                weekStartDate: checklist.weekStartDate,
+                assetId: assetId,
+                step: step
+            )
+            if loadGeneration == startGeneration,
+               self.todayView?.weekStartDate == updatedChecklist.weekStartDate
+            {
+                dayPrepChecklist = updatedChecklist
+            }
+            if let refreshedToday = try? await client.today(dateOverride: targetDate),
+               loadGeneration == startGeneration,
+               self.todayView?.date == targetDate
+            {
+                self.todayView = refreshedToday
+            }
+            onVaultDidMutate?()
+            return true
+        } catch {
+            CubbyLog.ui.error(
+                "TimetableStore failed toggling prep step assetId=\(assetId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            if loadGeneration == startGeneration {
+                prepErrorMessage = error.localizedDescription
+            }
+            return false
         }
     }
 

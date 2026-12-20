@@ -23,6 +23,7 @@ use crate::vault::{
     ExportSemesterPhotoReportsResult, FaceCachePurgeResult, FaceDismissal, FaceRejection,
     FileInboxItemsInput, FileInboxItemsResult, ForgetFaceDataResult, HideTimetableWeekRowInput,
     ImportAssetsResult, ImportClassroomPhotosResult, ImportFileAssetsInput, InboxIntakeResult,
+    IncomingDuplicateCheckItem,
     LearningDomain, LegacyImportInput, LegacyImportPreview, LegacyImportResult, LessonDetail,
     LessonRecentReflections, LessonRecentReflectionsInput, LessonReflection,
     LessonSummary, ListAssetsInput, ListCalendarTodosFilter, ListLessonReflectionsFilter,
@@ -34,7 +35,8 @@ use crate::vault::{
     PruneSemesterPhotosResult,
     PruneSemesterPreview, PruneSemesterScope, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
     ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReportSection, ResolvePrintBatchInput,
-    ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, SaveScheduleTemplateInput,
+    ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, ReuseExistingAssetInput,
+    ReuseExistingAssetResult, SaveScheduleTemplateInput,
     ScheduleTemplate, SelectPhotoForReportInput, SelectPhotoForReportOutcome, Semester,
     SemesterPhotoReportsOverview, SemesterPhotoReportsOverviewInput, SetCalendarTodoCompletedInput,
     SetTimetableDayOffInput, SetTimetableWeekNoteInput, SetWeekAssetPrepStepInput,
@@ -144,6 +146,10 @@ pub enum VaultQuery {
     #[serde(rename_all = "camelCase")]
     ListAssetLessons {
         asset_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CheckFileDuplicates {
+        source_paths: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     ListAssetGroups {
@@ -316,6 +322,10 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     ListAssetLessons {
         data: Vec<LessonSummary>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CheckFileDuplicates {
+        data: Vec<IncomingDuplicateCheckItem>,
     },
     #[serde(rename_all = "camelCase")]
     ListAssetGroups {
@@ -681,6 +691,10 @@ pub enum VaultMutation {
     #[serde(rename_all = "camelCase")]
     TrashInboxItems {
         relative_paths: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReuseExistingAsset {
+        input: ReuseExistingAssetInput,
     },
 
     // Timetable (16)
@@ -1364,6 +1378,10 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     TrashInboxItems {
         data: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReuseExistingAsset {
+        data: ReuseExistingAssetResult,
     },
 
     // Timetable (16)

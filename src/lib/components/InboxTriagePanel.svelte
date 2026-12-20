@@ -1,7 +1,12 @@
 <script lang="ts">
-  import { FolderInput, Send, Trash2 } from 'lucide-svelte';
+  import { AlertTriangle, CheckCircle2, ExternalLink, Folder, FolderInput, Send, Trash2 } from 'lucide-svelte';
   import { useInboxStore, useVaultStore } from '$lib/context/appContext';
   import type { InboxItem } from '$lib/types';
+  import {
+    buildDuplicateLocationSummary,
+    getPrimaryDuplicateMatch,
+    isGroupConflictForTarget,
+  } from '$lib/utils/duplicateDetection';
   import InboxClassificationFields, {
     NEW_GROUP_SENTINEL,
   } from './InboxClassificationFields.svelte';
@@ -32,6 +37,26 @@
   const isCreatingNewGroup = $derived(selectedGroupChoice === NEW_GROUP_SENTINEL);
   const existingGroupId = $derived(isAddingToExistingGroup ? selectedGroupChoice : null);
   const trimmedNewGroupTitle = $derived(isCreatingNewGroup ? newGroupTitle.trim() : '');
+
+  const primaryDuplicate = $derived(getPrimaryDuplicateMatch(item.duplicateMatches));
+  const themesById = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const theme of vaultStore.themes) {
+      map.set(theme.id, theme.name);
+    }
+    return map;
+  });
+  const duplicateSummary = $derived(
+    primaryDuplicate ? buildDuplicateLocationSummary(primaryDuplicate, themesById) : null
+  );
+  const hasGroupConflict = $derived(
+    primaryDuplicate
+      ? isCreatingNewGroup
+        ? Boolean(primaryDuplicate.groupId)
+        : isGroupConflictForTarget(primaryDuplicate, existingGroupId)
+      : false
+  );
+  const missingNewGroupTitle = $derived(isCreatingNewGroup && trimmedNewGroupTitle.length === 0);
 
   const canFile = $derived.by(() => {
     if (inbox.isTriaging) {
@@ -135,6 +160,44 @@
     await inbox.trashItems([item.relativePath]);
   }
 
+  async function handleReuseExisting(allowMoveFromGroup = false) {
+    if (inbox.isTriaging || !primaryDuplicate) {
+      return;
+    }
+    const shouldCreateGroup = isCreatingNewGroup && (!hasGroupConflict || allowMoveFromGroup);
+    if (shouldCreateGroup && trimmedNewGroupTitle.length === 0) {
+      return;
+    }
+    await inbox.reuseExistingItem(
+      {
+        assetId: primaryDuplicate.assetId,
+        lessonId: selectedLessonId || undefined,
+        themeIds: isAddingToExistingGroup || shouldCreateGroup ? [] : selectedThemeIds,
+        tagNames: isAddingToExistingGroup || shouldCreateGroup ? [] : selectedTagNames,
+        groupId:
+          !shouldCreateGroup && existingGroupId && (!hasGroupConflict || allowMoveFromGroup)
+            ? existingGroupId
+            : undefined,
+        allowMoveFromGroup,
+        inboxRelativePath: item.relativePath,
+      },
+      shouldCreateGroup
+        ? {
+            createGroup: {
+              title: trimmedNewGroupTitle,
+              themeIds: selectedThemeIds,
+              tagNames: selectedTagNames,
+            },
+          }
+        : undefined
+    );
+  }
+
+  async function handleOpenExistingAsset(assetId: string) {
+    await vaultStore.selectNav({ kind: 'all' });
+    await vaultStore.inspector.openById(assetId);
+  }
+
   function handleWindowKeydown(event: KeyboardEvent) {
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       if (canFile) {
@@ -152,6 +215,102 @@
   class="shrink-0 border-t border-slate-200 bg-white px-6 py-4 shadow-[0_-2px_10px_rgba(15,23,42,0.04)]"
 >
   <div class="mx-auto flex max-w-4xl flex-col gap-3">
+    {#if primaryDuplicate && duplicateSummary}
+      <div
+        data-testid="inbox-duplicate-banner"
+        class="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-950"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="flex min-w-0 flex-1 items-start gap-2">
+            <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-semibold">Already in Vault: {primaryDuplicate.title}</span>
+                {#if duplicateSummary.alreadyMade}
+                  <span
+                    class="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
+                  >
+                    <CheckCircle2 class="h-3 w-3" />
+                    Already Made
+                  </span>
+                {/if}
+              </div>
+              <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-amber-900/80">
+                {#if duplicateSummary.groupLabel}
+                  <span class="inline-flex items-center gap-1">
+                    <Folder class="h-3 w-3 text-amber-600" />
+                    Asset Group: {duplicateSummary.groupLabel}
+                  </span>
+                {/if}
+                {#if duplicateSummary.themeLabels.length > 0}
+                  <span>Themes: {duplicateSummary.themeLabels.join(', ')}</span>
+                {/if}
+                {#if duplicateSummary.tagLabels.length > 0}
+                  <span>Tags: {duplicateSummary.tagLabels.join(', ')}</span>
+                {/if}
+                {#if duplicateSummary.lessonLabels.length > 0}
+                  <span>Lessons: {duplicateSummary.lessonLabels.join(', ')}</span>
+                {/if}
+              </div>
+              {#if hasGroupConflict && duplicateSummary.groupLabel}
+                <p class="mt-1 text-[11px] font-medium text-amber-900">
+                  Currently in Asset Group: {duplicateSummary.groupLabel}. Choose whether to keep it there or move it to the selected group.
+                </p>
+              {/if}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onclick={() => void handleOpenExistingAsset(primaryDuplicate.assetId)}
+            class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100/60"
+          >
+            <ExternalLink class="h-3 w-3" />
+            <span>Open existing Asset</span>
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 pl-6">
+          {#if hasGroupConflict}
+            <button
+              type="button"
+              disabled={inbox.isTriaging}
+              onclick={() => void handleReuseExisting(false)}
+              class="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-amber-700 disabled:opacity-50"
+            >
+              <span>Keep in current group & trash Inbox file</span>
+            </button>
+            <button
+              type="button"
+              disabled={inbox.isTriaging || missingNewGroupTitle}
+              onclick={() => void handleReuseExisting(true)}
+              class="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100/60 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>Move to this group & trash Inbox file</span>
+            </button>
+          {:else}
+            <button
+              type="button"
+              disabled={inbox.isTriaging || missingNewGroupTitle}
+              onclick={() => void handleReuseExisting(false)}
+              class="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>Use existing & trash Inbox file</span>
+            </button>
+          {/if}
+
+          <button
+            type="button"
+            disabled={!canFile}
+            onclick={() => void handleFileAndNext()}
+            class="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100/60 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <span>File as new copy anyway</span>
+          </button>
+        </div>
+      </div>
+    {/if}
+
     <InboxClassificationFields
       mode="single"
       bind:selectedThemeIds

@@ -357,6 +357,34 @@ public final class CalendarStore {
         return created
     }
 
+    @discardableResult
+    public func updateTodo(
+        todoId: String,
+        title: String,
+        notes: String? = nil,
+        dueDate: String? = nil,
+        eventId: String? = nil
+    ) async throws -> MobileCalendarTodo {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNotes = notes?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedNotes = (trimmedNotes?.isEmpty == false) ? trimmedNotes : nil
+        let updated = try await client.updateCalendarTodo(
+            UpdateMobileTodoInput(
+                id: todoId,
+                title: trimmedTitle,
+                notes: normalizedNotes,
+                clearNotes: normalizedNotes == nil,
+                dueDate: dueDate,
+                clearDueDate: dueDate == nil,
+                eventId: eventId,
+                clearEventId: eventId == nil
+            )
+        )
+        await load(year: displayedYear, month: displayedMonth)
+        onVaultDidMutate?()
+        return updated
+    }
+
     public func deleteTodo(todoId: String) async throws {
         try await client.deleteCalendarTodo(todoId: todoId)
         await load(year: displayedYear, month: displayedMonth)

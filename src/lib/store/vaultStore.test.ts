@@ -2725,8 +2725,10 @@ describe('VaultStore', () => {
 
     const file1 = await ctx.createFixtureFile('toast-scope/song1.mp3', { content: 'audio-1' });
     const file2 = await ctx.createFixtureFile('toast-scope/song2.mp3', { content: 'audio-2' });
+    const file2b = await ctx.createFixtureFile('toast-scope/song2b.mp3', { content: 'audio-2b' });
     const file3 = await ctx.createFixtureFile('toast-scope/song3.mp3', { content: 'audio-3' });
     const file4 = await ctx.createFixtureFile('toast-scope/song4.mp3', { content: 'audio-4' });
+    const file5 = await ctx.createFixtureFile('toast-scope/song5.mp3', { content: 'audio-5' });
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
@@ -2796,12 +2798,12 @@ describe('VaultStore', () => {
     // Trashing originals clears pendingTrashOriginals and trashes the staged file
     await store.import.importFiles({
       lessonId: null,
-      sourcePaths: [file2],
+      sourcePaths: [file2b],
       moveOriginals: false,
     });
     expect(await store.import.trashPendingOriginals()).toBe(true);
     expect(store.import.pendingTrashOriginals).toBeNull();
-    expect(await ctx.trashedPaths()).toEqual([file2]);
+    expect(await ctx.trashedPaths()).toEqual([file2b]);
 
     // Subsequent move import clears pendingTrashOriginals and sets moveNotice
     await store.import.importFiles({
@@ -2821,7 +2823,7 @@ describe('VaultStore', () => {
     // Vault switch resets pendingTrashOriginals and moveNotice
     await store.import.importFiles({
       lessonId: null,
-      sourcePaths: [file3],
+      sourcePaths: [file5],
       moveOriginals: false,
     });
     expect(store.import.pendingTrashOriginals).not.toBeNull();

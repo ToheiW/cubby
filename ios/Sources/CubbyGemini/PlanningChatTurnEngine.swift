@@ -177,6 +177,7 @@ protocol PlanningChatTurnHost: AnyObject {
     func clearBannerIfMatching(requestId: String)
     func notifyVaultDidMutate()
     func triggerResumeReload() async
+    func refreshRecentMaterials() async
 }
 
 /// Deep `@MainActor` turn execution & recovery engine for Planning Chat (`ADR-0016`, `ADR-0018`, `ADR-0021`).
@@ -1702,6 +1703,8 @@ final class PlanningChatTurnEngine {
                 guard self.isCurrentTurn(generation) else { return }
 
                 host.previewsByMaterialId[updatedMaterial.id] = updatedMaterial
+                await host.refreshRecentMaterials()
+                guard self.isCurrentTurn(generation) else { return }
                 self.updateRunningTurn(generation: generation) {
                     $0.createdPreviewTitle = newVersion.title
                     $0.createdPreviewMaterialId = updatedMaterial.id

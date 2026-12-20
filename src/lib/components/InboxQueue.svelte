@@ -266,8 +266,18 @@
                     {/if}
                     <span class="truncate" title={item.filename}>{item.filename}</span>
                   </span>
-                  <span class="shrink-0 text-[11px] font-normal text-slate-400">
-                    {formatBytes(item.sizeBytes)}
+                  <span class="flex shrink-0 items-center gap-1.5">
+                    {#if item.duplicateMatches && item.duplicateMatches.length > 0}
+                      <span
+                        data-testid="inbox-duplicate-pill"
+                        class="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                      >
+                        Duplicate
+                      </span>
+                    {/if}
+                    <span class="text-[11px] font-normal text-slate-400">
+                      {formatBytes(item.sizeBytes)}
+                    </span>
                   </span>
                 </button>
               </li>

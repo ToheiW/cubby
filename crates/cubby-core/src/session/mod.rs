@@ -223,6 +223,9 @@ impl VaultSession {
             VaultQuery::ListAssetLessons { asset_id } => self
                 .with_vault(|vault| vault.list_asset_lessons(&asset_id))
                 .map(|data| VaultQueryReply::ListAssetLessons { data }),
+            VaultQuery::CheckFileDuplicates { source_paths } => self
+                .with_vault_mut(|vault| vault.check_file_duplicates(&source_paths))
+                .map(|data| VaultQueryReply::CheckFileDuplicates { data }),
             VaultQuery::ListAssetGroups { input } => self
                 .with_vault(|vault| vault.list_asset_groups(input))
                 .map(|data| VaultQueryReply::ListAssetGroups { data }),
@@ -538,6 +541,9 @@ impl VaultSession {
             VaultMutation::TrashInboxItems { relative_paths } => self
                 .with_vault(|vault| vault.trash_inbox_items(&relative_paths))
                 .map(|data| VaultMutationReply::TrashInboxItems { data }),
+            VaultMutation::ReuseExistingAsset { input } => self
+                .with_vault_mut(|vault| vault.reuse_existing_asset(input))
+                .map(|data| VaultMutationReply::ReuseExistingAsset { data }),
 
             VaultMutation::SaveScheduleTemplate { input } => self
                 .with_vault_mut(|vault| vault.save_schedule_template(input))

@@ -188,7 +188,7 @@ fn validate_ungrouped_assets_in_tx(
     Ok(())
 }
 
-fn attach_assets_to_group_in_tx(
+pub(in crate::vault) fn attach_assets_to_group_in_tx(
     tx: &rusqlite::Transaction<'_>,
     group_id: &str,
     asset_ids: &[String],

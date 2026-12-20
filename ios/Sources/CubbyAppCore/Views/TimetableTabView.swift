@@ -113,7 +113,73 @@ public struct TimetableTabView: View {
             )
             .padding(.horizontal, 16)
             .padding(.top, isStripCollapsed ? 2 : 4)
-            .padding(.bottom, isStripCollapsed ? 8 : 10)
+            .padding(.bottom, showsNavigationTitle ? (isStripCollapsed ? 8 : 10) : 4)
+
+            if !showsNavigationTitle {
+                HStack(spacing: 8) {
+                    if store.isViewingTomorrow {
+                        Label("Previewing Tomorrow", systemImage: "sunrise.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CubbyTheme.previewAccentEmphasis)
+                    } else if !store.isViewingToday {
+                        Text("Previewing \(today.dayName)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CubbyTheme.previewAccentEmphasis)
+                    } else {
+                        Text("Up next: \(CubbyISODate.readableDateLabel(from: store.tomorrowISO))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if store.isViewingToday {
+                        Button {
+                            CubbyTheme.triggerSelectionHaptic()
+                            Task { await store.jumpToTomorrowPreview() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("Tomorrow")
+                                Image(systemName: "arrow.right")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CubbyTheme.previewAccentEmphasis)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(CubbyTheme.previewAccent.opacity(0.14), in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Preview Tomorrow")
+                        .accessibilityIdentifier("cubby.timetable.tomorrowButton")
+                    } else {
+                        Button {
+                            CubbyTheme.triggerSelectionHaptic()
+                            Task { await store.jumpToToday() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.caption2.weight(.bold))
+                                Text("Today")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CubbyTheme.emerald)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(CubbyTheme.emerald.opacity(0.12), in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Back to Today")
+                        .accessibilityIdentifier("cubby.timetable.todayButton")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 4)
+            }
 
             Divider()
         }
@@ -153,6 +219,21 @@ public struct TimetableTabView: View {
                 .frame(minHeight: 44)
                 .background(CubbyTheme.emerald.opacity(0.12), in: Capsule())
                 .buttonStyle(.plain)
+                .accessibilityLabel("Back to Today")
+                .accessibilityIdentifier("cubby.timetable.todayButton")
+            } else {
+                Button("Tomorrow") {
+                    CubbyTheme.triggerSelectionHaptic()
+                    Task { await store.jumpToTomorrowPreview() }
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(CubbyTheme.previewAccentEmphasis)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(CubbyTheme.previewAccent.opacity(0.14), in: Capsule())
+                .buttonStyle(.plain)
+                .accessibilityLabel("Preview Tomorrow")
+                .accessibilityIdentifier("cubby.timetable.tomorrowButton")
             }
 
             Button {
@@ -330,16 +411,29 @@ public struct TimetableTabView: View {
                 }
             }
 
-            Button {
-                CubbyTheme.triggerLightImpactHaptic()
-                Task { await store.jumpToMondayPreview() }
-            } label: {
-                Label("Preview Monday", systemImage: "arrow.right.circle")
+            if let nextTeachingDate = TomorrowPreviewPlanner.nextTeachingDayDate(for: today) {
+                let nextDayName = today.weekReadinessStrip
+                    .first(where: { $0.date == nextTeachingDate })?.dayName
+                    ?? CubbyISODate.parse(nextTeachingDate).map {
+                        CubbyISODate.fullWeekdayLabel(
+                            for: UInt8(CubbyISODate.isoWeekday(year: $0.year, month: $0.month, day: $0.day))
+                        )
+                    }
+                    ?? "Monday"
+                Button {
+                    CubbyTheme.triggerLightImpactHaptic()
+                    Task { await store.selectDate(nextTeachingDate) }
+                } label: {
+                    Label(
+                        "Preview \(nextDayName) (\(CubbyISODate.readableDateLabel(from: nextTeachingDate)))",
+                        systemImage: "arrow.right.circle"
+                    )
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .tint(CubbyTheme.emerald)
             }
-            .buttonStyle(.bordered)
-            .tint(CubbyTheme.emerald)
         }
         .padding(16)
         .background(
@@ -444,8 +538,15 @@ public struct TimetableTabView: View {
             if !today.calendarEvents.isEmpty {
                 todayEventsSection(events: today.calendarEvents, today: today)
             }
-            if !today.morningProps.isEmpty {
-                morningPropsSection(props: today.morningProps, expanded: store.morningPropsExpanded, today: today)
+            let requiredProps = store.requiredPropsForActiveDay
+            if !requiredProps.isEmpty {
+                morningPropsSection(props: requiredProps, expanded: store.morningPropsExpanded, today: today)
+            }
+            if store.isViewingTomorrow {
+                tomorrowPrepSection(
+                    items: store.outstandingPrepItemsForActiveDay,
+                    today: today
+                )
             }
             if live {
                 fullSlotsSection("Later today", slots: day.later, today: today)
@@ -644,6 +745,150 @@ public struct TimetableTabView: View {
         )
     }
 
+    // MARK: - Tomorrow Outstanding Prep Steps
+
+    @ViewBuilder
+    private func tomorrowPrepSection(
+        items: [MobilePrepChecklistItem],
+        today: TodayView
+    ) -> some View {
+        let stepCount = TomorrowPreviewPlanner.outstandingPrepStepCount(in: items)
+        if !items.isEmpty || store.prepErrorMessage != nil {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("\(today.dayName) Prep Steps")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(dayAccentEmphasis)
+                        .textCase(.uppercase)
+                        .accessibilityAddTraits(.isHeader)
+
+                    if stepCount > 0 {
+                        Text("\(stepCount) left")
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(dayAccentEmphasis)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(dayAccent.opacity(0.14), in: Capsule())
+                    }
+
+                    Spacer()
+                }
+
+                if let prepError = store.prepErrorMessage {
+                    Text(prepError)
+                        .font(.footnote)
+                        .foregroundStyle(CubbyTheme.warning)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(CubbyTheme.warningTint)
+                        )
+                }
+
+                if !items.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.assetId) { index, item in
+                            tomorrowPrepRow(item: item, weekday: today.weekday)
+                            if index < items.count - 1 {
+                                Divider()
+                                    .padding(.leading, 14)
+                            }
+                        }
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(CubbyTheme.secondaryGroupedBackground)
+                    )
+                }
+            }
+            .accessibilityIdentifier("cubby.timetable.tomorrowPrepSection")
+        }
+    }
+
+    private func tomorrowPrepRow(
+        item: MobilePrepChecklistItem,
+        weekday: UInt8
+    ) -> some View {
+        let isMutating = store.pendingPrepAssetIds.contains(item.assetId)
+        let pendingSteps = item.steps.filter { !$0.isCompleted && !$0.satisfiedByAlreadyMade }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Button {
+                CubbyTheme.triggerLightImpactHaptic()
+                environment.presentedAssetId = item.assetId
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: CubbyTheme.symbolName(for: item.kind))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+
+                        Text(item.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        Spacer(minLength: 4)
+                    }
+
+                    if let context = TomorrowPreviewPlanner.prepContextLabel(for: item, weekday: weekday) {
+                        Text(context)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            PrepStepFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                ForEach(pendingSteps, id: \.step) { stepState in
+                    Button {
+                        Task {
+                            let succeeded = await store.togglePrepStepForActiveDay(
+                                assetId: item.assetId,
+                                step: stepState.step
+                            )
+                            if succeeded {
+                                CubbyTheme.triggerLightImpactHaptic()
+                            } else {
+                                CubbyTheme.triggerErrorHaptic()
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "circle")
+                                .font(.subheadline)
+                            Text(stepState.label)
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 40)
+                        .background(Capsule().fill(CubbyTheme.groupedBackground))
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(CubbyTheme.separator.opacity(0.6), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isMutating)
+                    .accessibilityLabel("Mark \(stepState.label) complete for \(item.title)")
+                    .accessibilityIdentifier("cubby.timetable.tomorrowPrep.\(item.assetId).\(stepState.step)")
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
     // MARK: - Chronological Slots
 
     private func slotsSection(today: TodayView) -> some View {
@@ -652,6 +897,7 @@ public struct TimetableTabView: View {
             dayName: today.dayName,
             isViewingToday: store.isViewingToday
         )
+        let orderedSlots = store.orderedSlotsForActiveDay
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(heading)
@@ -668,7 +914,7 @@ public struct TimetableTabView: View {
                 }
             }
 
-            if today.slots.isEmpty {
+            if orderedSlots.isEmpty {
                 ContentUnavailableView(
                     "No Slots Scheduled",
                     systemImage: "calendar.day.timeline.left",
@@ -685,7 +931,7 @@ public struct TimetableTabView: View {
                         .fill(CubbyTheme.secondaryGroupedBackground)
                 )
             } else {
-                ForEach(today.slots, id: \.weekRowId) { slot in
+                ForEach(orderedSlots, id: \.weekRowId) { slot in
                     slotRow(slot: slot, today: today)
                 }
             }
@@ -887,42 +1133,77 @@ public struct TimetableTabView: View {
                 }
             }
         }
+        .contextMenu {
+            if item.itemKind == .asset, let asset = item.asset, AssetSharePreparation.isShareable(asset) {
+                Button {
+                    environment.shareAsset(asset)
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+            } else if item.itemKind == .assetGroup,
+                      let group = item.assetGroup,
+                      group.assets.contains(where: AssetSharePreparation.isShareable)
+            {
+                Button {
+                    environment.shareAssets(group.assets)
+                } label: {
+                    Label("Share All (\(group.assets.count))", systemImage: "square.and.arrow.up")
+                }
+            }
+        }
     }
 
     @ViewBuilder
     private func placedAssetQuickActionButton(item: MobileTimetablePlacedItem) -> some View {
-        if item.assetKind == .audio {
-            let isPlaying = environment.audioPlayerStore.isPlaying(assetId: item.targetId)
-            Button {
-                CubbyTheme.triggerLightImpactHaptic()
-                environment.playAudioFile(
-                    assetId: item.targetId,
-                    title: item.title,
-                    localFilePath: item.localFilePath
-                )
-            } label: {
-                Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(CubbyTheme.emerald)
-                    .frame(minWidth: 44, minHeight: 44)
+        HStack(spacing: 2) {
+            if let asset = item.asset, AssetSharePreparation.isShareable(asset) {
+                Button {
+                    CubbyTheme.triggerLightImpactHaptic()
+                    environment.shareAsset(asset)
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CubbyTheme.emerald)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Share \(item.title)")
+                .accessibilityIdentifier("cubby.timetable.shareAsset.\(item.targetId)")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isPlaying ? "Pause \(item.title)" : "Play \(item.title)")
-        } else if item.localFilePath != nil && !item.isMissing {
-            Button {
-                environment.previewFileInQuickLook(
-                    localFilePath: item.localFilePath,
-                    title: item.title,
-                    expectedFilename: item.asset?.filename
-                )
-            } label: {
-                Image(systemName: "eye")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(CubbyTheme.emerald)
-                    .frame(minWidth: 44, minHeight: 44)
+
+            if item.assetKind == .audio {
+                let isPlaying = environment.audioPlayerStore.isPlaying(assetId: item.targetId)
+                Button {
+                    CubbyTheme.triggerLightImpactHaptic()
+                    environment.playAudioFile(
+                        assetId: item.targetId,
+                        title: item.title,
+                        localFilePath: item.localFilePath
+                    )
+                } label: {
+                    Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(CubbyTheme.emerald)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPlaying ? "Pause \(item.title)" : "Play \(item.title)")
+            } else if item.localFilePath != nil && !item.isMissing {
+                Button {
+                    environment.previewFileInQuickLook(
+                        localFilePath: item.localFilePath,
+                        title: item.title,
+                        expectedFilename: item.asset?.filename
+                    )
+                } label: {
+                    Image(systemName: "eye")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(CubbyTheme.emerald)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Preview \(item.title) in Quick Look")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Preview \(item.title) in Quick Look")
         }
     }
 

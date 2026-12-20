@@ -12,6 +12,7 @@ public struct LibraryTabView: View {
     public let environment: CubbyAppEnvironment
 
     @State private var expandedGroupIDs: Set<String> = []
+    @State private var shareSelectionTarget: AssetShareSelectionTarget?
 
     public init(store: LibraryStore, environment: CubbyAppEnvironment) {
         self.store = store
@@ -52,6 +53,7 @@ public struct LibraryTabView: View {
             InboxTriageSheetView(store: store, environment: environment)
                 .audioMiniPlayer(environment.audioPlayerStore)
         }
+        .cubbyAssetShareSelectionSheet(target: $shareSelectionTarget, environment: environment)
         .task {
             if store.libraryView == nil {
                 await store.load()
@@ -191,6 +193,36 @@ public struct LibraryTabView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(expanded ? "Collapse \(group.title)" : "Expand \(group.title)")
                         .accessibilityValue("\(group.assets.count) Assets")
+                        if group.assets.contains(where: AssetSharePreparation.isShareable) {
+                            Menu {
+                                Button {
+                                    CubbyTheme.triggerLightImpactHaptic()
+                                    environment.shareAssets(group.assets)
+                                } label: {
+                                    Label("Share All (\(group.assets.count))", systemImage: "square.and.arrow.up")
+                                }
+                                .accessibilityIdentifier("cubby.library.shareGroupAll.\(group.id)")
+
+                                Button {
+                                    shareSelectionTarget = AssetShareSelectionTarget(
+                                        id: "library-group-\(group.id)",
+                                        title: group.title,
+                                        assets: group.assets
+                                    )
+                                } label: {
+                                    Label("Select Assets to Share…", systemImage: "checklist")
+                                }
+                                .accessibilityIdentifier("cubby.library.shareGroupSelect.\(group.id)")
+                            } label: {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.subheadline)
+                                    .foregroundStyle(CubbyTheme.emerald)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Share \(group.title)")
+                            .accessibilityIdentifier("cubby.library.shareGroup.\(group.id)")
+                        }
                         Button {
                             CubbyTheme.triggerLightImpactHaptic()
                             environment.presentPrintBatch(for: .assetGroup(groupId: group.id))
@@ -326,6 +358,15 @@ public struct LibraryTabView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isPlaying ? "Pause \(asset.title)" : "Play \(asset.title)")
+            }
+        }
+        .contextMenu {
+            if AssetSharePreparation.isShareable(asset) {
+                Button {
+                    environment.shareAsset(asset)
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
             }
         }
     }
@@ -550,6 +591,26 @@ public struct LibraryTabView: View {
                                 .frame(minHeight: 44)
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                if let group = store.libraryView?.assetGroups.first(where: { $0.id == hit.id }),
+                                   group.assets.contains(where: AssetSharePreparation.isShareable)
+                                {
+                                    Button {
+                                        environment.shareAssets(group.assets)
+                                    } label: {
+                                        Label("Share All (\(group.assets.count))", systemImage: "square.and.arrow.up")
+                                    }
+                                    Button {
+                                        shareSelectionTarget = AssetShareSelectionTarget(
+                                            id: "search-group-\(group.id)",
+                                            title: group.title,
+                                            assets: group.assets
+                                        )
+                                    } label: {
+                                        Label("Select Assets to Share…", systemImage: "checklist")
+                                    }
+                                }
+                            }
                         }
                     }
                 }

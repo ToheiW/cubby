@@ -15,6 +15,7 @@ public struct LessonDetailView: View {
     @State private var store: LessonDetailStore
     @State private var editing = false
     @State private var reflectionTarget: LessonReflectionDraftTarget?
+    @State private var shareSelectionTarget: AssetShareSelectionTarget?
     @AppStorage("lesson.readingSize") private var readingSize = LessonReadingSize.large
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
@@ -117,6 +118,7 @@ public struct LessonDetailView: View {
         .sheet(isPresented: $editing, onDismiss: store.discardEdits) {
             LessonNotesEditor(store: store)
         }
+        .cubbyAssetShareSelectionSheet(target: $shareSelectionTarget, environment: environment)
         .sheet(item: $reflectionTarget) { target in
             if let activeClient = environment.client {
                 LessonReflectionComposerSheet(
@@ -268,7 +270,8 @@ public struct LessonDetailView: View {
     // MARK: - Section 2: Linked Assets & Asset Groups (1-Tap Quick Look / Play)
 
     private func linkedAssetsSection(detail: MobileLessonDetail) -> some View {
-        Section("Assets") {
+        let allAssets = store.allLinkedAssets
+        return Section {
             if detail.assets.isEmpty && detail.assetGroups.isEmpty {
                 Text("No Assets linked to this Lesson.")
                     .font(.subheadline)
@@ -285,6 +288,37 @@ public struct LessonDetailView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                             Spacer()
+                            if group.assets.contains(where: AssetSharePreparation.isShareable) {
+                                Menu {
+                                    Button {
+                                        CubbyTheme.triggerLightImpactHaptic()
+                                        environment.shareAssets(group.assets)
+                                    } label: {
+                                        Label("Share All (\(group.assets.count))", systemImage: "square.and.arrow.up")
+                                    }
+                                    .accessibilityIdentifier("cubby.lessonDetail.shareGroupAll.\(group.id)")
+
+                                    Button {
+                                        shareSelectionTarget = AssetShareSelectionTarget(
+                                            id: "lesson-group-\(group.id)",
+                                            title: group.title,
+                                            assets: group.assets
+                                        )
+                                    } label: {
+                                        Label("Select to Share…", systemImage: "checklist")
+                                    }
+                                    .accessibilityIdentifier("cubby.lessonDetail.shareGroupSelect.\(group.id)")
+                                } label: {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .font(.subheadline)
+                                        .foregroundStyle(CubbyTheme.emerald)
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("Share \(group.title)")
+                                .accessibilityIdentifier("cubby.lessonDetail.shareGroup.\(group.id)")
+                            }
+
                             Button {
                                 CubbyTheme.triggerLightImpactHaptic()
                                 environment.presentPrintBatch(for: .assetGroup(groupId: group.id))
@@ -304,6 +338,41 @@ public struct LessonDetailView: View {
                         }
                     }
                     .padding(.vertical, 2)
+                }
+            }
+        } header: {
+            HStack {
+                Text("Assets")
+                Spacer()
+                if allAssets.contains(where: AssetSharePreparation.isShareable) {
+                    Menu {
+                        Button {
+                            CubbyTheme.triggerLightImpactHaptic()
+                            environment.shareAssets(allAssets)
+                        } label: {
+                            Label("Share All (\(allAssets.count))", systemImage: "square.and.arrow.up")
+                        }
+                        .accessibilityIdentifier("cubby.lessonDetail.shareAllAssets")
+
+                        Button {
+                            shareSelectionTarget = AssetShareSelectionTarget(
+                                id: "lesson-\(detail.summary.id)",
+                                title: detail.summary.title,
+                                assets: allAssets
+                            )
+                        } label: {
+                            Label("Select Attachments…", systemImage: "checklist")
+                        }
+                        .accessibilityIdentifier("cubby.lessonDetail.selectAssetsToShare")
+                    } label: {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                            .textCase(nil)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(CubbyTheme.emerald)
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityLabel("Share Lesson attachments")
+                    .accessibilityIdentifier("cubby.lessonDetail.shareAssetsMenu")
                 }
             }
         }
@@ -371,6 +440,31 @@ public struct LessonDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isPlaying ? "Pause \(asset.title)" : "Play \(asset.title)")
+            }
+
+            if AssetSharePreparation.isShareable(asset) {
+                Button {
+                    CubbyTheme.triggerLightImpactHaptic()
+                    environment.shareAsset(asset)
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline)
+                        .foregroundStyle(CubbyTheme.emerald)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Share \(asset.title)")
+                .accessibilityIdentifier("cubby.lessonDetail.shareAsset.\(asset.id)")
+            }
+        }
+        .contextMenu {
+            if AssetSharePreparation.isShareable(asset) {
+                Button {
+                    environment.shareAsset(asset)
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
             }
         }
     }
@@ -677,6 +771,33 @@ public struct AssetDetailView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+            if let asset = store.detail?.asset {
+                #if os(iOS)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        CubbyTheme.triggerLightImpactHaptic()
+                        environment.shareAsset(asset)
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .disabled(!AssetSharePreparation.isShareable(asset))
+                    .accessibilityLabel("Share \(asset.title)")
+                    .accessibilityIdentifier("cubby.assetDetail.share")
+                }
+                #else
+                ToolbarItem(placement: .automatic) {
+                    Button {
+                        environment.shareAsset(asset)
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .disabled(!AssetSharePreparation.isShareable(asset))
+                    .accessibilityLabel("Share \(asset.title)")
+                    .accessibilityIdentifier("cubby.assetDetail.share")
+                }
+                #endif
             }
         }
         .task {

@@ -30,6 +30,7 @@
   import CalendarWorkspace from './CalendarWorkspace.svelte';
   import ClassroomWorkspace from './ClassroomWorkspace.svelte';
   import CommandPaletteModal from './CommandPaletteModal.svelte';
+  import DuplicateImportModal from './DuplicateImportModal.svelte';
   import ImportFeedbackToasts from './ImportFeedbackToasts.svelte';
   import InboxWorkspace from './InboxWorkspace.svelte';
   import LegacyImportModal from './LegacyImportModal.svelte';
@@ -461,4 +462,5 @@
   </div>
 {/if}
 
+<DuplicateImportModal />
 <ImportFeedbackToasts />

@@ -58,7 +58,42 @@ extension GeminiStore {
         )
         try await chatDatabase.upsertPreviewMaterial(material)
         previewsByMaterialId[material.id] = material
+        await refreshRecentMaterials()
         return material
+    }
+
+    /// Refreshes the cross-chat **Recent Materials** list (newest first).
+    public func refreshRecentMaterials(limit: Int = 50) async {
+        do {
+            recentMaterials = try await chatDatabase.loadRecentPreviewMaterials(limit: limit)
+        } catch {
+            CubbyLog.gemini.error(
+                "Failed loading recent generated materials: \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
+    /// Deletes a local Temporary Preview material and its local PDF files across any chat
+    /// without removing any already-saved Vault Asset.
+    public func deletePreviewMaterial(materialId: String) async throws {
+        do {
+            let deleted = try await chatDatabase.deletePreviewMaterial(id: materialId)
+            if let deleted {
+                let relativePaths = deleted.versions.map(\.relativeFilePath)
+                await previewStorage.deletePreviewFiles(relativePaths: relativePaths)
+            }
+            previewsByMaterialId.removeValue(forKey: materialId)
+            recentMaterials.removeAll(where: { $0.materialId == materialId })
+        } catch {
+            CubbyLog.gemini.error(
+                "Failed deleting preview material: \(error.localizedDescription, privacy: .public)"
+            )
+            throw error
+        }
+    }
+
+    public func previewFileURL(forRelativePath relativePath: String) -> URL {
+        previewStorage.fileURL(forRelativePath: relativePath)
     }
 
     public func previewMaterial(id: String) -> TemporaryPreviewMaterial? {
@@ -80,6 +115,7 @@ extension GeminiStore {
         material.displayedVersionIndex -= 1
         previewsByMaterialId[materialId] = material
         try? await chatDatabase.upsertPreviewMaterial(material)
+        await refreshRecentMaterials()
     }
 
     public func showNextVersion(materialId: String) async {
@@ -89,6 +125,7 @@ extension GeminiStore {
         material.displayedVersionIndex += 1
         previewsByMaterialId[materialId] = material
         try? await chatDatabase.upsertPreviewMaterial(material)
+        await refreshRecentMaterials()
     }
 
     /// Repeats the displayed version's instructions and appends a new chronological version
@@ -150,7 +187,7 @@ extension GeminiStore {
         materialId: String,
         allowNewTags: Bool = false
     ) async throws -> MobileAssetSummary {
-        guard var material = previewsByMaterialId[materialId] else {
+        guard var material = await loadMaterialForMutation(id: materialId) else {
             throw GeminiPreviewError.materialNotFound
         }
         guard let index = displayedVersionIndex(in: material) else {
@@ -191,8 +228,11 @@ extension GeminiStore {
         }
 
         material.versions[index].savedAssetId = saved.id
-        previewsByMaterialId[materialId] = material
+        if previewsByMaterialId[materialId] != nil || activeThreadId == material.threadId {
+            previewsByMaterialId[materialId] = material
+        }
         try? await chatDatabase.upsertPreviewMaterial(material)
+        await refreshRecentMaterials()
         onVaultDidMutate?()
         return saved
     }
@@ -237,6 +277,7 @@ extension GeminiStore {
             }
             previewsByMaterialId[materialId] = material
             try? await chatDatabase.upsertPreviewMaterial(material)
+            await refreshRecentMaterials()
             onVaultDidMutate?()
             return linked
         }
@@ -278,12 +319,20 @@ extension GeminiStore {
         }
         previewsByMaterialId[materialId] = material
         try? await chatDatabase.upsertPreviewMaterial(material)
+        await refreshRecentMaterials()
         onVaultDidMutate?()
         return saved
     }
 
     public func listLessonsForPicker() async throws -> [MobileLessonSummary] {
         try await client.library().lessons
+    }
+
+    private func loadMaterialForMutation(id materialId: String) async -> TemporaryPreviewMaterial? {
+        if let cached = previewsByMaterialId[materialId] {
+            return cached
+        }
+        return try? await chatDatabase.loadPreviewMaterial(id: materialId)
     }
 
     private func displayedVersionIndex(in material: TemporaryPreviewMaterial) -> Int? {

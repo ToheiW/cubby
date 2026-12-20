@@ -81,6 +81,7 @@ fn scan_dir_recursive(
                 kind,
                 size_bytes: meta.len() as i64,
                 modified_at: format_modified_at(&meta),
+                duplicate_matches: Vec::new(),
             });
         }
     }
@@ -105,6 +106,20 @@ impl Vault {
                 .then_with(|| a.filename.to_lowercase().cmp(&b.filename.to_lowercase()))
                 .then_with(|| a.relative_path.cmp(&b.relative_path))
         });
+        Ok(items)
+    }
+
+    pub fn scan_inbox_with_duplicates(&self) -> Result<Vec<InboxItem>, VaultError> {
+        let mut items = self.scan_inbox()?;
+        if items.is_empty() {
+            return Ok(items);
+        }
+        let mut duplicates_by_path = self.find_duplicate_matches_for_inbox_items(&items)?;
+        for item in &mut items {
+            if let Some(matches) = duplicates_by_path.remove(&item.relative_path) {
+                item.duplicate_matches = matches;
+            }
+        }
         Ok(items)
     }
 

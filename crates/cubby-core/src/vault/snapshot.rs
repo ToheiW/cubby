@@ -137,7 +137,7 @@ impl Vault {
     ) -> Result<VaultSnapshot, VaultError> {
         let tx = self.conn.unchecked_transaction()?;
 
-        let inbox_items = self.scan_inbox()?;
+        let inbox_items = self.scan_inbox_with_duplicates()?;
         let vault_info = self.info_with_inbox_count(inbox_items.len())?;
         let themes = self.list_themes()?;
         let tags = self.list_tags()?;

@@ -55,6 +55,7 @@ public final class GeminiStore {
     public internal(set) var activeRequestConflict: ActiveRequestConflict?
     public internal(set) var activeBanner: GeminiGlobalBanner?
     public internal(set) var previewsByMaterialId: [String: TemporaryPreviewMaterial] = [:]
+    public internal(set) var recentMaterials: [RecentGeneratedMaterial] = []
 
     var resolvedVaultId: String = ""
     var lastDraftFingerprint: String?
@@ -337,6 +338,7 @@ public final class GeminiStore {
             for (materialId, material) in previewsByMaterialId where material.threadId == threadId {
                 previewsByMaterialId.removeValue(forKey: materialId)
             }
+            recentMaterials.removeAll(where: { $0.threadId == threadId })
             if activeThreadId == threadId {
                 if let next = threads.first {
                     activeThreadId = next.id

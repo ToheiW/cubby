@@ -51,6 +51,7 @@ public final class CubbyAppEnvironment {
     // Always-available media & preview coordinators
     public let audioPlayerStore: AudioPlayerStore
     public let quickLookStore: QuickLookPreviewStore
+    public let assetShareController: AssetShareController
     let thumbnailService: ThumbnailService
     public let printersSettingsStore: PrintersSettingsStore
 
@@ -155,6 +156,7 @@ public final class CubbyAppEnvironment {
         self.officePdfCacheStore = OfficePdfCacheStore(storage: vaultStorage)
         self.audioPlayerStore = AudioPlayerStore(adapter: audioPlayback)
         self.quickLookStore = QuickLookPreviewStore()
+        self.assetShareController = AssetShareController()
         self.thumbnailService = ThumbnailService(
             renderer: thumbnailRenderer, cache: thumbnailCacheDirectory.map { ThumbnailCache(directory: $0) } ?? .shared
         )
@@ -348,6 +350,7 @@ public final class CubbyAppEnvironment {
 
         audioPlayerStore.stop()
         quickLookStore.dismiss()
+        assetShareController.completeCurrentShare()
         presentedLesson = nil
         presentedAssetId = nil
         presentedPrintTarget = nil
@@ -632,6 +635,22 @@ public final class CubbyAppEnvironment {
             localFilePath: localFilePath,
             vaultURL: client.vaultURL
         )
+    }
+
+    public func shareAsset(_ asset: MobileAssetSummary) {
+        guard let client else { return }
+        let vaultURL = client.vaultURL
+        Task { [assetShareController] in
+            _ = await assetShareController.shareAsset(asset, vaultURL: vaultURL)
+        }
+    }
+
+    public func shareAssets(_ assets: [MobileAssetSummary]) {
+        guard let client else { return }
+        let vaultURL = client.vaultURL
+        Task { [assetShareController] in
+            _ = await assetShareController.shareAssets(assets, vaultURL: vaultURL)
+        }
     }
 
     public func presentPrintBatch(for target: MobilePrintBatchTarget) {

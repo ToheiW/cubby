@@ -58,4 +58,97 @@ struct CalendarEventTests {
         #expect(kept.eventId == nil && kept.dueDate == "2026-12-18")
         #expect(mutations == 4)
     }
+
+    @Test func todoEditAndDeleteLifecycle() async throws {
+        let temp = try OperateTestTempDir(prefix: "calendar-todos-edit-delete")
+        defer { temp.cleanup() }
+        let client = try await CubbyClient.openOrCreate(at: temp.url)
+        var mutations = 0
+        let store = CalendarStore(client: client, todayOverride: "2026-12-13") { mutations += 1 }
+        await store.load()
+
+        let eventA = try await client.createCalendarEvent(
+            CreateMobileEventInput(
+                title: "Winter Assembly",
+                startDate: "2026-12-20",
+                endDate: nil,
+                startTime: "09:00",
+                endTime: "10:00",
+                color: "emerald",
+                notes: nil
+            )
+        )
+        let eventB = try await client.createCalendarEvent(
+            CreateMobileEventInput(
+                title: "Parent Morning",
+                startDate: "2026-12-22",
+                endDate: nil,
+                startTime: "10:30",
+                endTime: "11:30",
+                color: "sky",
+                notes: nil
+            )
+        )
+        await store.refresh()
+
+        let created = try await store.createTodo(
+            title: "Draft slides",
+            notes: "Include photos",
+            dueDate: "2026-12-15",
+            eventId: eventA.id
+        )
+        #expect(created.title == "Draft slides")
+        #expect(created.notes == "Include photos")
+        #expect(created.dueDate == "2026-12-15")
+        #expect(created.eventId == eventA.id)
+
+        // Update title, notes, due date, and relink to eventB.
+        let updated = try await store.updateTodo(
+            todoId: created.id,
+            title: "  Finalize slides  ",
+            notes: "Updated deck",
+            dueDate: "2026-12-18",
+            eventId: eventB.id
+        )
+        #expect(updated.id == created.id)
+        #expect(updated.title == "Finalize slides")
+        #expect(updated.notes == "Updated deck")
+        #expect(updated.dueDate == "2026-12-18")
+        #expect(updated.eventId == eventB.id)
+        #expect(updated.eventTitle == "Parent Morning")
+        #expect(store.activeTodos.first { $0.id == created.id }?.eventTitle == "Parent Morning")
+
+        // Clear notes, due date, and linked Calendar Event.
+        let cleared = try await store.updateTodo(
+            todoId: created.id,
+            title: "Finalize slides",
+            notes: "   ",
+            dueDate: nil,
+            eventId: nil
+        )
+        #expect(cleared.notes == nil)
+        #expect(cleared.dueDate == nil)
+        #expect(cleared.eventId == nil)
+        #expect(cleared.eventTitle == nil)
+        let persistedCleared = try #require(store.activeTodos.first { $0.id == created.id })
+        #expect(persistedCleared.notes == nil)
+        #expect(persistedCleared.dueDate == nil)
+        #expect(persistedCleared.eventId == nil)
+
+        // Re-set due date and link eventA, then delete.
+        let relinked = try await store.updateTodo(
+            todoId: created.id,
+            title: "Finalize slides",
+            notes: "Final check",
+            dueDate: "2026-12-19",
+            eventId: eventA.id
+        )
+        #expect(relinked.dueDate == "2026-12-19")
+        #expect(relinked.eventId == eventA.id)
+
+        try await store.deleteTodo(todoId: created.id)
+        #expect(store.activeTodos.isEmpty)
+        #expect(store.completedTodos.isEmpty)
+        #expect(mutations == 5)
+    }
 }

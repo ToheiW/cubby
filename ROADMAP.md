@@ -26,22 +26,14 @@ When an item is ready to be scoped and built, expand it into a full spec under `
   - Quick-action access to scheduled **Assets**: one-click audio playback (songs/chants) and native Quick Look / open for slides, PDFs, and flashcards.
   - Complements the iPhone **Timetable**'s shipped **Now & Next**, Morning **Props**, and **Lesson** reading mode.
 
-### 3. Duplicate File Detection on Intake & Import
-- **Status:** Planned (`needs-triage`)
-- **Goal:** Keep the **Vault** clean over multiple school years and avoid splitting **Already Made** flags, **Prep Steps**, **Print Profiles**, or notes across duplicate copies of the same file.
-- **Scope:**
-  - Compute SHA-256 content hashes for managed file **Assets** in the **Vault**.
-  - Check incoming files during **Inbox** triage and direct import against existing **Vault** hashes.
-  - When a match is found, warn the user with where the existing **Asset** lives (**Themes**, **Tags**, **Asset Group**, **Lessons**) and offer to reuse/link the existing **Asset** (and optionally move the redundant incoming file to macOS Trash) rather than importing a duplicate.
-
-### 4. Full Keyboard / Vim Canvas Navigation
+### 3. Full Keyboard / Vim Canvas Navigation
 - **Status:** Planned (`needs-triage`)
 - **Goal:** Extend home-row Vim navigation beyond the shipped Command Palette (`⌘K` / `/` / `:`) and global `g`-chords into full cursor-based navigation across grids, lists, and day cells.
 - **Scope:**
   - Visible keyboard focus cursor with `h`/`j`/`k`/`l` and `Enter` across **Asset** grids/lists, **Lesson** grids/lists, **Timetable** **Slots**, and **Calendar** month cells.
   - Quick item actions from the keyboard cursor (e.g., `Space` Quick Look, open inspector, add to **Bundle**, print) without touching the mouse.
 
-### 5. Replace an Asset’s File
+### 4. Replace an Asset’s File
 - **Status:** Planned (`needs-triage`)
 - **Goal:** Let a teacher replace a file with a revised copy, including a Gemini-generated version, without relinking the **Asset** everywhere it is used.
 - **Scope:**
@@ -58,18 +50,11 @@ Use the MacBook for most planning and the iPhone for teaching, last-minute prepa
 
 ### High priority
 
-1. **Quick file sharing** — Open the iOS share sheet from **Asset** details, **Timetable** resources, **Asset Groups** and **Lesson** attachments (building on existing sharing for Gemini **Temporary Previews** and Classroom **Pick for Parents**). Let teachers send one file or a selection to colleagues through apps such as WeChat without assembling a weekly **Bundle**.
-2. **Extend Ask Gemini beyond Lessons** — Extend the shipped **Lesson** **Ask Gemini** and **Planning Context** flow to **Slots**, **Assets** and **Timetable Weeks**. File replacement remains [a separate feature](#5-replace-an-assets-file).
+1. **Extend Ask Gemini beyond Lessons** — Extend the shipped **Lesson** **Ask Gemini** and **Planning Context** flow to **Slots**, **Assets** and **Timetable Weeks**. File replacement remains [a separate feature](#4-replace-an-assets-file).
 
 ### Medium priority
 
-3. **Recently generated materials** — Find, preview, reprint or share recent Gemini creations without searching through chat history.
-4. **Todo editing and deletion** — Add iPhone **Calendar** UI to edit titles, notes, due dates and linked **Calendar Events**, or delete an existing **Todo**.
-5. **Home Screen widget** — Show the next **Lesson** and its start time at a glance. Tap to open the relevant **Slot**.
-
-### Low priority
-
-6. **Tomorrow preview** — Jump directly to tomorrow's **Slots**, required **Props** and outstanding **Prep Steps** from today's view.
+2. **Home Screen widget** — Show the next **Lesson** and its start time at a glance. Tap to open the relevant **Slot**.
 
 ### Keep on the MacBook for now
 
@@ -86,6 +71,8 @@ Completed roadmap items are retained here for traceability with links to their r
 - **Context-Aware Gemini on iPhone (Lessons & Temporary Previews)** — [Spec](.scratch/context-aware-gemini/spec.md) (`resolved`, `ADR-0018`).
 - **Unified Classroom Hub (Observations, Photo Coverage, On-Device CoreML Face Tagging, Reporting, Legacy Import & Storage Archiving)** — Delivered across four phases: [Phase 1](.scratch/unified-classroom-hub-phase-1/spec.md), [Phase 2](.scratch/unified-classroom-hub-phase-2/spec.md), [Phase 3](.scratch/unified-classroom-hub-phase-3/spec.md), and [Phase 4](.scratch/unified-classroom-hub-phase-4/spec.md) (all `resolved`, `ADR-0019`, `ADR-0020`).
 - **Quick "Next Time" Lesson Reflections & Class Pulse Planning Context** — [Spec](.scratch/lesson-reflections-and-class-pulse/spec.md) (`resolved`, `ADR-0021`), covering post-lesson reflections from Desktop and iPhone **Timetable** **Slots** and **Lesson** details, synced **Class Pulse** with pinned **Active Theme**, per-**Learning Domain** planning filters, and shared Desktop/Mobile MCP planning insights.
+- **iPhone Classroom Companion Enhancements (Todo Editing & Deletion, Quick File Sharing, Recently Generated Materials, and Tomorrow Preview)** — Completed iPhone **Calendar** Todo editor (title, notes, due date, linked **Calendar Event**, and confirmed delete), native iOS share sheet support (single-file and multi-select) across **Asset** details, **Lesson** attachments, **Asset Groups**, and **Timetable** resources, the searchable **Recent Materials** sheet in the Gemini tab for previewing, printing, sharing, or saving generated creations across chats, and the 1-tap **Tomorrow** preview showing tomorrow's **Slots**, required **Props**, and checkable outstanding **Prep Steps** across week boundaries.
+- **Duplicate File Detection on Intake & Import** — [Spec](.scratch/duplicate-file-detection/spec.md) (`resolved`), adding SHA-256 duplicate pre-checks during Desktop Direct Import (with review modal, reuse/link/merge, Asset Group conflict guard, and opt-in Trash cleanup) and size-prefiltered duplicate badges/inline resolution banners across single and batch **Inbox** triage.
 
 ---
 

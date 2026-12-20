@@ -857,7 +857,7 @@ public struct PrepTabView: View {
 }
 
 /// Compact wrapping flow layout for **Prep Step** pills so steps never hide behind horizontal scrolling.
-private struct PrepStepFlowLayout: Layout {
+struct PrepStepFlowLayout: Layout {
     var horizontalSpacing: CGFloat = 8
     var verticalSpacing: CGFloat = 8
 

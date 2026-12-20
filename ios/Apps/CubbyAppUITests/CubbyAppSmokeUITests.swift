@@ -291,9 +291,19 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
         geminiTab.tap()
 
         let chatsButton = app.buttons["cubby.gemini.chatsButton"]
+        let recentMaterialsButton = app.buttons["cubby.gemini.recentMaterialsButton"]
         let modelButton = app.buttons["cubby.gemini.model"]
         XCTAssertTrue(chatsButton.waitForExistence(timeout: 5), "Expected Planning Chats toolbar button")
+        XCTAssertTrue(recentMaterialsButton.waitForExistence(timeout: 5), "Expected Recent Materials toolbar button")
         XCTAssertTrue(modelButton.waitForExistence(timeout: 5), "Expected model picker toolbar button")
+
+        // Open and dismiss Recent Materials sheet cleanly.
+        recentMaterialsButton.tap()
+        XCTAssertTrue(app.navigationBars["Recent Materials"].waitForExistence(timeout: 5), "Expected Recent Materials sheet")
+        let recentDone = app.buttons["cubby.gemini.recentMaterials.done"]
+        XCTAssertTrue(recentDone.waitForExistence(timeout: 3))
+        recentDone.tap()
+        XCTAssertTrue(app.buttons["cubby.gemini.recentMaterialsButton"].waitForExistence(timeout: 5))
 
         let thinkingButton = app.buttons["cubby.gemini.thinking"]
         let audienceButton = app.buttons["cubby.gemini.audience"]
@@ -401,6 +411,166 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
         XCTAssertTrue(planTab.isHittable, "Tab bar should be immediately navigable after dismissing keyboard")
         planTab.tap()
         XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testCalendarTodoEditAndDelete() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10), "Expected 5-tab bar after Vault boot")
+
+        let calendarTab = tabBar.buttons["Calendar"]
+        XCTAssertTrue(calendarTab.waitForExistence(timeout: 5))
+        calendarTab.tap()
+        XCTAssertTrue(app.navigationBars["Calendar"].waitForExistence(timeout: 5))
+
+        let suffix = String(UUID().uuidString.prefix(6))
+        let initialTitle = "Bring glue \(suffix)"
+        let updatedTitle = "Pack glue \(suffix)"
+
+        // 1. Add a Todo.
+        let addTodoButton = app.buttons["cubby.calendar.addTodo"]
+        XCTAssertTrue(addTodoButton.waitForExistence(timeout: 5))
+        addTodoButton.tap()
+
+        XCTAssertTrue(app.navigationBars["New Todo"].waitForExistence(timeout: 5))
+        let titleField = app.textFields["cubby.calendar.todoTitle"]
+        XCTAssertTrue(titleField.waitForExistence(timeout: 3))
+        titleField.tap()
+        titleField.typeText(initialTitle)
+
+        let saveButton = app.buttons["cubby.calendar.saveTodo"]
+        XCTAssertTrue(saveButton.waitForExistence(timeout: 3))
+        XCTAssertTrue(saveButton.isEnabled)
+        saveButton.tap()
+
+        XCTAssertTrue(app.navigationBars["Calendar"].waitForExistence(timeout: 5))
+        let createdRow = app.buttons.matching(
+            NSPredicate(format: "identifier == 'cubby.calendar.todoRow' AND label CONTAINS %@", initialTitle)
+        ).firstMatch
+        XCTAssertTrue(createdRow.waitForExistence(timeout: 5), "Expected newly created Todo row")
+
+        // 2. Edit the Todo's title, notes, and due date.
+        createdRow.tap()
+        XCTAssertTrue(app.navigationBars["Edit Todo"].waitForExistence(timeout: 5))
+
+        let editTitleField = app.textFields["cubby.calendar.todoTitle"]
+        XCTAssertTrue(editTitleField.waitForExistence(timeout: 3))
+        editTitleField.tap()
+        editTitleField.press(forDuration: 1.0)
+        if app.menuItems["Select All"].waitForExistence(timeout: 2) {
+            app.menuItems["Select All"].tap()
+            editTitleField.typeText(updatedTitle)
+        } else {
+            let current = (editTitleField.value as? String) ?? ""
+            let deleteString = String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count)
+            editTitleField.typeText(deleteString + updatedTitle)
+        }
+
+        let notesField = app.textFields["cubby.calendar.todoNotes"].exists
+            ? app.textFields["cubby.calendar.todoNotes"]
+            : app.textViews["cubby.calendar.todoNotes"]
+        if notesField.waitForExistence(timeout: 3) {
+            notesField.tap()
+            notesField.typeText("Check tray count")
+        }
+
+        let dueToggle = app.switches["cubby.calendar.todoDueDateToggle"]
+        if dueToggle.waitForExistence(timeout: 3) {
+            dueToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            XCTAssertTrue(app.datePickers["cubby.calendar.todoDueDatePicker"].waitForExistence(timeout: 3))
+        }
+
+        app.buttons["cubby.calendar.saveTodo"].tap()
+        XCTAssertTrue(app.navigationBars["Calendar"].waitForExistence(timeout: 5))
+
+        let updatedRow = app.buttons.matching(
+            NSPredicate(format: "identifier == 'cubby.calendar.todoRow' AND label CONTAINS %@", updatedTitle)
+        ).firstMatch
+        XCTAssertTrue(updatedRow.waitForExistence(timeout: 5), "Expected updated Todo row title")
+
+        // 3. Delete the Todo via confirmation dialog inside the Edit sheet.
+        updatedRow.tap()
+        XCTAssertTrue(app.navigationBars["Edit Todo"].waitForExistence(timeout: 5))
+
+        let deleteButton = app.buttons["cubby.calendar.deleteTodo"]
+        XCTAssertTrue(deleteButton.waitForExistence(timeout: 3))
+        deleteButton.tap()
+
+        let confirmDelete = app.buttons["cubby.calendar.confirmDeleteTodo"].firstMatch
+        if confirmDelete.waitForExistence(timeout: 3) {
+            confirmDelete.tap()
+        } else {
+            app.buttons["Delete Todo"].firstMatch.tap()
+        }
+
+        XCTAssertTrue(app.navigationBars["Calendar"].waitForExistence(timeout: 5))
+        let disappeared = NSPredicate(format: "exists == false")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: disappeared, object: updatedRow)], timeout: 5),
+            .completed,
+            "Deleted Todo should be removed from Calendar list"
+        )
+    }
+
+    @MainActor
+    func testLessonDetailQuickFileShareMenuAndSelectionSheet() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitest-context-aware-gemini"]
+        app.launch()
+
+        openSeededLesson(in: app)
+        XCTAssertTrue(app.buttons["cubby.lessonDetail.print"].waitForExistence(timeout: 5))
+
+        // Verify per-attachment share button exists for the seeded Pattern cards PDF.
+        let shareAssetButton = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'cubby.lessonDetail.shareAsset.'")
+        ).firstMatch
+        XCTAssertTrue(shareAssetButton.waitForExistence(timeout: 5), "Expected quick share button on Lesson attachment row")
+
+        // Verify Assets header Share menu -> Select Attachments sheet lifecycle.
+        let shareMenu = app.buttons["cubby.lessonDetail.shareAssetsMenu"]
+        XCTAssertTrue(shareMenu.waitForExistence(timeout: 5), "Expected Share menu in Lesson Assets section header")
+        shareMenu.tap()
+
+        let selectAttachments = app.buttons["cubby.lessonDetail.selectAssetsToShare"]
+        XCTAssertTrue(selectAttachments.waitForExistence(timeout: 3), "Expected Select Attachments menu option")
+        selectAttachments.tap()
+
+        let confirmButton = app.buttons["cubby.shareSelection.confirm"]
+        XCTAssertTrue(confirmButton.waitForExistence(timeout: 5), "Expected multi-select share confirmation button")
+        XCTAssertTrue(confirmButton.isEnabled, "Expected shareable attachments to be preselected")
+
+        let clearButton = app.buttons["cubby.shareSelection.clear"]
+        XCTAssertTrue(clearButton.waitForExistence(timeout: 3))
+        clearButton.tap()
+        XCTAssertFalse(confirmButton.isEnabled, "Expected confirm button disabled when selection is empty")
+
+        let selectAllButton = app.buttons["cubby.shareSelection.selectAll"]
+        XCTAssertTrue(selectAllButton.waitForExistence(timeout: 3))
+        selectAllButton.tap()
+        XCTAssertTrue(confirmButton.isEnabled, "Expected confirm button enabled after Select All")
+
+        app.buttons["cubby.shareSelection.cancel"].tap()
+        XCTAssertTrue(app.buttons["cubby.lessonDetail.print"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testTomorrowPreviewShortcutAndJumpBackToToday() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let tomorrowButton = app.buttons["cubby.timetable.tomorrowButton"]
+        XCTAssertTrue(tomorrowButton.waitForExistence(timeout: 10), "Expected 1-tap Tomorrow shortcut on Today's Timetable")
+        tomorrowButton.tap()
+
+        let todayButton = app.buttons["cubby.timetable.todayButton"]
+        XCTAssertTrue(todayButton.waitForExistence(timeout: 5), "Expected Today jump-back button while previewing Tomorrow")
+        todayButton.tap()
+
+        XCTAssertTrue(tomorrowButton.waitForExistence(timeout: 5), "Expected Tomorrow shortcut to reappear after returning to Today")
     }
 
     @MainActor

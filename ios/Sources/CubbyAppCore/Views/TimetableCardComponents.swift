@@ -252,6 +252,15 @@ struct TimetableAssetRail: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(isPlaying ? "Pause \(audioAsset.title)" : "Play \(audioAsset.title)")
+        .contextMenu {
+            if AssetSharePreparation.isShareable(audioAsset) {
+                Button {
+                    environment.shareAsset(audioAsset)
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+            }
+        }
     }
 
     private func visualAssetTile(_ asset: MobileAssetSummary) -> some View {
@@ -294,6 +303,15 @@ struct TimetableAssetRail: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Open \(asset.title), \(CubbyTheme.kindLabel(for: asset.kind))")
+        .contextMenu {
+            if AssetSharePreparation.isShareable(asset) {
+                Button {
+                    environment.shareAsset(asset)
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+            }
+        }
     }
 }
 

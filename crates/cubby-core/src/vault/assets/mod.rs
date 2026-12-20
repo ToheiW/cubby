@@ -1,3 +1,4 @@
+mod duplicates;
 mod import;
 
 use std::collections::HashMap;
@@ -28,6 +29,10 @@ use crate::vault::print_profiles::{
 use crate::vault::tags::{prune_orphan_tags, upsert_tag_in_tx};
 use crate::vault::{LessonDetail, LessonSummary, NavSelection, Tag, Vault, VaultError};
 
+pub use duplicates::{
+    DuplicateAssetMatch, IncomingDuplicateCheckItem, ReuseExistingAssetInput,
+    ReuseExistingAssetResult,
+};
 pub(crate) use import::detect_mime_and_kind;
 pub(super) use import::{move_file_across_dirs, split_filename};
 pub use import::{
