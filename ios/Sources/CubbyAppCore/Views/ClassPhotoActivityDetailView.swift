@@ -233,9 +233,7 @@ struct ClassPhotoActivityDetailView: View {
             }
         }
         .sheet(isPresented: $controller.isEditSheetPresented) {
-            EditPhotoActivitySheet(store: store, activity: controller.activeActivity) { _ in
-                Task { await controller.loadDetail() }
-            }
+            EditPhotoActivitySheet(store: store, activity: controller.activeActivity)
         }
         .cubbyFullScreenCover(item: $controller.lightboxPresentation) { _ in
             ClassPhotoLightboxView(controller: controller)

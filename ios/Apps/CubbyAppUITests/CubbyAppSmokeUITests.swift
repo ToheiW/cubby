@@ -405,13 +405,16 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
 
     @MainActor
     private func openSeededLesson(in app: XCUIApplication) {
-        let firstMatch = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Colour Patterns'")).firstMatch
+        let lessonPredicate = NSPredicate(
+            format: "label CONTAINS 'Colour Patterns' AND NOT (identifier BEGINSWITH 'cubby.timetable.reflect.')"
+        )
+        let firstMatch = app.buttons.matching(lessonPredicate).firstMatch
         XCTAssertTrue(firstMatch.waitForExistence(timeout: 10), "Expected seeded Colour Patterns Lesson on Timetable")
         firstMatch.tap()
 
         // When wall-clock time is past 09:30, the Slot renders inside a collapsed "Earlier" DisclosureGroup.
         if !app.buttons["cubby.lessonDetail.print"].waitForExistence(timeout: 2) {
-            let lessonRow = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Colour Patterns'")).allElementsBoundByIndex.last
+            let lessonRow = app.buttons.matching(lessonPredicate).allElementsBoundByIndex.last
             lessonRow?.tap()
         }
     }

@@ -750,7 +750,9 @@ struct GeminiRecoveryTests {
         let handle1 = driver.launchLatest()
         background.advance(to: .generating)
         let beforeTicks = handle1.progressUpdates.count
-        try await Task.sleep(for: .milliseconds(75))
+        for _ in 0..<200 where handle1.progressUpdates.count <= beforeTicks {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(handle1.progressUpdates.count > beforeTicks)
         for pair in zip(handle1.progressUpdates, handle1.progressUpdates.dropFirst()) {
             #expect(pair.1.completed > pair.0.completed)

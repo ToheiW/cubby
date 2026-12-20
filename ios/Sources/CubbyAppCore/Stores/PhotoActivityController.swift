@@ -330,6 +330,9 @@ public final class PhotoActivityController {
     public func onAppear() async {
         await loadDetail()
         hasCompletedInitialAppear = true
+        if store.refreshRevision != lastSeenStoreRevision {
+            await loadDetail()
+        }
         if store.canRunFaceAnalysis(photos: allPhotos) {
             await faceAnalysisStore?.onActivityOpened(activityId: activityId)
         } else {
@@ -343,12 +346,13 @@ public final class PhotoActivityController {
         let generation = loadGeneration
         isLoading = detail == nil
         errorMessage = nil
-        lastSeenStoreRevision = store.refreshRevision
+        let revisionAtStart = store.refreshRevision
+        lastSeenStoreRevision = revisionAtStart
 
         do {
             let loaded = try await store.loadActivityDetail(activityId: activityId)
             guard generation == loadGeneration && !Task.isCancelled else { return }
-            lastSeenStoreRevision = store.refreshRevision
+            lastSeenStoreRevision = revisionAtStart
             detailLoadCount += 1
             applyLoadedDetail(loaded)
             isLoading = false
@@ -358,17 +362,18 @@ public final class PhotoActivityController {
             }
         } catch {
             guard generation == loadGeneration && !Task.isCancelled else { return }
-            lastSeenStoreRevision = store.refreshRevision
+            lastSeenStoreRevision = revisionAtStart
             errorMessage = error.localizedDescription
             isLoading = false
         }
     }
 
     /// Reloads detail ONLY when `store.refreshRevision` changed externally (e.g. LAN sync or
-    /// Unassigned photo filing) — skips revisions bumped by this controller's own mutations.
+    /// Unassigned photo filing) — skips revisions bumped by this controller's own mutations or
+    /// an active photo import.
     public func handleStoreRevisionChanged(_ newRevision: UInt64) async {
         guard hasCompletedInitialAppear else { return }
-        guard inFlightMutationDepth == 0 else { return }
+        guard inFlightMutationDepth == 0, !isImportingPhotos else { return }
         guard newRevision != lastSeenStoreRevision else { return }
         await loadDetail()
     }

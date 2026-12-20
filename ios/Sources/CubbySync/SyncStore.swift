@@ -67,6 +67,7 @@ public final class SyncStore {
     public let completionNoticeDuration: Duration
     public let provisionedPrinterStore: ProvisionedPrinterStore?
     public let officePdfCacheStore: OfficePdfCacheStore?
+    public let faceCachePath: String?
 
     private let resetLocalVaultHandler: VaultResetHandler
     private var discoveryTask: Task<Void, Never>?
@@ -95,6 +96,7 @@ public final class SyncStore {
         completionNoticeDuration: Duration = .seconds(4),
         provisionedPrinterStore: ProvisionedPrinterStore? = nil,
         officePdfCacheStore: OfficePdfCacheStore? = nil,
+        faceCachePath: String? = nil,
         resetLocalVault: @escaping VaultResetHandler
     ) {
         self.client = client
@@ -107,6 +109,7 @@ public final class SyncStore {
         self.completionNoticeDuration = completionNoticeDuration
         self.provisionedPrinterStore = provisionedPrinterStore
         self.officePdfCacheStore = officePdfCacheStore
+        self.faceCachePath = faceCachePath
         self.resetLocalVaultHandler = resetLocalVault
         self.autoSyncWhenNearby = preferences.autoSyncWhenNearby
         self.autoOffloadArchivedSemesters = preferences.autoOffloadArchivedSemesters
@@ -475,7 +478,8 @@ public final class SyncStore {
                         deviceName: deviceName,
                         expectedVaultId: credentials.vaultId,
                         oversizedInboxThresholdBytes: nil,
-                        autoOffloadArchivedSemesters: self.autoOffloadArchivedSemesters
+                        autoOffloadArchivedSemesters: self.autoOffloadArchivedSemesters,
+                        faceCachePath: self.faceCachePath
                     )
                     self.state = .connecting(peerName: credentials.peerName)
                     let summary = try await self.peerGateway.syncWithPeer(
@@ -744,7 +748,8 @@ public final class SyncStore {
                             deviceName: self.preferences.localDeviceName(),
                             expectedVaultId: expectedVaultId,
                             oversizedInboxThresholdBytes: nil,
-                            autoOffloadArchivedSemesters: self.autoOffloadArchivedSemesters
+                            autoOffloadArchivedSemesters: self.autoOffloadArchivedSemesters,
+                            faceCachePath: self.faceCachePath
                         )
                         do {
                             let summary = try await self.peerGateway.syncWithPeer(

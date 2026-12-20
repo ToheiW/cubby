@@ -812,6 +812,7 @@ public final class CubbyAppEnvironment {
             preferences: syncPreferences,
             provisionedPrinterStore: provisionedPrinterStore,
             officePdfCacheStore: officePdfCacheStore,
+            faceCachePath: vaultStorage.faceCacheDatabaseURL.path,
             resetLocalVault: { [weak self] in
                 guard let self else {
                     throw CubbyFfiError.Validation(message: "CubbyAppEnvironment was deallocated.")
