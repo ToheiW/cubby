@@ -6,8 +6,8 @@ import SwiftUI
 
 extension ClassPhotoActivityDetailView {
     var pickForParentsGroupedBody: some View {
-        let cov = parentCoverage
-        let grouped = parentGroupedRows
+        let cov = controller.parentCoverage
+        let grouped = controller.parentGroupedRows
 
         return ScrollViewReader { proxy in
             VStack(spacing: 0) {
@@ -16,7 +16,7 @@ extension ClassPhotoActivityDetailView {
 
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        if parentsUncoveredOnly && grouped.studentRows.isEmpty {
+                        if controller.parentsUncoveredOnly && grouped.studentRows.isEmpty {
                             allStudentsCoveredCard
                         } else {
                             ForEach(grouped.studentRows) { row in
@@ -25,7 +25,7 @@ extension ClassPhotoActivityDetailView {
                             }
                         }
 
-                        if !parentsUncoveredOnly && !grouped.untaggedPhotos.isEmpty {
+                        if !controller.parentsUncoveredOnly && !grouped.untaggedPhotos.isEmpty {
                             parentUntaggedPhotosCard(grouped.untaggedPhotos)
                         }
 
@@ -52,8 +52,8 @@ extension ClassPhotoActivityDetailView {
         coverage cov: ParentAlbumCoverageSummary,
         scrollProxy: ScrollViewProxy
     ) -> some View {
-        let rosterById = Dictionary(uniqueKeysWithValues: roster.map { ($0.studentId, $0) })
-        let jumpStudents = parentsRowOrder.compactMap { rosterById[$0] }
+        let rosterById = Dictionary(uniqueKeysWithValues: controller.roster.map { ($0.studentId, $0) })
+        let jumpStudents = controller.parentsRowOrder.compactMap { rosterById[$0] }
 
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
@@ -75,11 +75,11 @@ extension ClassPhotoActivityDetailView {
                     Button {
                         CubbyTheme.triggerSelectionHaptic()
                         withAnimation(animationForTransitions) {
-                            parentsUncoveredOnly.toggle()
+                            controller.parentsUncoveredOnly.toggle()
                         }
                     } label: {
                         Text(
-                            parentsUncoveredOnly
+                            controller.parentsUncoveredOnly
                                 ? "Need only (\(cov.uncoveredTaggedStudentIds.count))"
                                 : "Need only"
                         )
@@ -89,17 +89,17 @@ extension ClassPhotoActivityDetailView {
                         .padding(.vertical, 6)
                         .background(
                             Capsule().fill(
-                                parentsUncoveredOnly
+                                controller.parentsUncoveredOnly
                                     ? CubbyTheme.warning
                                     : CubbyTheme.tertiaryGroupedBackground
                             )
                         )
-                        .foregroundStyle(parentsUncoveredOnly ? Color.white : Color.primary)
+                        .foregroundStyle(controller.parentsUncoveredOnly ? Color.white : Color.primary)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(parentsUncoveredOnly ? .isSelected : [])
+                    .accessibilityAddTraits(controller.parentsUncoveredOnly ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 14)
@@ -111,8 +111,8 @@ extension ClassPhotoActivityDetailView {
                             let isCovered = cov.coveredStudentIds.contains(student.studentId)
                             Button {
                                 CubbyTheme.triggerSelectionHaptic()
-                                if parentsUncoveredOnly && isCovered {
-                                    parentsUncoveredOnly = false
+                                if controller.parentsUncoveredOnly && isCovered {
+                                    controller.parentsUncoveredOnly = false
                                 }
                                 withAnimation(animationForTransitions) {
                                     scrollProxy.scrollTo("parent-row-\(student.studentId)", anchor: .top)
@@ -243,7 +243,7 @@ extension ClassPhotoActivityDetailView {
     }
 
     private func parentUntaggedPhotosCard(_ photos: [MobileClassroomPhoto]) -> some View {
-        let pickedCount = photos.reduce(0) { $0 + (parentSelection.isSelected($1.id) ? 1 : 0) }
+        let pickedCount = photos.reduce(0) { $0 + (controller.parentSelection.isSelected($1.id) ? 1 : 0) }
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -300,7 +300,7 @@ extension ClassPhotoActivityDetailView {
         total: Int
     ) -> some View {
         let availability = store.actionAvailability(for: photo)
-        let isSelected = parentSelection.isSelected(photo.id)
+        let isSelected = controller.parentSelection.isSelected(photo.id)
         let isReportStarred = !photo.reportSelectedStudentIds.isEmpty
         let companionLabel = student.flatMap {
             ParentAlbumSelection.companionNamesLabel(in: photo, excluding: $0.studentId)
@@ -332,8 +332,7 @@ extension ClassPhotoActivityDetailView {
             guard availability.canPickForParents else { return }
             CubbyTheme.triggerSelectionHaptic()
             withAnimation(animationForTransitions) {
-                parentSelection.toggle(photo: photo)
-                hasSharedCurrentSelection = false
+                controller.toggleParentPhoto(photo)
             }
         } label: {
             ZStack {
@@ -401,7 +400,7 @@ extension ClassPhotoActivityDetailView {
             Text("All Tagged Students Covered")
                 .font(.headline)
             Text(
-                "Every student with tagged photos is included in your \(parentSelection.selectedPhotoIds.count) picked photo\(parentSelection.selectedPhotoIds.count == 1 ? "" : "s")."
+                "Every student with tagged photos is included in your \(controller.parentSelection.selectedPhotoIds.count) picked photo\(controller.parentSelection.selectedPhotoIds.count == 1 ? "" : "s")."
             )
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -409,7 +408,7 @@ extension ClassPhotoActivityDetailView {
             Button("Show All Student Rows") {
                 CubbyTheme.triggerSelectionHaptic()
                 withAnimation(animationForTransitions) {
-                    parentsUncoveredOnly = false
+                    controller.parentsUncoveredOnly = false
                 }
             }
             .font(.subheadline.weight(.semibold))

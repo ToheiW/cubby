@@ -110,6 +110,7 @@ public final class CubbyAppEnvironment {
     var snapshotSyncTask: Task<Void, Never>?
     private var needsAnotherIngestionPass = false
     private var needsAnotherRefreshPass = false
+    private var needsFaceCacheReconcileAfterSync = false
     var needsAnotherSnapshotSync = false
     var isResettingVault = false
     var activeIncomingPhotoStagedFiles: [IncomingStagedPhotoFile] = []
@@ -324,6 +325,7 @@ public final class CubbyAppEnvironment {
     @discardableResult
     public func resetVaultForSwitch() async throws -> CubbyClient {
         isResettingVault = true
+        needsFaceCacheReconcileAfterSync = false
         defer { isResettingVault = false }
 
         if let activeBoot = bootTask {
@@ -390,6 +392,11 @@ public final class CubbyAppEnvironment {
         _ = ensureRefreshTaskStarted()
     }
 
+    private func handleVaultDidSync() {
+        needsFaceCacheReconcileAfterSync = true
+        scheduleLiveRefresh()
+    }
+
     private func ensureRefreshTaskStarted() -> Task<Void, Never>? {
         guard !isResettingVault, client != nil else {
             return nil
@@ -428,7 +435,12 @@ public final class CubbyAppEnvironment {
                 }
                 if self.isResettingVault || self.client == nil || Task.isCancelled { break }
                 if let faceAnalysis = self.faceAnalysisStore {
-                    await faceAnalysis.refreshLoadedEvaluations()
+                    if self.needsFaceCacheReconcileAfterSync {
+                        self.needsFaceCacheReconcileAfterSync = false
+                        _ = await faceAnalysis.reconcileAfterSync()
+                    } else {
+                        await faceAnalysis.refreshLoadedEvaluations()
+                    }
                 }
                 if self.isResettingVault || self.client == nil || Task.isCancelled { break }
                 if let library = self.libraryStore {
@@ -808,7 +820,7 @@ public final class CubbyAppEnvironment {
             }
         )
         sync.onVaultDidSync = { [weak self] in
-            self?.scheduleLiveRefresh()
+            self?.handleVaultDidSync()
         }
         sync.onVaultDidReset = { [weak self] in
             self?.scheduleLiveRefresh()

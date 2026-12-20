@@ -8,38 +8,38 @@ extension ClassPhotoActivityDetailView {
     var rosterStripHeader: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                if let filtered = filteredStudent {
+                if let filtered = controller.filteredStudent {
                     Label("Tagged: \(filtered.shortName)", systemImage: "line.3.horizontal.decrease.circle.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CubbyTheme.accentEmphasis)
                         .lineLimit(1)
-                } else if photoFilter == .untagged {
-                    Label("Untagged (\(untaggedPhotoCount))", systemImage: "line.3.horizontal.decrease.circle.fill")
+                } else if controller.photoFilter == .untagged {
+                    Label("Untagged (\(controller.untaggedPhotoCount))", systemImage: "line.3.horizontal.decrease.circle.fill")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(CubbyTheme.warning)
                         .lineLimit(1)
                 } else {
                     Text(
-                        activeActivity.missingCount > 0
-                            ? "\(activeActivity.missingCount) missing · \(activeActivity.photographedCount)/\(activeActivity.rosteredCount)"
-                            : "All \(activeActivity.rosteredCount) students photographed"
+                        controller.activeActivity.missingCount > 0
+                            ? "\(controller.activeActivity.missingCount) missing · \(controller.activeActivity.photographedCount)/\(controller.activeActivity.rosteredCount)"
+                            : "All \(controller.activeActivity.rosteredCount) students photographed"
                     )
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(
-                        activeActivity.missingCount > 0 ? CubbyTheme.warning : CubbyTheme.accentEmphasis
+                        controller.activeActivity.missingCount > 0 ? CubbyTheme.warning : CubbyTheme.accentEmphasis
                     )
                     .lineLimit(1)
                 }
 
                 Spacer(minLength: 4)
 
-                if photoFilter != .all {
+                if controller.photoFilter != .all {
                     Button {
                         CubbyTheme.triggerSelectionHaptic()
                         withAnimation(animationForTransitions) {
-                            photoFilter = .all
+                            controller.photoFilter = .all
                         }
                     } label: {
                         Text("Show All")
@@ -50,8 +50,8 @@ extension ClassPhotoActivityDetailView {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                } else if !allPhotos.isEmpty {
-                    let canPickAny = store.canPickForParents(photos: allPhotos)
+                } else if !controller.allPhotos.isEmpty {
+                    let canPickAny = store.canPickForParents(photos: controller.allPhotos)
                     Button {
                         enterPickForParentsMode()
                     } label: {
@@ -74,11 +74,11 @@ extension ClassPhotoActivityDetailView {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    if photoFilter != .all {
+                    if controller.photoFilter != .all {
                         Button {
                             CubbyTheme.triggerSelectionHaptic()
                             withAnimation(animationForTransitions) {
-                                photoFilter = .all
+                                controller.photoFilter = .all
                             }
                         } label: {
                             Text("All")
@@ -94,11 +94,11 @@ extension ClassPhotoActivityDetailView {
                         .accessibilityLabel("Show all photos")
                     }
 
-                    if untaggedPhotoCount > 0 || photoFilter == .untagged {
+                    if controller.untaggedPhotoCount > 0 || controller.photoFilter == .untagged {
                         untaggedFilterChip
                     }
 
-                    ForEach(roster) { student in
+                    ForEach(controller.roster) { student in
                         rosterChip(student)
                     }
                 }
@@ -106,7 +106,7 @@ extension ClassPhotoActivityDetailView {
                 .padding(.bottom, 4)
             }
 
-            if let hintStudent = untaggedHintStudent {
+            if let hintStudent = controller.untaggedHintStudent {
                 untaggedStudentInlineCue(hintStudent)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 8)
@@ -118,13 +118,13 @@ extension ClassPhotoActivityDetailView {
     }
 
     private var untaggedFilterChip: some View {
-        let isFiltered = photoFilter == .untagged
+        let isFiltered = controller.photoFilter == .untagged
 
         return Button {
             CubbyTheme.triggerSelectionHaptic()
             withAnimation(animationForTransitions) {
-                untaggedHintStudentId = nil
-                photoFilter = isFiltered ? .all : .untagged
+                controller.untaggedHintStudentId = nil
+                controller.photoFilter = isFiltered ? .all : .untagged
             }
         } label: {
             HStack(spacing: 6) {
@@ -138,7 +138,7 @@ extension ClassPhotoActivityDetailView {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
-                Text("\(untaggedPhotoCount)")
+                Text("\(controller.untaggedPhotoCount)")
                     .font(.caption2.weight(.bold))
                     .monospacedDigit()
                     .padding(.horizontal, 6)
@@ -165,14 +165,14 @@ extension ClassPhotoActivityDetailView {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Untagged photos, \(untaggedPhotoCount)")
+        .accessibilityLabel("Untagged photos, \(controller.untaggedPhotoCount)")
         .accessibilityHint("Filters to photos with no students tagged yet")
         .accessibilityAddTraits(isFiltered ? .isSelected : [])
         .accessibilityIdentifier("cubby.photos.untaggedFilterChip")
     }
 
     private func rosterChip(_ student: MobileActivityRosterStudent) -> some View {
-        let isFiltered = photoFilter == .student(student.studentId)
+        let isFiltered = controller.photoFilter == .student(student.studentId)
         let badgeTint = student.isPhotographed ? CubbyTheme.accentEmphasis : CubbyTheme.warning
         let badgeFill = student.isPhotographed ? CubbyTheme.emerald.opacity(0.15) : CubbyTheme.warningTint
         let hasManualOnly = student.photoCount > 0 && student.taggedPhotoCount == 0
@@ -180,15 +180,15 @@ extension ClassPhotoActivityDetailView {
         return Button {
             CubbyTheme.triggerSelectionHaptic()
             withAnimation(animationForTransitions) {
-                if photoFilter == .student(student.studentId) {
-                    photoFilter = .all
-                    untaggedHintStudentId = nil
+                if controller.photoFilter == .student(student.studentId) {
+                    controller.photoFilter = .all
+                    controller.untaggedHintStudentId = nil
                 } else if student.taggedPhotoCount == 0 {
-                    photoFilter = .all
-                    untaggedHintStudentId = student.studentId
+                    controller.photoFilter = .all
+                    controller.untaggedHintStudentId = student.studentId
                 } else {
-                    photoFilter = .student(student.studentId)
-                    untaggedHintStudentId = nil
+                    controller.photoFilter = .student(student.studentId)
+                    controller.untaggedHintStudentId = nil
                 }
             }
         } label: {
@@ -252,9 +252,10 @@ extension ClassPhotoActivityDetailView {
     }
 
     private func untaggedStudentInlineCue(_ student: MobileActivityRosterStudent) -> some View {
+        let untaggedCount = controller.untaggedPhotoCount
         let message: String = {
-            if untaggedPhotoCount > 0 {
-                let untaggedLabel = "\(untaggedPhotoCount) untagged photo\(untaggedPhotoCount == 1 ? "" : "s")"
+            if untaggedCount > 0 {
+                let untaggedLabel = "\(untaggedCount) untagged photo\(untaggedCount == 1 ? "" : "s")"
                 if student.photoCount > 0 {
                     return "\(student.shortName) has \(student.photoCount) counted in Roster, 0 tagged yet · \(untaggedLabel) here."
                 }
@@ -273,12 +274,12 @@ extension ClassPhotoActivityDetailView {
 
             Spacer(minLength: 4)
 
-            if untaggedPhotoCount > 0 {
+            if untaggedCount > 0 {
                 Button("Check Untagged") {
                     CubbyTheme.triggerSelectionHaptic()
                     withAnimation(animationForTransitions) {
-                        untaggedHintStudentId = nil
-                        photoFilter = .untagged
+                        controller.untaggedHintStudentId = nil
+                        controller.photoFilter = .untagged
                     }
                 }
                 .font(.caption.weight(.semibold))
@@ -291,8 +292,8 @@ extension ClassPhotoActivityDetailView {
 
             Button("Roster") {
                 CubbyTheme.triggerSelectionHaptic()
-                untaggedHintStudentId = nil
-                isRosterSheetPresented = true
+                controller.untaggedHintStudentId = nil
+                controller.isRosterSheetPresented = true
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(CubbyTheme.accentEmphasis)
@@ -302,7 +303,7 @@ extension ClassPhotoActivityDetailView {
 
             Button {
                 withAnimation(animationForTransitions) {
-                    untaggedHintStudentId = nil
+                    controller.untaggedHintStudentId = nil
                 }
             } label: {
                 Image(systemName: "xmark")

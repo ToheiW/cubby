@@ -314,7 +314,21 @@ public final class FaceAnalysisStore {
         _ item: MobileActivityReviewQueueItem,
         activityId: String
     ) async throws {
-        try await client.dismissFaceBox(photoId: item.photoId, faceBox: item.faceBox)
+        try await dismissFaceBox(
+            photoId: item.photoId,
+            faceBox: item.faceBox,
+            activityId: activityId
+        )
+    }
+
+    /// Writes a synced IoU-keyed `face_dismissals` row directly for `photoId` and `faceBox`
+    /// without requiring callers to synthesize a review queue item.
+    public func dismissFaceBox(
+        photoId: String,
+        faceBox: MobileNormalizedFaceBox,
+        activityId: String
+    ) async throws {
+        try await client.dismissFaceBox(photoId: photoId, faceBox: faceBox)
         _ = await loadEvaluation(activityId: activityId)
         onVaultDidMutate?()
     }

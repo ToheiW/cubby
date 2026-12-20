@@ -21,175 +21,19 @@ extension View {
 
 // MARK: - Fullscreen Swipeable Photo Lightbox View
 
+/// Thin declarative fullscreen viewer backed by the shared `PhotoActivityController`.
 struct ClassPhotoLightboxView: View {
-    let presentation: PhotoLightboxPresentation
-    let detail: PhotoActivityDetailView
-    let displayedPhotos: [MobileClassroomPhoto]
-    let store: ClassPhotosStore
-    let faceAnalysisStore: FaceAnalysisStore?
-    let onDetailMutated: () async -> Void
-    let onDismiss: () -> Void
+    @Bindable var controller: PhotoActivityController
 
-    @State private var session: PhotoLightboxSession
-    @State private var isCurrentPhotoZoomed = false
+    /// Pure transient gesture drag offset for swipe-to-dismiss.
     @State private var verticalDismissOffset: CGFloat = 0
-    @State private var isTagsSheetPresented = false
-    @State private var isMoveSheetPresented = false
-    @State private var isConfirmingDelete = false
-    @State private var pendingFourthConfirm: FourthPhotoConfirmRequest?
-    @State private var sharePayload: ShareBatchPayload?
-    @State private var notListedReviewItem: MobileActivityReviewQueueItem?
-    @State private var errorMessage: String?
-    @State private var statusToast: String?
-    @State private var isMutating = false
 
-    private struct FourthPhotoConfirmRequest: Identifiable {
-        let id = UUID()
-        let photoId: String
-        let studentId: String
-        let studentName: String
-        let currentCount: UInt32
+    private var session: PhotoLightboxSession? {
+        controller.lightboxSession
     }
 
-    init(
-        presentation: PhotoLightboxPresentation,
-        detail: PhotoActivityDetailView,
-        displayedPhotos: [MobileClassroomPhoto],
-        store: ClassPhotosStore,
-        faceAnalysisStore: FaceAnalysisStore?,
-        onDetailMutated: @escaping () async -> Void,
-        onDismiss: @escaping () -> Void
-    ) {
-        self.presentation = presentation
-        self.detail = detail
-        self.displayedPhotos = displayedPhotos
-        self.store = store
-        self.faceAnalysisStore = faceAnalysisStore
-        self.onDetailMutated = onDetailMutated
-        self.onDismiss = onDismiss
-
-        let suggestionsByPhoto = faceAnalysisStore?.suggestionsByPhoto(for: detail.activity.id) ?? [:]
-        let reviewQueue = faceAnalysisStore?.reviewQueue(for: detail.activity.id) ?? []
-        let photoIds = PhotoLightboxSession.initialPhotoIds(
-            mode: presentation.mode,
-            displayedPhotos: displayedPhotos,
-            canAnalyzePhoto: { store.actionAvailability(for: $0).canRunFaceAnalysis },
-            suggestionsByPhoto: suggestionsByPhoto,
-            reviewQueue: reviewQueue
-        )
-
-        let initialId: String? = switch presentation.mode {
-        case .browse(let id):
-            photoIds.contains(id) ? id : photoIds.first
-        case .reviewFaces, .reviewUntagged:
-            photoIds.first
-        }
-
-        let initialBoxes: [InteractiveFaceBoxItem]
-        if let initialId,
-           let photo = detail.photos.first(where: { $0.id == initialId })
-        {
-            initialBoxes = PhotoLightboxSession.faceBoxes(
-                for: photo,
-                canRunFaceAnalysis: store.actionAvailability(for: photo).canRunFaceAnalysis,
-                suggestions: suggestionsByPhoto[photo.id] ?? [],
-                reviews: reviewQueue.filter { $0.photoId == photo.id }
-            )
-        } else {
-            initialBoxes = []
-        }
-
-        _session = State(
-            initialValue: PhotoLightboxSession(
-                mode: presentation.mode,
-                photoIds: photoIds,
-                initialPhotoId: initialId,
-                initialBoxes: initialBoxes
-            )
-        )
-    }
-
-    private var photosById: [String: MobileClassroomPhoto] {
-        Dictionary(uniqueKeysWithValues: detail.photos.map { ($0.id, $0) })
-    }
-
-    private var orderedSessionPhotos: [MobileClassroomPhoto] {
-        session.photoIds.compactMap { photosById[$0] }
-    }
-
-    private var currentPhoto: MobileClassroomPhoto? {
-        guard let id = session.currentPhotoId else { return orderedSessionPhotos.first }
-        return photosById[id] ?? orderedSessionPhotos.first
-    }
-
-    private var currentPhotoIndex: Int? {
-        guard let currentPhoto else { return nil }
-        return orderedSessionPhotos.firstIndex(where: { $0.id == currentPhoto.id })
-    }
-
-    private var suggestionsByPhoto: [String: [MobileActivityFaceSuggestion]] {
-        faceAnalysisStore?.suggestionsByPhoto(for: detail.activity.id) ?? [:]
-    }
-
-    private var reviewQueue: [MobileActivityReviewQueueItem] {
-        faceAnalysisStore?.reviewQueue(for: detail.activity.id) ?? []
-    }
-
-    private func faceBoxes(for photo: MobileClassroomPhoto) -> [InteractiveFaceBoxItem] {
-        PhotoLightboxSession.faceBoxes(
-            for: photo,
-            canRunFaceAnalysis: store.actionAvailability(for: photo).canRunFaceAnalysis,
-            suggestions: suggestionsByPhoto[photo.id] ?? [],
-            reviews: reviewQueue.filter { $0.photoId == photo.id }
-        )
-    }
-
-    private var currentPhotoBoxes: [InteractiveFaceBoxItem] {
-        guard let currentPhoto else { return [] }
-        return faceBoxes(for: currentPhoto)
-    }
-
-    private var selectedFaceBox: InteractiveFaceBoxItem? {
-        guard let selectedId = session.selectedFaceBoxId else { return nil }
-        return currentPhotoBoxes.first(where: { $0.id == selectedId })
-    }
-
-    private var totalPendingFacesCount: Int {
-        displayedPhotos.reduce(0) { acc, photo in
-            let counts = PhotoLightboxSession.pendingCounts(
-                for: photo,
-                canRunFaceAnalysis: store.actionAvailability(for: photo).canRunFaceAnalysis,
-                suggestionsByPhoto: suggestionsByPhoto,
-                reviewQueue: reviewQueue
-            )
-            return acc + counts.suggestions + counts.reviews
-        }
-    }
-
-    private func nextPendingPhoto(excluding photoId: String?) -> MobileClassroomPhoto? {
-        // Prefer the next photo after the current index in the session list, then wrap around.
-        let candidates = orderedSessionPhotos + displayedPhotos.filter { p in
-            !session.photoIds.contains(p.id)
-        }
-        var seen = Set<String>()
-        let uniqueCandidates = candidates.filter { seen.insert($0.id).inserted }
-        let startIndex: Int
-        if let photoId, let idx = uniqueCandidates.firstIndex(where: { $0.id == photoId }) {
-            startIndex = idx + 1
-        } else {
-            startIndex = 0
-        }
-        let rotated = Array(uniqueCandidates[startIndex...]) + Array(uniqueCandidates[..<startIndex])
-        return rotated.first { photo in
-            guard photo.id != photoId else { return false }
-            let counts = PhotoLightboxSession.pendingCounts(
-                for: photo,
-                canRunFaceAnalysis: store.actionAvailability(for: photo).canRunFaceAnalysis,
-                suggestionsByPhoto: suggestionsByPhoto,
-                reviewQueue: reviewQueue
-            )
-            return (counts.suggestions + counts.reviews) > 0
-        }
+    private var isChromeHidden: Bool {
+        session?.isChromeHidden ?? false
     }
 
     var body: some View {
@@ -203,7 +47,7 @@ struct ClassPhotoLightboxView: View {
                     if isLandscape {
                         HStack(spacing: 0) {
                             VStack(spacing: 0) {
-                                if !session.isChromeHidden {
+                                if !isChromeHidden {
                                     topChromeBar
                                         .transition(.move(edge: .top).combined(with: .opacity))
                                 }
@@ -211,7 +55,7 @@ struct ClassPhotoLightboxView: View {
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                            if !session.isChromeHidden {
+                            if !isChromeHidden {
                                 Divider()
                                     .overlay(Color.white.opacity(0.14))
                                 ScrollView {
@@ -224,14 +68,14 @@ struct ClassPhotoLightboxView: View {
                         }
                     } else {
                         VStack(spacing: 0) {
-                            if !session.isChromeHidden {
+                            if !isChromeHidden {
                                 topChromeBar
                                     .transition(.move(edge: .top).combined(with: .opacity))
                             }
 
                             photoStageArea
 
-                            if !session.isChromeHidden {
+                            if !isChromeHidden {
                                 taggingTrayContent
                                     .background(Color(white: 0.11).ignoresSafeArea(edges: .bottom))
                                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -241,100 +85,145 @@ struct ClassPhotoLightboxView: View {
                 }
                 .offset(y: verticalDismissOffset)
                 .opacity(dismissOpacity)
-                .animation(.easeInOut(duration: 0.18), value: session.isChromeHidden)
+                .animation(.easeInOut(duration: 0.18), value: isChromeHidden)
             }
         }
         #if os(iOS)
-        .statusBarHidden(session.isChromeHidden)
+        .statusBarHidden(isChromeHidden)
         #endif
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $isTagsSheetPresented) {
-            if let currentPhoto {
+        .sheet(isPresented: $controller.isLightboxTagsSheetPresented) {
+            if let currentPhoto = controller.currentLightboxPhoto,
+               let detail = controller.detail
+            {
                 LightboxTagsAndActionsSheet(
                     photo: currentPhoto,
                     detail: detail,
-                    store: store,
+                    store: controller.store,
                     onToggleManualTag: { student, currentlyTagged in
-                        await toggleManualTag(photo: currentPhoto, student: student, currentlyTagged: currentlyTagged)
+                        if await controller.toggleManualTag(
+                            photo: currentPhoto,
+                            student: student,
+                            currentlyTagged: currentlyTagged
+                        ) {
+                            CubbyTheme.triggerSelectionHaptic()
+                        }
                     },
                     onToggleReportStar: { student, currentlyStarred in
-                        await toggleReportStar(photo: currentPhoto, student: student, currentlyStarred: currentlyStarred)
+                        let outcome = await controller.toggleReportStar(
+                            photo: currentPhoto,
+                            student: student,
+                            currentlyStarred: currentlyStarred
+                        )
+                        switch outcome {
+                        case .selected:
+                            CubbyTheme.triggerSuccessHaptic()
+                        case .unselected:
+                            CubbyTheme.triggerSelectionHaptic()
+                        case .needsFourthPhotoConfirmation, .failed:
+                            break
+                        }
                     },
                     onSetAsCover: {
-                        await setAsCover(photo: currentPhoto)
+                        if await controller.setAsCover(currentPhoto, fromLightbox: true) {
+                            CubbyTheme.triggerSuccessHaptic()
+                        }
                     },
                     onTapMove: {
-                        isTagsSheetPresented = false
-                        isMoveSheetPresented = true
+                        controller.isLightboxTagsSheetPresented = false
+                        controller.isLightboxMoveSheetPresented = true
                     },
                     onTapShare: {
-                        guard let path = currentPhoto.localFilePath else { return }
-                        isTagsSheetPresented = false
-                        sharePayload = ShareBatchPayload(urls: [URL(fileURLWithPath: path)])
+                        controller.prepareCurrentPhotoSharePayload()
                     },
                     onTapDelete: {
-                        isTagsSheetPresented = false
-                        isConfirmingDelete = true
+                        controller.isLightboxTagsSheetPresented = false
+                        controller.isLightboxConfirmingDelete = true
                     }
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
             }
         }
-        .sheet(item: $notListedReviewItem) { item in
-            let taggedIds = Set(photosById[item.photoId]?.tags.map(\.studentId) ?? [])
+        .sheet(item: $controller.notListedReviewItem) { item in
+            let taggedIds = Set(controller.photosById[item.photoId]?.tags.map(\.studentId) ?? [])
             NotListedStudentPickerSheet(
                 item: item,
-                roster: detail.roster,
+                roster: controller.roster,
                 alreadyTaggedStudentIds: taggedIds,
                 onResolve: { pickedStudentId in
-                    Task { await resolveNotListed(item, pickedStudentId: pickedStudentId) }
+                    Task {
+                        let ok = await controller.resolveNotListed(item, pickedStudentId: pickedStudentId)
+                        if ok {
+                            CubbyTheme.triggerSuccessHaptic()
+                        }
+                    }
                 }
             )
         }
-        .sheet(isPresented: $isMoveSheetPresented) {
-            if let currentPhoto {
+        .sheet(isPresented: $controller.isLightboxMoveSheetPresented) {
+            if let currentPhoto = controller.currentLightboxPhoto,
+               let detail = controller.detail
+            {
                 MovePhotoPickerSheet(
                     photo: currentPhoto,
                     activities: detail.availableActivities,
                     currentActivityId: detail.activity.id,
                     onSelectDestination: { destId in
-                        Task { await movePhoto(currentPhoto, to: destId) }
+                        Task {
+                            let outcome = await controller.movePhotos(
+                                [currentPhoto.id],
+                                to: destId,
+                                fromLightbox: true
+                            )
+                            if case .moved = outcome {
+                                CubbyTheme.triggerSuccessHaptic()
+                            }
+                        }
                     }
                 )
             }
         }
         .confirmationDialog(
             "Delete this photo?",
-            isPresented: $isConfirmingDelete,
+            isPresented: $controller.isLightboxConfirmingDelete,
             titleVisibility: .visible
         ) {
-            if let currentPhoto {
+            if let currentPhoto = controller.currentLightboxPhoto {
                 Button("Delete Photo", role: .destructive) {
-                    Task { await deletePhoto(currentPhoto) }
+                    Task {
+                        if await controller.deletePhotos([currentPhoto.id], fromLightbox: true) != nil {
+                            CubbyTheme.triggerSuccessHaptic()
+                        }
+                    }
                 }
             }
         }
         .alert(
             "Add 4th Photo?",
             isPresented: Binding(
-                get: { pendingFourthConfirm != nil },
-                set: { if !$0 { pendingFourthConfirm = nil } }
+                get: { controller.pendingFourthConfirm != nil },
+                set: { if !$0 { controller.pendingFourthConfirm = nil } }
             ),
-            presenting: pendingFourthConfirm
+            presenting: controller.pendingFourthConfirm
         ) { req in
             Button("Add Photo") {
                 Task {
-                    await confirmFourthReportPhoto(photoId: req.photoId, studentId: req.studentId)
+                    if await controller.confirmFourthReportPhoto(
+                        photoId: req.photoId,
+                        studentId: req.studentId
+                    ) {
+                        CubbyTheme.triggerSuccessHaptic()
+                    }
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: { req in
             Text(
-                "\(req.studentName) already has \(req.currentCount) photos selected in \(detail.activity.name). Add a 4th photo?"
+                "\(req.studentName) already has \(req.currentCount) photos selected in \(controller.activeActivity.name). Add a 4th photo?"
             )
         }
-        .cubbyNativePhotoShareSheet(payload: $sharePayload)
+        .cubbyNativePhotoShareSheet(payload: $controller.sharePayload)
         .accessibilityIdentifier("cubby.photos.lightbox")
     }
 
@@ -346,10 +235,15 @@ struct ClassPhotoLightboxView: View {
     // MARK: - Top Chrome Bar
 
     private var topChromeBar: some View {
-        HStack(spacing: 10) {
+        let orderedPhotos = controller.orderedLightboxPhotos
+        let isFocused = session?.isFocusedOnFace ?? false
+        let mode = session?.mode
+        let totalPending = controller.totalPendingFacesCount
+
+        return HStack(spacing: 10) {
             Button {
                 CubbyTheme.triggerSelectionHaptic()
-                onDismiss()
+                controller.dismissLightbox()
             } label: {
                 Text("Done")
                     .font(.subheadline.weight(.semibold))
@@ -363,19 +257,19 @@ struct ClassPhotoLightboxView: View {
 
             Spacer(minLength: 4)
 
-            if let idx = currentPhotoIndex {
+            if let idx = controller.currentLightboxPhotoIndex {
                 VStack(spacing: 1) {
-                    Text("\(idx + 1) / \(orderedSessionPhotos.count)")
+                    Text("\(idx + 1) / \(orderedPhotos.count)")
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.white)
-                    if session.mode == .reviewFaces && totalPendingFacesCount > 0 {
-                        Text("\(totalPendingFacesCount) face\(totalPendingFacesCount == 1 ? "" : "s") left")
+                    if mode == .reviewFaces && totalPending > 0 {
+                        Text("\(totalPending) face\(totalPending == 1 ? "" : "s") left")
                             .font(.caption2.weight(.medium))
                             .monospacedDigit()
                             .foregroundStyle(.white.opacity(0.7))
-                    } else if session.mode == .reviewUntagged {
-                        let remainingUntagged = orderedSessionPhotos.filter { $0.tags.isEmpty }.count
+                    } else if mode == .reviewUntagged {
+                        let remainingUntagged = orderedPhotos.filter { $0.tags.isEmpty }.count
                         Text(
                             remainingUntagged > 0
                                 ? "\(remainingUntagged) untagged left"
@@ -390,16 +284,16 @@ struct ClassPhotoLightboxView: View {
 
             Spacer(minLength: 4)
 
-            if selectedFaceBox != nil {
+            if controller.selectedFaceBox != nil {
                 Button {
                     CubbyTheme.triggerSelectionHaptic()
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        session.isFocusedOnFace.toggle()
+                        controller.toggleLightboxFocusOnFace()
                     }
                 } label: {
                     Label(
-                        session.isFocusedOnFace ? "Fit" : "Focus",
-                        systemImage: session.isFocusedOnFace
+                        isFocused ? "Fit" : "Focus",
+                        systemImage: isFocused
                             ? "arrow.down.right.and.arrow.up.left"
                             : "viewfinder"
                     )
@@ -409,7 +303,7 @@ struct ClassPhotoLightboxView: View {
                     .frame(minHeight: 38)
                     .background(
                         Capsule().fill(
-                            session.isFocusedOnFace
+                            isFocused
                                 ? CubbyTheme.emerald
                                 : Color.white.opacity(0.14)
                         )
@@ -419,10 +313,10 @@ struct ClassPhotoLightboxView: View {
                 .accessibilityIdentifier("cubby.photos.lightboxFocusToggle")
             }
 
-            if currentPhoto != nil {
+            if controller.currentLightboxPhoto != nil {
                 Button {
                     CubbyTheme.triggerSelectionHaptic()
-                    isTagsSheetPresented = true
+                    controller.isLightboxTagsSheetPresented = true
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.title3)
@@ -443,8 +337,10 @@ struct ClassPhotoLightboxView: View {
     // MARK: - Swipeable Photo Stage
 
     private var photoStageArea: some View {
-        ZStack(alignment: .top) {
-            if orderedSessionPhotos.isEmpty {
+        let orderedPhotos = controller.orderedLightboxPhotos
+
+        return ZStack(alignment: .top) {
+            if orderedPhotos.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 46))
@@ -452,39 +348,36 @@ struct ClassPhotoLightboxView: View {
                     Text("No Photos to Review")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Button("Done") { onDismiss() }
+                    Button("Done") { controller.dismissLightbox() }
                         .buttonStyle(.borderedProminent)
                         .tint(CubbyTheme.emerald)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let selectionBinding = Binding<String>(
-                    get: { session.currentPhotoId ?? orderedSessionPhotos[0].id },
+                    get: { session?.currentPhotoId ?? orderedPhotos[0].id },
                     set: { newId in
-                        guard newId != session.currentPhotoId else { return }
-                        isCurrentPhotoZoomed = false
-                        let nextBoxes = photosById[newId].map(faceBoxes(for:)) ?? []
-                        session.selectPhoto(newId, boxes: nextBoxes)
+                        controller.selectLightboxPhoto(newId)
                     }
                 )
 
                 #if os(iOS)
                 TabView(selection: selectionBinding) {
-                    ForEach(orderedSessionPhotos) { photo in
+                    ForEach(orderedPhotos) { photo in
                         photoPageView(photo)
                             .tag(photo.id)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
-                .scrollDisabled(isCurrentPhotoZoomed)
+                .scrollDisabled(controller.isCurrentPhotoZoomed)
                 #else
-                if let currentPhoto {
+                if let currentPhoto = controller.currentLightboxPhoto {
                     ZStack {
                         photoPageView(currentPhoto)
                         HStack {
-                            if let idx = currentPhotoIndex, idx > 0 {
+                            if let idx = controller.currentLightboxPhotoIndex, idx > 0 {
                                 Button {
-                                    selectionBinding.wrappedValue = orderedSessionPhotos[idx - 1].id
+                                    selectionBinding.wrappedValue = orderedPhotos[idx - 1].id
                                 } label: {
                                     Image(systemName: "chevron.left")
                                         .font(.title3.weight(.bold))
@@ -495,9 +388,9 @@ struct ClassPhotoLightboxView: View {
                                 .buttonStyle(.plain)
                             }
                             Spacer()
-                            if let idx = currentPhotoIndex, idx < orderedSessionPhotos.count - 1 {
+                            if let idx = controller.currentLightboxPhotoIndex, idx < orderedPhotos.count - 1 {
                                 Button {
-                                    selectionBinding.wrappedValue = orderedSessionPhotos[idx + 1].id
+                                    selectionBinding.wrappedValue = orderedPhotos[idx + 1].id
                                 } label: {
                                     Image(systemName: "chevron.right")
                                         .font(.title3.weight(.bold))
@@ -516,7 +409,7 @@ struct ClassPhotoLightboxView: View {
 
             // Floating status / error toast
             VStack(spacing: 6) {
-                if let statusToast {
+                if let statusToast = controller.lightboxStatusToast {
                     Text(statusToast)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
@@ -525,7 +418,7 @@ struct ClassPhotoLightboxView: View {
                         .background(Capsule().fill(CubbyTheme.emerald.opacity(0.92)))
                         .transition(.opacity)
                 }
-                if let errorMessage {
+                if let errorMessage = controller.lightboxErrorMessage {
                     Text(errorMessage)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.white)
@@ -543,21 +436,21 @@ struct ClassPhotoLightboxView: View {
     private var verticalDismissGesture: some Gesture {
         DragGesture(minimumDistance: 16, coordinateSpace: .local)
             .onChanged { value in
-                guard !isCurrentPhotoZoomed else { return }
+                guard !controller.isCurrentPhotoZoomed else { return }
                 let dy = value.translation.height
                 let dx = abs(value.translation.width)
                 guard dy > 0, dy > dx * 1.35 else { return }
                 verticalDismissOffset = dy
             }
             .onEnded { value in
-                guard !isCurrentPhotoZoomed else {
+                guard !controller.isCurrentPhotoZoomed else {
                     verticalDismissOffset = 0
                     return
                 }
                 let dy = value.translation.height
                 let dx = abs(value.translation.width)
                 if dy > 95, dy > dx * 1.3 {
-                    onDismiss()
+                    controller.dismissLightbox()
                 } else {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
                         verticalDismissOffset = 0
@@ -568,29 +461,26 @@ struct ClassPhotoLightboxView: View {
 
     @ViewBuilder
     private func photoPageView(_ photo: MobileClassroomPhoto) -> some View {
-        let availability = store.actionAvailability(for: photo)
-        let isActivePage = (photo.id == session.currentPhotoId)
-        let boxes = faceBoxes(for: photo)
+        let availability = controller.store.actionAvailability(for: photo)
+        let isActivePage = (photo.id == session?.currentPhotoId)
+        let boxes = controller.faceBoxes(for: photo)
 
         if availability.fileState == .available {
             LightboxZoomablePhotoStage(
                 localFilePath: photo.localFilePath,
-                faceBoxes: session.isChromeHidden ? [] : boxes,
-                selectedBoxId: isActivePage ? session.selectedFaceBoxId : nil,
-                isFocusedOnFace: isActivePage ? session.isFocusedOnFace : false,
+                faceBoxes: isChromeHidden ? [] : boxes,
+                selectedBoxId: isActivePage ? session?.selectedFaceBoxId : nil,
+                isFocusedOnFace: isActivePage ? (session?.isFocusedOnFace ?? false) : false,
                 onSelectBox: { boxId in
                     CubbyTheme.triggerSelectionHaptic()
-                    session.selectFaceBox(boxId)
+                    controller.selectLightboxFaceBox(boxId)
                 },
                 onTapEmptySpace: {
-                    session.handleEmptyPhotoTap()
+                    controller.handleLightboxEmptyTap()
                 },
                 onZoomStateChanged: { zoomed in
                     if isActivePage {
-                        isCurrentPhotoZoomed = zoomed
-                        if !zoomed && session.isFocusedOnFace {
-                            session.isFocusedOnFace = false
-                        }
+                        controller.handleLightboxZoomChanged(zoomed)
                     }
                 }
             )
@@ -600,7 +490,7 @@ struct ClassPhotoLightboxView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    session.handleEmptyPhotoTap()
+                    controller.handleLightboxEmptyTap()
                 }
         }
     }
@@ -608,15 +498,17 @@ struct ClassPhotoLightboxView: View {
     // MARK: - Bottom / Side Thumb-Friendly Tagging Tray
 
     private var taggingTrayContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if session.isReviewComplete {
+        let currentBoxes = controller.currentLightboxPhotoBoxes
+
+        return VStack(alignment: .leading, spacing: 12) {
+            if session?.isReviewComplete == true {
                 reviewCompleteTrayCard
-            } else if let currentPhoto {
-                if currentPhotoBoxes.count > 1 {
-                    faceCycleHeader(boxes: currentPhotoBoxes)
+            } else if let currentPhoto = controller.currentLightboxPhoto {
+                if currentBoxes.count > 1 {
+                    faceCycleHeader(boxes: currentBoxes)
                 }
 
-                if let selectedFaceBox {
+                if let selectedFaceBox = controller.selectedFaceBox {
                     selectedFaceTrayCard(selectedFaceBox, photo: currentPhoto)
                 } else {
                     restingSummaryTrayCard(photo: currentPhoto)
@@ -629,13 +521,13 @@ struct ClassPhotoLightboxView: View {
     }
 
     private func faceCycleHeader(boxes: [InteractiveFaceBoxItem]) -> some View {
-        let currentIdx = boxes.firstIndex(where: { $0.id == session.selectedFaceBoxId })
+        let currentIdx = boxes.firstIndex(where: { $0.id == session?.selectedFaceBoxId })
         let label = currentIdx.map { "Face \($0 + 1) of \(boxes.count)" } ?? "\(boxes.count) faces detected"
 
         return HStack(spacing: 8) {
             Button {
                 CubbyTheme.triggerSelectionHaptic()
-                session.cycleFace(step: -1, boxes: boxes)
+                controller.cycleLightboxFace(step: -1)
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.subheadline.weight(.bold))
@@ -658,7 +550,7 @@ struct ClassPhotoLightboxView: View {
 
             Button {
                 CubbyTheme.triggerSelectionHaptic()
-                session.cycleFace(step: 1, boxes: boxes)
+                controller.cycleLightboxFace(step: 1)
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.subheadline.weight(.bold))
@@ -691,7 +583,7 @@ struct ClassPhotoLightboxView: View {
 
             Button {
                 CubbyTheme.triggerSuccessHaptic()
-                onDismiss()
+                controller.dismissLightbox()
             } label: {
                 Text("Done")
                     .font(.subheadline.weight(.bold))
@@ -708,6 +600,8 @@ struct ClassPhotoLightboxView: View {
         _ item: InteractiveFaceBoxItem,
         photo: MobileClassroomPhoto
     ) -> some View {
+        let totalPending = controller.totalPendingFacesCount
+
         switch item {
         case .suggestion(let suggestion):
             VStack(alignment: .leading, spacing: 12) {
@@ -736,8 +630,8 @@ struct ClassPhotoLightboxView: View {
 
                     Spacer()
 
-                    if totalPendingFacesCount > 0 {
-                        Text("\(totalPendingFacesCount) left")
+                    if totalPending > 0 {
+                        Text("\(totalPending) left")
                             .font(.caption.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.white.opacity(0.65))
@@ -746,7 +640,11 @@ struct ClassPhotoLightboxView: View {
 
                 HStack(spacing: 8) {
                     Button {
-                        Task { await acceptSuggestion(suggestion) }
+                        Task {
+                            if await controller.acceptSuggestion(suggestion) {
+                                CubbyTheme.triggerSuccessHaptic()
+                            }
+                        }
                     } label: {
                         Text("Tag \(suggestion.studentShortName) ✓")
                             .font(.subheadline.weight(.bold))
@@ -755,11 +653,15 @@ struct ClassPhotoLightboxView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(CubbyTheme.emerald)
-                    .disabled(isMutating)
+                    .disabled(controller.isMutating)
                     .accessibilityIdentifier("cubby.photos.lightboxAcceptSuggestion")
 
                     Button {
-                        Task { await rejectSuggestion(suggestion) }
+                        Task {
+                            if await controller.rejectSuggestion(suggestion) {
+                                CubbyTheme.triggerSelectionHaptic()
+                            }
+                        }
                     } label: {
                         Text("Not \(suggestion.studentShortName)")
                             .font(.subheadline.weight(.semibold))
@@ -769,11 +671,18 @@ struct ClassPhotoLightboxView: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(.white)
-                    .disabled(isMutating)
+                    .disabled(controller.isMutating)
                     .accessibilityIdentifier("cubby.photos.lightboxRejectSuggestion")
 
                     Button(role: .destructive) {
-                        Task { await dismissFaceBox(photoId: photo.id, faceBox: suggestion.faceBox) }
+                        Task {
+                            if await controller.dismissFaceBox(
+                                photoId: photo.id,
+                                faceBox: suggestion.faceBox
+                            ) {
+                                CubbyTheme.triggerSelectionHaptic()
+                            }
+                        }
                     } label: {
                         Image(systemName: "xmark")
                             .font(.subheadline.weight(.bold))
@@ -781,7 +690,7 @@ struct ClassPhotoLightboxView: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(.white)
-                    .disabled(isMutating)
+                    .disabled(controller.isMutating)
                     .accessibilityLabel("Dismiss face")
                     .accessibilityIdentifier("cubby.photos.lightboxDismissFace")
                 }
@@ -813,8 +722,8 @@ struct ClassPhotoLightboxView: View {
 
                     Spacer()
 
-                    if totalPendingFacesCount > 0 {
-                        Text("\(totalPendingFacesCount) left")
+                    if totalPending > 0 {
+                        Text("\(totalPending) left")
                             .font(.caption.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.white.opacity(0.65))
@@ -826,7 +735,12 @@ struct ClassPhotoLightboxView: View {
                         ForEach(reviewItem.candidates.prefix(3), id: \.studentId) { candidate in
                             Button {
                                 Task {
-                                    await acceptReviewCandidate(reviewItem, studentId: candidate.studentId)
+                                    if await controller.acceptReviewCandidate(
+                                        reviewItem,
+                                        studentId: candidate.studentId
+                                    ) {
+                                        CubbyTheme.triggerSuccessHaptic()
+                                    }
                                 }
                             } label: {
                                 Text(candidate.studentShortName)
@@ -836,7 +750,7 @@ struct ClassPhotoLightboxView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(CubbyTheme.emerald)
-                            .disabled(isMutating)
+                            .disabled(controller.isMutating)
                             .accessibilityIdentifier("cubby.photos.reviewCandidate.\(candidate.studentId)")
                         }
                     }
@@ -845,7 +759,7 @@ struct ClassPhotoLightboxView: View {
                 HStack(spacing: 8) {
                     Button {
                         CubbyTheme.triggerSelectionHaptic()
-                        notListedReviewItem = reviewItem
+                        controller.notListedReviewItem = reviewItem
                     } label: {
                         Text("Not listed…")
                             .font(.subheadline.weight(.semibold))
@@ -853,11 +767,18 @@ struct ClassPhotoLightboxView: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(.white)
-                    .disabled(isMutating)
+                    .disabled(controller.isMutating)
                     .accessibilityIdentifier("cubby.photos.reviewNotListedButton")
 
                     Button(role: .destructive) {
-                        Task { await dismissFaceBox(photoId: photo.id, faceBox: reviewItem.faceBox) }
+                        Task {
+                            if await controller.dismissFaceBox(
+                                photoId: photo.id,
+                                faceBox: reviewItem.faceBox
+                            ) {
+                                CubbyTheme.triggerSelectionHaptic()
+                            }
+                        }
                     } label: {
                         Text("Dismiss")
                             .font(.subheadline.weight(.semibold))
@@ -865,14 +786,14 @@ struct ClassPhotoLightboxView: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(.white)
-                    .disabled(isMutating)
+                    .disabled(controller.isMutating)
                     .accessibilityIdentifier("cubby.photos.reviewDismissButton")
                 }
             }
 
         case .confirmedTag(let tag, let box):
             let isStarred = photo.reportSelectedStudentIds.contains(tag.studentId)
-            let rosterStudent = detail.roster.first(where: { $0.studentId == tag.studentId })
+            let rosterStudent = controller.roster.first(where: { $0.studentId == tag.studentId })
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
@@ -902,14 +823,22 @@ struct ClassPhotoLightboxView: View {
                 }
 
                 HStack(spacing: 8) {
-                    if detail.activity.category != nil, let student = rosterStudent {
+                    if controller.activeActivity.category != nil, let student = rosterStudent {
                         Button {
                             Task {
-                                await toggleReportStar(
+                                let outcome = await controller.toggleReportStar(
                                     photo: photo,
                                     student: student,
                                     currentlyStarred: isStarred
                                 )
+                                switch outcome {
+                                case .selected:
+                                    CubbyTheme.triggerSuccessHaptic()
+                                case .unselected:
+                                    CubbyTheme.triggerSelectionHaptic()
+                                case .needsFourthPhotoConfirmation, .failed:
+                                    break
+                                }
                             }
                         } label: {
                             Label(
@@ -921,15 +850,21 @@ struct ClassPhotoLightboxView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(isStarred ? .orange : CubbyTheme.emerald)
-                        .disabled(isMutating)
+                        .disabled(controller.isMutating)
                         .accessibilityIdentifier("cubby.photos.lightboxReportStar.\(student.studentId)")
                     }
 
                     Button(role: .destructive) {
                         if let student = rosterStudent {
                             Task {
-                                await toggleManualTag(photo: photo, student: student, currentlyTagged: true)
-                                session.selectFaceBox(nil)
+                                if await controller.toggleManualTag(
+                                    photo: photo,
+                                    student: student,
+                                    currentlyTagged: true
+                                ) {
+                                    CubbyTheme.triggerSelectionHaptic()
+                                    controller.selectLightboxFaceBox(nil)
+                                }
                             }
                         }
                     } label: {
@@ -939,7 +874,7 @@ struct ClassPhotoLightboxView: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(.red)
-                    .disabled(isMutating || rosterStudent == nil)
+                    .disabled(controller.isMutating || rosterStudent == nil)
                     .accessibilityIdentifier("cubby.photos.lightboxRemoveTag")
                 }
             }
@@ -948,15 +883,19 @@ struct ClassPhotoLightboxView: View {
 
     private func restingSummaryTrayCard(photo: MobileClassroomPhoto) -> some View {
         let tagNames = photo.tags.map(\.studentShortName)
-        let nextPending = nextPendingPhoto(excluding: photo.id)
+        let nextPending = controller.nextPendingPhoto(excluding: photo.id)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 if tagNames.isEmpty {
-                    Text(currentPhotoBoxes.isEmpty ? "No faces detected on this photo" : "Tap a face box to tag")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.75))
-                        .lineLimit(1)
+                    Text(
+                        controller.currentLightboxPhotoBoxes.isEmpty
+                            ? "No faces detected on this photo"
+                            : "Tap a face box to tag"
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
                 } else {
                     Text("Tagged: \(tagNames.joined(separator: ", "))")
                         .font(.subheadline.weight(.medium))
@@ -966,14 +905,10 @@ struct ClassPhotoLightboxView: View {
 
                 Spacer(minLength: 4)
 
-                if let nextPending {
+                if nextPending != nil {
                     Button {
                         CubbyTheme.triggerSelectionHaptic()
-                        isCurrentPhotoZoomed = false
-                        if !session.photoIds.contains(nextPending.id) {
-                            session.photoIds.append(nextPending.id)
-                        }
-                        session.selectPhoto(nextPending.id, boxes: faceBoxes(for: nextPending))
+                        controller.jumpToNextPendingPhoto()
                     } label: {
                         HStack(spacing: 4) {
                             Text("Next pending")
@@ -992,7 +927,7 @@ struct ClassPhotoLightboxView: View {
 
             Button {
                 CubbyTheme.triggerSelectionHaptic()
-                isTagsSheetPresented = true
+                controller.isLightboxTagsSheetPresented = true
             } label: {
                 Label("Manual Tags & Actions", systemImage: "tag")
                     .font(.subheadline.weight(.semibold))
@@ -1001,272 +936,6 @@ struct ClassPhotoLightboxView: View {
             .buttonStyle(.bordered)
             .tint(.white)
             .accessibilityIdentifier("cubby.photos.lightboxManualTagsButton")
-        }
-    }
-
-    // MARK: - Actions & Auto-Advance
-
-    private func showToast(_ text: String) {
-        statusToast = text
-        Task {
-            try? await Task.sleep(for: .seconds(1.8))
-            if statusToast == text {
-                statusToast = nil
-            }
-        }
-    }
-
-    private func advanceAfterMutation(on photoId: String) {
-        let updatedPhoto = photosById[photoId]
-        let updatedBoxes = updatedPhoto.map(faceBoxes(for:)) ?? []
-        let nextPhoto = nextPendingPhoto(excluding: photoId)
-        let nextBoxes = nextPhoto.map(faceBoxes(for:)) ?? []
-        if nextPhoto?.id != photoId {
-            isCurrentPhotoZoomed = false
-        }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            session.advanceAfterResolvingFace(
-                currentPhotoBoxes: updatedBoxes,
-                nextPendingPhotoId: nextPhoto?.id,
-                nextPendingPhotoBoxes: nextBoxes
-            )
-        }
-    }
-
-    private func acceptSuggestion(_ suggestion: MobileActivityFaceSuggestion) async {
-        guard let faceAnalysisStore else { return }
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            _ = try await faceAnalysisStore.acceptSuggestion(
-                suggestion,
-                activityId: detail.activity.id
-            )
-            CubbyTheme.triggerSuccessHaptic()
-            await onDetailMutated()
-            advanceAfterMutation(on: suggestion.photoId)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func rejectSuggestion(_ suggestion: MobileActivityFaceSuggestion) async {
-        guard let faceAnalysisStore else { return }
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            try await faceAnalysisStore.rejectSuggestion(
-                suggestion,
-                activityId: detail.activity.id
-            )
-            CubbyTheme.triggerSelectionHaptic()
-            await onDetailMutated()
-            advanceAfterMutation(on: suggestion.photoId)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func acceptReviewCandidate(
-        _ item: MobileActivityReviewQueueItem,
-        studentId: String
-    ) async {
-        guard let faceAnalysisStore else { return }
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            _ = try await faceAnalysisStore.acceptReviewCandidate(
-                item,
-                studentId: studentId,
-                activityId: detail.activity.id
-            )
-            CubbyTheme.triggerSuccessHaptic()
-            await onDetailMutated()
-            advanceAfterMutation(on: item.photoId)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func resolveNotListed(
-        _ item: MobileActivityReviewQueueItem,
-        pickedStudentId: String?
-    ) async {
-        guard let faceAnalysisStore else { return }
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            try await faceAnalysisStore.resolveReviewNotListed(
-                item,
-                pickedStudentId: pickedStudentId,
-                activityId: detail.activity.id
-            )
-            CubbyTheme.triggerSuccessHaptic()
-            await onDetailMutated()
-            advanceAfterMutation(on: item.photoId)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func dismissFaceBox(photoId: String, faceBox: MobileNormalizedFaceBox) async {
-        guard let faceAnalysisStore else { return }
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            try await faceAnalysisStore.dismissReviewItem(
-                MobileActivityReviewQueueItem(
-                    photoId: photoId,
-                    faceId: "",
-                    faceBox: faceBox,
-                    candidates: []
-                ),
-                activityId: detail.activity.id
-            )
-            CubbyTheme.triggerSelectionHaptic()
-            await onDetailMutated()
-            advanceAfterMutation(on: photoId)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func toggleManualTag(
-        photo: MobileClassroomPhoto,
-        student: MobileActivityRosterStudent,
-        currentlyTagged: Bool
-    ) async {
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            _ = try await store.setPhotoTag(
-                photoId: photo.id,
-                studentId: student.studentId,
-                tagged: !currentlyTagged
-            )
-            CubbyTheme.triggerSelectionHaptic()
-            await onDetailMutated()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func toggleReportStar(
-        photo: MobileClassroomPhoto,
-        student: MobileActivityRosterStudent,
-        currentlyStarred: Bool
-    ) async {
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            if currentlyStarred {
-                _ = try await store.deselectPhotoForReport(
-                    studentId: student.studentId,
-                    photoId: photo.id
-                )
-                CubbyTheme.triggerSelectionHaptic()
-                await onDetailMutated()
-            } else {
-                let outcome = try await store.selectPhotoForReport(
-                    studentId: student.studentId,
-                    photoId: photo.id,
-                    confirmFourthPhoto: false
-                )
-                switch outcome {
-                case .selected, .alreadySelected:
-                    CubbyTheme.triggerSuccessHaptic()
-                    await onDetailMutated()
-                case .needsFourthPhotoConfirmation(_, let currentCount):
-                    pendingFourthConfirm = FourthPhotoConfirmRequest(
-                        photoId: photo.id,
-                        studentId: student.studentId,
-                        studentName: student.shortName,
-                        currentCount: currentCount
-                    )
-                }
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func confirmFourthReportPhoto(photoId: String, studentId: String) async {
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            _ = try await store.selectPhotoForReport(
-                studentId: studentId,
-                photoId: photoId,
-                confirmFourthPhoto: true
-            )
-            CubbyTheme.triggerSuccessHaptic()
-            await onDetailMutated()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func setAsCover(photo: MobileClassroomPhoto) async {
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            _ = try await store.setActivityCover(activityId: detail.activity.id, fromPhotoId: photo.id)
-            CubbyTheme.triggerSuccessHaptic()
-            showToast("Set as Activity cover")
-            await onDetailMutated()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func movePhoto(_ photo: MobileClassroomPhoto, to destinationActivityId: String?) async {
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            let result = try await store.movePhotos(photoIds: [photo.id], toActivityId: destinationActivityId)
-            if result.movedCount == 0 && result.skippedDuplicateCount > 0 {
-                showToast("Photo is already in that Activity")
-                return
-            }
-            CubbyTheme.triggerSuccessHaptic()
-            await onDetailMutated()
-            let hasRemaining = session.handlePhotoRemoved(removedId: photo.id) { id in
-                photosById[id].map(faceBoxes(for:)) ?? []
-            }
-            if !hasRemaining {
-                onDismiss()
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func deletePhoto(_ photo: MobileClassroomPhoto) async {
-        isMutating = true
-        errorMessage = nil
-        defer { isMutating = false }
-        do {
-            _ = try await store.deletePhotos(photoIds: [photo.id])
-            CubbyTheme.triggerSuccessHaptic()
-            await onDetailMutated()
-            let hasRemaining = session.handlePhotoRemoved(removedId: photo.id) { id in
-                photosById[id].map(faceBoxes(for:)) ?? []
-            }
-            if !hasRemaining {
-                onDismiss()
-            }
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 

@@ -9,18 +9,9 @@ import UIKit
 #endif
 
 /// Inside-Activity view (`ADR-0016`, Phase 3 Ticket 04):
-/// - Compact Activity metadata strip (date, category badge, photo count, and 44pt **Roster** trigger).
-/// - Top horizontal **Missing / Roster Strip** (students with `0` surfaced first; explicit **Pick for
-///   Parents** entry button; tapping a tagged student filters the grid; tapping an untagged student
-///   explains manual count vs. Photo Tags without a dead-end empty screen).
-/// - Single mutually-exclusive status slot (import progress, CoreML face progress, or face review
-///   launcher) plus auto-dismissing floating toasts so the photo grid stays generous.
-/// - **Pick for Parents** mode grouping each student's photos into horizontal rows (`Need` first,
-///   then `✓` covered, plus trailing untagged photos) with live cross-row group-photo coverage,
-///   `Need only` filter, smooth jump-to-row chips, hidden Tab Bar, and one-tap native Share Sheet.
-/// - Batch **Select Photos to Move or Delete** mode accessible from `⋯`.
-/// - Redesigned **Activity Roster** sheet with `Needs Photos` / `Photographed` sections, 44pt
-///   optimistic steppers, inline **Sync Counts**, and standard top-right `Done`.
+/// Thin declarative shell over `@Observable` `PhotoActivityController`, which owns single-pass
+/// detail loading, **Pick for Parents** selection, batch management, **Lightbox** session state,
+/// and unified mutations.
 struct ClassPhotoActivityDetailView: View {
     let activitySummary: MobilePhotoActivitySummary
     @Bindable var store: ClassPhotosStore
@@ -28,53 +19,27 @@ struct ClassPhotoActivityDetailView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum SelectionMode: Equatable {
-        case none
-        case pickForParents
-        case manageBatch
-    }
-
-    private struct PhotoImportProgress: Equatable {
-        let completed: Int
-        let total: Int
-    }
-
-    private struct MovePhotosRequest: Identifiable {
-        let id = UUID()
-        let photoIds: [String]
-    }
-
-    private struct DeletePhotosRequest: Identifiable {
-        let id = UUID()
-        let photoIds: [String]
-    }
-
-    @State private var detail: PhotoActivityDetailView?
-    @State private var isLoading = false
-    @State private var errorMessage: String?
-    @State var photoFilter: ActivityPhotoFilter = .all
-    @State var untaggedHintStudentId: String?
-    @State private var selectionMode: SelectionMode = .none
-    @State var parentSelection = ParentAlbumSelection()
-    @State var parentsRowOrder: [String] = []
-    @State var parentsUncoveredOnly = false
-    @State var hasSharedCurrentSelection = false
-    @State private var isDiscardParentPicksDialogPresented = false
-    @State private var batchSelectedPhotoIds: Set<String> = []
-    @State private var sharePayload: ShareBatchPayload?
-    @State var isRosterSheetPresented = false
-    @State private var isEditSheetPresented = false
-    @State private var lightboxPresentation: PhotoLightboxPresentation?
-    @State private var moveRequest: MovePhotosRequest?
-    @State private var deleteRequest: DeletePhotosRequest?
-    @State private var currentCoverPhotoId: String?
-    @State private var toastMessage: String?
-    @State private var toastDismissTask: Task<Void, Never>?
-    @State private var importProgress: PhotoImportProgress?
-    @State private var loadGeneration: UInt64 = 0
+    @State var controller: PhotoActivityController
     #if canImport(PhotosUI)
     @State private var pickerItems: [PhotosPickerItem] = []
     #endif
+
+    init(
+        activitySummary: MobilePhotoActivitySummary,
+        store: ClassPhotosStore,
+        faceAnalysisStore: FaceAnalysisStore? = nil
+    ) {
+        self.activitySummary = activitySummary
+        self.store = store
+        self.faceAnalysisStore = faceAnalysisStore
+        _controller = State(
+            initialValue: PhotoActivityController(
+                activitySummary: activitySummary,
+                store: store,
+                faceAnalysisStore: faceAnalysisStore
+            )
+        )
+    }
 
     private let columns = [
         GridItem(.flexible(), spacing: 3),
@@ -82,111 +47,15 @@ struct ClassPhotoActivityDetailView: View {
         GridItem(.flexible(), spacing: 3),
     ]
 
-    var activeActivity: MobilePhotoActivitySummary {
-        detail?.activity ?? activitySummary
-    }
-
-    var allPhotos: [MobileClassroomPhoto] {
-        detail?.photos ?? []
-    }
-
-    var roster: [MobileActivityRosterStudent] {
-        detail?.roster ?? []
-    }
-
-    var parentCoverage: ParentAlbumCoverageSummary {
-        parentSelection.coverage(photos: allPhotos, roster: roster)
-    }
-
-    var parentGroupedRows: ParentAlbumGroupedRows {
-        parentSelection.groupedRows(
-            photos: allPhotos,
-            roster: roster,
-            rowOrder: parentsRowOrder,
-            uncoveredOnly: parentsUncoveredOnly
-        )
-    }
-
-    var untaggedPhotoCount: Int {
-        allPhotos.reduce(0) { $0 + ($1.tags.isEmpty ? 1 : 0) }
-    }
-
-    private var displayedPhotos: [MobileClassroomPhoto] {
-        photoFilter.apply(to: allPhotos)
-    }
-
-    private var displayedUntaggedCount: Int {
-        displayedPhotos.reduce(0) { $0 + ($1.tags.isEmpty ? 1 : 0) }
-    }
-
-    var filteredStudent: MobileActivityRosterStudent? {
-        guard let filterStudentId = photoFilter.studentId else { return nil }
-        return roster.first(where: { $0.studentId == filterStudentId })
-    }
-
-    var untaggedHintStudent: MobileActivityRosterStudent? {
-        guard let untaggedHintStudentId else { return nil }
-        return roster.first(where: { $0.studentId == untaggedHintStudentId })
-    }
-
-    private var facePhase: FaceAnalysisPhase {
-        faceAnalysisStore?.phase(for: activitySummary.id) ?? .idle
-    }
-
-    private var suggestionsByPhoto: [String: [MobileActivityFaceSuggestion]] {
-        faceAnalysisStore?.suggestionsByPhoto(for: activitySummary.id) ?? [:]
-    }
-
-    private var reviewQueue: [MobileActivityReviewQueueItem] {
-        faceAnalysisStore?.reviewQueue(for: activitySummary.id) ?? []
-    }
-
-    private var isImportingPhotos: Bool {
-        importProgress != nil || store.isImporting
-    }
-
-    private var importingStatusText: String {
-        guard let progress = importProgress else {
-            return "Importing photos…"
-        }
-        if progress.total <= 1 {
-            return "Importing photo…"
-        }
-        if progress.completed < progress.total {
-            return "Preparing photo \(progress.completed + 1) of \(progress.total)…"
-        }
-        return "Saving \(progress.total) photos…"
-    }
-
-    private var pendingFaceTotals: (suggestions: Int, reviews: Int) {
-        displayedPhotos.reduce(into: (suggestions: 0, reviews: 0)) { acc, photo in
-            let counts = PhotoLightboxSession.pendingCounts(
-                for: photo,
-                canRunFaceAnalysis: store.actionAvailability(for: photo).canRunFaceAnalysis,
-                suggestionsByPhoto: suggestionsByPhoto,
-                reviewQueue: reviewQueue
-            )
-            acc.suggestions += counts.suggestions
-            acc.reviews += counts.reviews
-        }
-    }
-
     private var navigationTitleText: String {
-        switch selectionMode {
+        switch controller.selectionMode {
         case .none:
-            return activeActivity.name
+            return controller.activeActivity.name
         case .pickForParents:
             return "Pick for Parents"
         case .manageBatch:
             return "Select Photos"
         }
-    }
-
-    private var shouldShowFaceProgressBar: Bool {
-        faceAnalysisStore != nil
-            && store.canRunFaceAnalysis(photos: allPhotos)
-            && facePhase != .idle
-            && facePhase != .completed
     }
 
     var animationForTransitions: Animation? {
@@ -196,66 +65,66 @@ struct ClassPhotoActivityDetailView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
-                if detail == nil, !isLoading, let errorMessage {
+                if controller.detail == nil, !controller.isLoading, let errorMessage = controller.errorMessage {
                     loadErrorView(message: errorMessage)
                 } else {
-                    if selectionMode == .none {
+                    if controller.selectionMode == .none {
                         activityMetadataBar
                         Divider()
                     }
 
-                    if !roster.isEmpty, selectionMode == .none {
+                    if !controller.roster.isEmpty, controller.selectionMode == .none {
                         rosterStripHeader
                         Divider()
                     }
 
-                    if selectionMode == .none, let errorMessage {
+                    if controller.selectionMode == .none, let errorMessage = controller.errorMessage {
                         inlineErrorBanner(message: errorMessage)
                         Divider()
                     }
 
-                    if selectionMode == .none {
+                    if controller.selectionMode == .none {
                         singleContextualStatusSlot
                     }
 
-                    if isLoading && detail == nil {
+                    if controller.isLoading && controller.detail == nil {
                         ProgressView("Loading Activity…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(CubbyTheme.groupedBackground)
-                    } else if selectionMode == .pickForParents {
+                    } else if controller.selectionMode == .pickForParents {
                         pickForParentsGroupedBody
-                    } else if displayedPhotos.isEmpty && isImportingPhotos {
-                        ProgressView(importingStatusText)
+                    } else if controller.displayedPhotos.isEmpty && controller.isImportingPhotos {
+                        ProgressView(controller.importingStatusText)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(CubbyTheme.groupedBackground)
-                    } else if displayedPhotos.isEmpty {
+                    } else if controller.displayedPhotos.isEmpty {
                         emptyPhotosState
                     } else {
                         ScrollView {
                             LazyVGrid(columns: columns, spacing: 3) {
-                                ForEach(Array(displayedPhotos.enumerated()), id: \.element.id) { index, photo in
-                                    photoGridCell(photo, index: index, total: displayedPhotos.count)
+                                ForEach(Array(controller.displayedPhotos.enumerated()), id: \.element.id) { index, photo in
+                                    photoGridCell(photo, index: index, total: controller.displayedPhotos.count)
                                 }
                             }
                             .padding(.vertical, 3)
                         }
                         .background(CubbyTheme.groupedBackground)
                         .refreshable {
-                            await loadDetail()
+                            await controller.loadDetail()
                         }
                     }
 
-                    if selectionMode == .pickForParents {
+                    if controller.selectionMode == .pickForParents {
                         parentAlbumBottomBar
-                    } else if selectionMode == .manageBatch {
+                    } else if controller.selectionMode == .manageBatch {
                         batchManageBottomBar
                     }
                 }
             }
 
-            if let toastMessage {
+            if let toastMessage = controller.toastMessage {
                 floatingToastPill(message: toastMessage)
-                    .padding(.bottom, selectionMode == .none ? 14 : 78)
+                    .padding(.bottom, controller.selectionMode == .none ? 14 : 78)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     .zIndex(20)
             }
@@ -264,18 +133,20 @@ struct ClassPhotoActivityDetailView: View {
         .navigationTitle(navigationTitleText)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(selectionMode == .none ? .visible : .hidden, for: .tabBar)
+        .toolbar(controller.selectionMode == .none ? .visible : .hidden, for: .tabBar)
         #endif
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                switch selectionMode {
+                switch controller.selectionMode {
                 case .pickForParents:
                     Button("Done") {
                         CubbyTheme.triggerSelectionHaptic()
-                        if !parentSelection.selectedPhotoIds.isEmpty && !hasSharedCurrentSelection {
-                            isDiscardParentPicksDialogPresented = true
+                        if !controller.parentSelection.selectedPhotoIds.isEmpty && !controller.hasSharedCurrentSelection {
+                            controller.isDiscardParentPicksDialogPresented = true
                         } else {
-                            exitSelectionMode()
+                            withAnimation(animationForTransitions) {
+                                controller.exitSelectionMode()
+                            }
                         }
                     }
                     .font(.subheadline.weight(.semibold))
@@ -284,7 +155,9 @@ struct ClassPhotoActivityDetailView: View {
                 case .manageBatch:
                     Button("Done") {
                         CubbyTheme.triggerSelectionHaptic()
-                        exitSelectionMode()
+                        withAnimation(animationForTransitions) {
+                            controller.exitSelectionMode()
+                        }
                     }
                     .font(.subheadline.weight(.semibold))
 
@@ -304,14 +177,14 @@ struct ClassPhotoActivityDetailView: View {
                         pickerItems = []
                         Task { await importPickedPhotos(batch) }
                     }
-                    .disabled(isImportingPhotos)
+                    .disabled(controller.isImportingPhotos)
                     .accessibilityLabel("Import photos")
                     .accessibilityIdentifier("cubby.photos.activityImportButton")
                     #endif
 
                     Menu {
-                        if !allPhotos.isEmpty {
-                            let canPickAny = store.canPickForParents(photos: allPhotos)
+                        if !controller.allPhotos.isEmpty {
+                            let canPickAny = store.canPickForParents(photos: controller.allPhotos)
                             Button {
                                 enterPickForParentsMode()
                             } label: {
@@ -327,7 +200,7 @@ struct ClassPhotoActivityDetailView: View {
                         }
 
                         Button {
-                            isEditSheetPresented = true
+                            controller.isEditSheetPresented = true
                         } label: {
                             Label("Edit Activity & Cover", systemImage: "pencil")
                         }
@@ -339,96 +212,93 @@ struct ClassPhotoActivityDetailView: View {
                 }
             }
         }
-        .task(id: "\(activitySummary.id)-\(store.refreshRevision)") {
-            await loadDetail()
-            if store.canRunFaceAnalysis(photos: allPhotos) {
-                await faceAnalysisStore?.onActivityOpened(activityId: activitySummary.id)
-            } else {
-                _ = await faceAnalysisStore?.loadEvaluation(activityId: activitySummary.id)
-            }
+        .task(id: activitySummary.id) {
+            await controller.onAppear()
+        }
+        .onChange(of: store.refreshRevision) { _, newRevision in
+            Task { await controller.handleStoreRevisionChanged(newRevision) }
         }
         .onDisappear {
-            toastDismissTask?.cancel()
+            controller.cancelTransientTasks()
         }
-        .sheet(isPresented: $isRosterSheetPresented) {
-            if let current = detail {
+        .sheet(isPresented: $controller.isRosterSheetPresented) {
+            if let current = controller.detail {
                 ActivityRosterSheet(
                     detail: current,
                     store: store,
                     onUpdated: { updatedDetail in
-                        detail = updatedDetail
+                        controller.applyUpdatedDetail(updatedDetail)
                     }
                 )
             }
         }
-        .sheet(isPresented: $isEditSheetPresented) {
-            EditPhotoActivitySheet(store: store, activity: activeActivity) { _ in
-                Task { await loadDetail() }
+        .sheet(isPresented: $controller.isEditSheetPresented) {
+            EditPhotoActivitySheet(store: store, activity: controller.activeActivity) { _ in
+                Task { await controller.loadDetail() }
             }
         }
-        .cubbyFullScreenCover(item: $lightboxPresentation) { presentation in
-            if let current = detail {
-                ClassPhotoLightboxView(
-                    presentation: presentation,
-                    detail: current,
-                    displayedPhotos: displayedPhotos,
-                    store: store,
-                    faceAnalysisStore: faceAnalysisStore,
-                    onDetailMutated: {
-                        await loadDetail()
-                    },
-                    onDismiss: {
-                        lightboxPresentation = nil
-                    }
-                )
-            }
+        .cubbyFullScreenCover(item: $controller.lightboxPresentation) { _ in
+            ClassPhotoLightboxView(controller: controller)
         }
-        .sheet(item: $moveRequest) { request in
+        .sheet(item: $controller.moveRequest) { request in
             MovePhotoPickerSheet(
                 photoCount: request.photoIds.count,
-                activities: detail?.availableActivities ?? [],
-                currentActivityId: activeActivity.id,
+                activities: controller.detail?.availableActivities ?? [],
+                currentActivityId: controller.activeActivity.id,
                 onSelectDestination: { destId in
-                    Task { await movePhotos(request.photoIds, to: destId) }
+                    Task {
+                        let outcome = await controller.movePhotos(request.photoIds, to: destId)
+                        if case .moved = outcome {
+                            CubbyTheme.triggerSuccessHaptic()
+                            announceIfAvailable(controller.toastMessage)
+                        }
+                    }
                 }
             )
         }
         .confirmationDialog(
             deleteDialogTitle,
             isPresented: Binding(
-                get: { deleteRequest != nil },
-                set: { if !$0 { deleteRequest = nil } }
+                get: { controller.deleteRequest != nil },
+                set: { if !$0 { controller.deleteRequest = nil } }
             ),
             titleVisibility: .visible
         ) {
             Button(deleteButtonTitle, role: .destructive) {
-                if let target = deleteRequest {
-                    deleteRequest = nil
-                    Task { await deletePhotos(target.photoIds) }
+                if let target = controller.deleteRequest {
+                    controller.deleteRequest = nil
+                    Task {
+                        if await controller.deletePhotos(target.photoIds) != nil {
+                            CubbyTheme.triggerSuccessHaptic()
+                            announceIfAvailable(controller.toastMessage)
+                        }
+                    }
                 }
             }
         } message: {
             Text(deleteDialogMessage)
         }
         .confirmationDialog(
-            "Discard \(parentSelection.selectedPhotoIds.count) picked photo\(parentSelection.selectedPhotoIds.count == 1 ? "" : "s")?",
-            isPresented: $isDiscardParentPicksDialogPresented,
+            "Discard \(controller.parentSelection.selectedPhotoIds.count) picked photo\(controller.parentSelection.selectedPhotoIds.count == 1 ? "" : "s")?",
+            isPresented: $controller.isDiscardParentPicksDialogPresented,
             titleVisibility: .visible
         ) {
             Button("Discard Picks", role: .destructive) {
-                exitSelectionMode()
+                withAnimation(animationForTransitions) {
+                    controller.exitSelectionMode()
+                }
             }
             Button("Keep Picking", role: .cancel) {}
         } message: {
             Text("You haven’t shared these picks for parents yet.")
         }
-        .cubbyNativePhotoShareSheet(payload: $sharePayload) { completed in
+        .cubbyNativePhotoShareSheet(payload: $controller.sharePayload) { completed in
             if completed {
-                let count = parentSelection.selectedPhotoIds.count
                 CubbyTheme.triggerSuccessHaptic()
-                hasSharedCurrentSelection = true
-                exitSelectionMode()
-                showToast("Shared \(count) photo\(count == 1 ? "" : "s")")
+                withAnimation(animationForTransitions) {
+                    controller.handleParentShareCompleted()
+                }
+                announceIfAvailable(controller.toastMessage)
             }
         }
     }
@@ -436,7 +306,10 @@ struct ClassPhotoActivityDetailView: View {
     // MARK: - Compact Activity Metadata Strip
 
     private var activityMetadataBar: some View {
-        HStack(spacing: 8) {
+        let activeActivity = controller.activeActivity
+        let photoCount = controller.allPhotos.count
+
+        return HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Text(CubbyISODate.readableDateLabel(from: activeActivity.activityDate))
                     .font(.caption.weight(.medium))
@@ -463,7 +336,7 @@ struct ClassPhotoActivityDetailView: View {
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
 
-                Text("\(allPhotos.count) photo\(allPhotos.count == 1 ? "" : "s")")
+                Text("\(photoCount) photo\(photoCount == 1 ? "" : "s")")
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -474,7 +347,7 @@ struct ClassPhotoActivityDetailView: View {
 
             Button {
                 CubbyTheme.triggerSelectionHaptic()
-                isRosterSheetPresented = true
+                controller.isRosterSheetPresented = true
             } label: {
                 Label(
                     "Roster \(activeActivity.photographedCount)/\(activeActivity.rosteredCount)",
@@ -501,11 +374,13 @@ struct ClassPhotoActivityDetailView: View {
 
     @ViewBuilder
     private var singleContextualStatusSlot: some View {
-        if isImportingPhotos {
+        let pendingTotals = controller.pendingFaceTotals
+
+        if controller.isImportingPhotos {
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
-                Text(importingStatusText)
+                Text(controller.importingStatusText)
                     .font(.caption.weight(.medium))
                 Spacer()
             }
@@ -514,33 +389,33 @@ struct ClassPhotoActivityDetailView: View {
             .background(CubbyTheme.emerald.opacity(0.10))
             .accessibilityIdentifier("cubby.photos.importingBanner")
             Divider()
-        } else if shouldShowFaceProgressBar, let faceStore = faceAnalysisStore {
+        } else if controller.shouldShowFaceProgressBar, let faceStore = faceAnalysisStore {
             ActivityFaceProgressBarView(
-                phase: facePhase,
+                phase: controller.facePhase,
                 onPause: {
-                    Task { await faceStore.pauseAnalysis(activityId: activitySummary.id) }
+                    Task { await faceStore.pauseAnalysis(activityId: controller.activityId) }
                 },
                 onResume: {
-                    Task { await faceStore.resumeAnalysis(activityId: activitySummary.id) }
+                    Task { await faceStore.resumeAnalysis(activityId: controller.activityId) }
                 }
             )
             Divider()
-        } else if !displayedPhotos.isEmpty,
-                  (pendingFaceTotals.suggestions + pendingFaceTotals.reviews) > 0
+        } else if !controller.displayedPhotos.isEmpty,
+                  (pendingTotals.suggestions + pendingTotals.reviews) > 0
         {
             ActivityFaceReviewLauncherBanner(
-                suggestionCount: pendingFaceTotals.suggestions,
-                reviewCount: pendingFaceTotals.reviews,
+                suggestionCount: pendingTotals.suggestions,
+                reviewCount: pendingTotals.reviews,
                 onLaunchReview: {
-                    lightboxPresentation = PhotoLightboxPresentation(mode: .reviewFaces)
+                    controller.openLightbox(mode: .reviewFaces)
                 }
             )
-        } else if displayedUntaggedCount > 0 {
+        } else if controller.displayedUntaggedCount > 0 {
             ActivityUntaggedReviewLauncherBanner(
-                untaggedCount: displayedUntaggedCount,
-                missingStudentCount: Int(activeActivity.missingCount),
+                untaggedCount: controller.displayedUntaggedCount,
+                missingStudentCount: Int(controller.activeActivity.missingCount),
                 onLaunchReview: {
-                    lightboxPresentation = PhotoLightboxPresentation(mode: .reviewUntagged)
+                    controller.openLightbox(mode: .reviewUntagged)
                 }
             )
         }
@@ -562,7 +437,7 @@ struct ClassPhotoActivityDetailView: View {
 
             Button {
                 withAnimation(animationForTransitions) {
-                    errorMessage = nil
+                    controller.errorMessage = nil
                 }
             } label: {
                 Image(systemName: "xmark")
@@ -588,16 +463,16 @@ struct ClassPhotoActivityDetailView: View {
         total: Int
     ) -> some View {
         let availability = store.actionAvailability(for: photo)
-        let isManage = selectionMode == .manageBatch
-        let isBatchSelected = batchSelectedPhotoIds.contains(photo.id)
+        let isManage = controller.selectionMode == .manageBatch
+        let isBatchSelected = controller.batchSelectedPhotoIds.contains(photo.id)
         let isReportStarred = !photo.reportSelectedStudentIds.isEmpty
-        let isCover = currentCoverPhotoId == photo.id
+        let isCover = controller.currentCoverPhotoId == photo.id
         let pendingCounts = !isManage
             ? PhotoLightboxSession.pendingCounts(
                 for: photo,
                 canRunFaceAnalysis: availability.canRunFaceAnalysis,
-                suggestionsByPhoto: suggestionsByPhoto,
-                reviewQueue: reviewQueue
+                suggestionsByPhoto: controller.suggestionsByPhoto,
+                reviewQueue: controller.reviewQueue
             )
             : (suggestions: 0, reviews: 0)
         let pendingTotal = pendingCounts.suggestions + pendingCounts.reviews
@@ -631,15 +506,9 @@ struct ClassPhotoActivityDetailView: View {
         return Button {
             if isManage {
                 CubbyTheme.triggerSelectionHaptic()
-                if batchSelectedPhotoIds.contains(photo.id) {
-                    batchSelectedPhotoIds.remove(photo.id)
-                } else {
-                    batchSelectedPhotoIds.insert(photo.id)
-                }
+                controller.toggleBatchSelection(photoId: photo.id)
             } else {
-                lightboxPresentation = PhotoLightboxPresentation(
-                    mode: .browse(initialPhotoId: photo.id)
-                )
+                controller.openLightbox(mode: .browse(initialPhotoId: photo.id))
             }
         } label: {
             Color.clear
@@ -732,20 +601,25 @@ struct ClassPhotoActivityDetailView: View {
         .contextMenu {
             if !isManage {
                 Button {
-                    Task { await setAsCover(photo) }
+                    Task {
+                        if await controller.setAsCover(photo) {
+                            CubbyTheme.triggerSuccessHaptic()
+                            announceIfAvailable(controller.toastMessage)
+                        }
+                    }
                 } label: {
                     Label("Set as Cover", systemImage: "photo.artframe")
                 }
                 .disabled(!availability.canSetAsCover)
 
                 Button {
-                    moveRequest = MovePhotosRequest(photoIds: [photo.id])
+                    controller.moveRequest = PhotoActivityController.MovePhotosRequest(photoIds: [photo.id])
                 } label: {
                     Label("Move to Activity…", systemImage: "folder")
                 }
 
                 Button(role: .destructive) {
-                    deleteRequest = DeletePhotosRequest(photoIds: [photo.id])
+                    controller.deleteRequest = PhotoActivityController.DeletePhotosRequest(photoIds: [photo.id])
                 } label: {
                     Label("Delete Photo", systemImage: "trash")
                 }
@@ -776,7 +650,7 @@ struct ClassPhotoActivityDetailView: View {
     // MARK: - Bottom Selection Bars
 
     private var parentAlbumBottomBar: some View {
-        let cov = parentCoverage
+        let cov = controller.parentCoverage
         return VStack(spacing: 0) {
             Divider()
             HStack(spacing: 12) {
@@ -788,8 +662,7 @@ struct ClassPhotoActivityDetailView: View {
                         Button("Clear picks") {
                             CubbyTheme.triggerSelectionHaptic()
                             withAnimation(animationForTransitions) {
-                                parentSelection.clearSelection()
-                                hasSharedCurrentSelection = false
+                                controller.clearParentSelection()
                             }
                         }
                         .font(.caption.weight(.medium))
@@ -804,10 +677,9 @@ struct ClassPhotoActivityDetailView: View {
                 Spacer()
 
                 Button {
-                    let urls = cov.shareFileURLs
-                    guard !urls.isEmpty else { return }
-                    CubbyTheme.triggerLightImpactHaptic()
-                    sharePayload = ShareBatchPayload(urls: urls)
+                    if controller.prepareParentSharePayload() {
+                        CubbyTheme.triggerLightImpactHaptic()
+                    }
                 } label: {
                     Label("Share for Parents", systemImage: "square.and.arrow.up")
                         .font(.subheadline.weight(.semibold))
@@ -825,7 +697,7 @@ struct ClassPhotoActivityDetailView: View {
     }
 
     private var batchManageBottomBar: some View {
-        let count = batchSelectedPhotoIds.count
+        let count = controller.batchSelectedPhotoIds.count
         return VStack(spacing: 0) {
             Divider()
             HStack(spacing: 12) {
@@ -836,7 +708,9 @@ struct ClassPhotoActivityDetailView: View {
                 Spacer()
 
                 Button {
-                    moveRequest = MovePhotosRequest(photoIds: Array(batchSelectedPhotoIds))
+                    controller.moveRequest = PhotoActivityController.MovePhotosRequest(
+                        photoIds: Array(controller.batchSelectedPhotoIds)
+                    )
                 } label: {
                     Label("Move", systemImage: "folder")
                         .font(.subheadline.weight(.semibold))
@@ -846,7 +720,9 @@ struct ClassPhotoActivityDetailView: View {
                 .disabled(count == 0)
 
                 Button(role: .destructive) {
-                    deleteRequest = DeletePhotosRequest(photoIds: Array(batchSelectedPhotoIds))
+                    controller.deleteRequest = PhotoActivityController.DeletePhotosRequest(
+                        photoIds: Array(controller.batchSelectedPhotoIds)
+                    )
                 } label: {
                     Label("Delete", systemImage: "trash")
                         .font(.subheadline.weight(.semibold))
@@ -870,7 +746,7 @@ struct ClassPhotoActivityDetailView: View {
             Text(message)
         } actions: {
             Button("Try Again") {
-                Task { await loadDetail() }
+                Task { await controller.loadDetail() }
             }
             .buttonStyle(.borderedProminent)
             .tint(CubbyTheme.emerald)
@@ -895,7 +771,7 @@ struct ClassPhotoActivityDetailView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 280)
 
-            if photoFilter == .all {
+            if controller.photoFilter == .all {
                 #if canImport(PhotosUI)
                 PhotosPicker(
                     selection: $pickerItems,
@@ -909,14 +785,14 @@ struct ClassPhotoActivityDetailView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(CubbyTheme.emerald)
-                .disabled(isImportingPhotos)
+                .disabled(controller.isImportingPhotos)
                 .padding(.top, 4)
                 #endif
             } else {
                 Button("Show All Photos") {
                     CubbyTheme.triggerSelectionHaptic()
                     withAnimation(animationForTransitions) {
-                        photoFilter = .all
+                        controller.photoFilter = .all
                     }
                 }
                 .font(.subheadline.weight(.semibold))
@@ -931,7 +807,7 @@ struct ClassPhotoActivityDetailView: View {
     }
 
     private var emptyPhotosIcon: String {
-        switch photoFilter {
+        switch controller.photoFilter {
         case .all:
             return "photo.badge.plus"
         case .untagged:
@@ -942,18 +818,18 @@ struct ClassPhotoActivityDetailView: View {
     }
 
     private var emptyPhotosTitle: String {
-        switch photoFilter {
+        switch controller.photoFilter {
         case .all:
             return "No Photos Yet"
         case .untagged:
             return "All Photos Tagged"
         case .student:
-            return "No Photos Tagged with \(filteredStudent?.shortName ?? "Student")"
+            return "No Photos Tagged with \(controller.filteredStudent?.shortName ?? "Student")"
         }
     }
 
     private var emptyPhotosSubtitle: String {
-        switch photoFilter {
+        switch controller.photoFilter {
         case .all:
             return "Import classroom photos directly from your Photo Library to track student coverage."
         case .untagged:
@@ -976,7 +852,9 @@ struct ClassPhotoActivityDetailView: View {
                 .lineLimit(2)
 
             Button {
-                dismissToast()
+                withAnimation(animationForTransitions) {
+                    controller.dismissToast()
+                }
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption2.weight(.bold))
@@ -998,211 +876,73 @@ struct ClassPhotoActivityDetailView: View {
     // MARK: - Mode Helpers & Delete Copy
 
     private var deleteDialogTitle: String {
-        let count = deleteRequest?.photoIds.count ?? 1
+        let count = controller.deleteRequest?.photoIds.count ?? 1
         return count == 1 ? "Delete photo from Cubby?" : "Delete \(count) photos from Cubby?"
     }
 
     private var deleteButtonTitle: String {
-        let count = deleteRequest?.photoIds.count ?? 1
+        let count = controller.deleteRequest?.photoIds.count ?? 1
         return count == 1 ? "Delete Photo" : "Delete \(count) Photos"
     }
 
     private var deleteDialogMessage: String {
-        let count = deleteRequest?.photoIds.count ?? 1
+        let count = controller.deleteRequest?.photoIds.count ?? 1
         return count == 1
             ? "Removes this photo and any Photo Tags or Report selections from Cubby. Your original Photo Library copy stays untouched."
             : "Removes these photos and any Photo Tags or Report selections from Cubby. Your original Photo Library copies stay untouched."
     }
 
     func enterPickForParentsMode() {
-        guard store.canPickForParents(photos: allPhotos) else { return }
-        CubbyTheme.triggerSelectionHaptic()
         withAnimation(animationForTransitions) {
-            photoFilter = .all
-            untaggedHintStudentId = nil
-            parentsUncoveredOnly = false
-            hasSharedCurrentSelection = false
-            parentSelection.begin()
-            parentsRowOrder = parentSelection.initialRowStudentOrder(photos: allPhotos, roster: roster)
-            selectionMode = .pickForParents
+            if controller.enterPickForParentsMode() {
+                CubbyTheme.triggerSelectionHaptic()
+            }
         }
     }
 
     private func enterManageBatchMode() {
         CubbyTheme.triggerSelectionHaptic()
         withAnimation(animationForTransitions) {
-            photoFilter = .all
-            untaggedHintStudentId = nil
-            batchSelectedPhotoIds.removeAll()
-            selectionMode = .manageBatch
+            controller.enterManageBatchMode()
         }
     }
 
-    private func exitSelectionMode() {
-        withAnimation(animationForTransitions) {
-            parentSelection.end()
-            parentsRowOrder = []
-            parentsUncoveredOnly = false
-            hasSharedCurrentSelection = false
-            batchSelectedPhotoIds.removeAll()
-            photoFilter = .all
-            selectionMode = .none
-        }
-    }
-
-    private func showToast(_ message: String) {
-        toastDismissTask?.cancel()
-        withAnimation(animationForTransitions) {
-            toastMessage = message
-        }
+    private func announceIfAvailable(_ message: String?) {
         #if canImport(UIKit)
-        UIAccessibility.post(notification: .announcement, argument: message)
+        if let message {
+            UIAccessibility.post(notification: .announcement, argument: message)
+        }
         #endif
-        toastDismissTask = Task {
-            try? await Task.sleep(for: .seconds(2.8))
-            guard !Task.isCancelled else { return }
-            withAnimation(animationForTransitions) {
-                toastMessage = nil
-            }
-        }
-    }
-
-    private func dismissToast() {
-        toastDismissTask?.cancel()
-        withAnimation(animationForTransitions) {
-            toastMessage = nil
-        }
-    }
-
-    // MARK: - Actions
-
-    private func loadDetail() async {
-        loadGeneration &+= 1
-        let generation = loadGeneration
-        isLoading = detail == nil
-        errorMessage = nil
-        do {
-            let loaded = try await store.loadActivityDetail(activityId: activitySummary.id)
-            guard generation == loadGeneration && !Task.isCancelled else { return }
-            detail = loaded
-            parentSelection.prune(validPhotos: loaded.photos)
-            batchSelectedPhotoIds.formIntersection(Set(loaded.photos.map(\.id)))
-            if loaded.activity.coverLocalPath == nil {
-                currentCoverPhotoId = nil
-            }
-            if selectionMode == .pickForParents && parentsRowOrder.isEmpty {
-                parentsRowOrder = parentSelection.initialRowStudentOrder(
-                    photos: loaded.photos,
-                    roster: loaded.roster
-                )
-            }
-            isLoading = false
-        } catch is CancellationError {
-            if generation == loadGeneration {
-                isLoading = false
-            }
-        } catch {
-            guard generation == loadGeneration && !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
-            isLoading = false
-        }
     }
 
     #if canImport(PhotosUI)
     private func importPickedPhotos(_ items: [PhotosPickerItem]) async {
-        errorMessage = nil
-        dismissToast()
-        importProgress = PhotoImportProgress(completed: 0, total: items.count)
-        defer { importProgress = nil }
+        controller.errorMessage = nil
+        controller.dismissToast()
+        controller.setImportProgress(PhotoActivityController.PhotoImportProgress(completed: 0, total: items.count))
+        defer { controller.setImportProgress(nil) }
         do {
             let outcome = try await ClassroomPhotosPickerImporter.importItems(
                 items,
-                activityId: activitySummary.id,
+                activityId: controller.activityId,
                 store: store,
                 onProgress: { completed, total in
-                    importProgress = PhotoImportProgress(completed: completed, total: total)
+                    controller.setImportProgress(
+                        PhotoActivityController.PhotoImportProgress(completed: completed, total: total)
+                    )
                 }
             )
+            await controller.finishImport(
+                importedCount: outcome.imported.count,
+                skippedDuplicateCount: outcome.skippedDuplicateCount
+            )
             if !outcome.imported.isEmpty {
-                await loadDetail()
                 CubbyTheme.triggerSuccessHaptic()
-                if outcome.skippedDuplicateCount > 0 {
-                    showToast(
-                        "Imported \(outcome.imported.count) photo\(outcome.imported.count == 1 ? "" : "s") (\(outcome.skippedDuplicateCount) duplicate\(outcome.skippedDuplicateCount == 1 ? "" : "s") skipped)"
-                    )
-                } else {
-                    showToast("Imported \(outcome.imported.count) photo\(outcome.imported.count == 1 ? "" : "s")")
-                }
-            } else if outcome.skippedDuplicateCount > 0 {
-                showToast(
-                    outcome.skippedDuplicateCount == 1
-                        ? "Skipped 1 duplicate photo already in this Activity"
-                        : "Skipped \(outcome.skippedDuplicateCount) duplicate photos already in this Activity"
-                )
-            } else {
-                errorMessage = "Couldn’t import the selected photos."
             }
+            announceIfAvailable(controller.toastMessage)
         } catch {
-            errorMessage = error.localizedDescription
+            controller.errorMessage = error.localizedDescription
         }
     }
     #endif
-
-    private func setAsCover(_ photo: MobileClassroomPhoto) async {
-        errorMessage = nil
-        do {
-            _ = try await store.setActivityCover(activityId: activeActivity.id, fromPhotoId: photo.id)
-            currentCoverPhotoId = photo.id
-            CubbyTheme.triggerSuccessHaptic()
-            showToast("Updated Activity cover")
-            await loadDetail()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func movePhotos(_ photoIds: [String], to destinationActivityId: String?) async {
-        guard !photoIds.isEmpty else { return }
-        errorMessage = nil
-        do {
-            let result = try await store.movePhotos(photoIds: photoIds, toActivityId: destinationActivityId)
-            if result.movedCount == 0 && result.skippedDuplicateCount > 0 {
-                showToast(
-                    photoIds.count == 1
-                        ? "Photo is already in that Activity"
-                        : "Selected photos are already in that Activity"
-                )
-                return
-            }
-            CubbyTheme.triggerSuccessHaptic()
-            if selectionMode == .manageBatch {
-                exitSelectionMode()
-            }
-            let moved = Int(result.movedCount)
-            showToast(
-                destinationActivityId == nil
-                    ? "Moved \(moved) photo\(moved == 1 ? "" : "s") to Unassigned"
-                    : "Moved \(moved) photo\(moved == 1 ? "" : "s")"
-            )
-            await loadDetail()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func deletePhotos(_ photoIds: [String]) async {
-        guard !photoIds.isEmpty else { return }
-        errorMessage = nil
-        do {
-            let deleted = Int(try await store.deletePhotos(photoIds: photoIds))
-            CubbyTheme.triggerSuccessHaptic()
-            if selectionMode == .manageBatch {
-                exitSelectionMode()
-            }
-            showToast("Deleted \(deleted) photo\(deleted == 1 ? "" : "s")")
-            await loadDetail()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
 }
