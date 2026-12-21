@@ -632,3 +632,136 @@ async fn generated_pdf_tag_policy_and_link_asset_to_lesson_inherit_themes_withou
     assert!(explicit_tags.contains(&"Worksheet"));
     assert!(explicit_tags.contains(&"Cutouts"));
 }
+
+#[tokio::test]
+async fn inspect_and_replace_asset_file_from_bytes_and_file_path_via_ffi() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_root = dir.path().join("ReplaceFfiVault");
+
+    let (asset_id, lesson_a_id, lesson_b_id) = {
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+        let l1 = vault
+            .create_lesson(CreateLessonInput {
+                title: "Morning Phonics".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("l1");
+        let l2 = vault
+            .create_lesson(CreateLessonInput {
+                title: "Afternoon Review".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("l2");
+        let asset = vault
+            .create_file_asset_from_bytes(cubby_core::vault::CreateFileAssetFromBytesInput {
+                filename: "phonics-v1.pdf".to_string(),
+                bytes: b"%PDF-1.4 phonics v1".to_vec(),
+                title: Some("Phonics Chart".to_string()),
+                notes_markdown: "Keep these notes".to_string(),
+                lesson_id: Some(l1.summary.id.clone()),
+                ..Default::default()
+            })
+            .expect("asset");
+        vault
+            .link_assets_to_lesson(&l2.summary.id, &[asset.id.clone()])
+            .expect("link l2");
+        vault
+            .update_asset_prep_config(cubby_core::vault::UpdateAssetPrepConfigInput {
+                asset_id: asset.id.clone(),
+                already_made: Some(true),
+                ..Default::default()
+            })
+            .expect("already made");
+        (asset.id, l1.summary.id, l2.summary.id)
+    };
+
+    let engine = CubbyMobileEngine::open_existing(vault_root.to_string_lossy().into_owned())
+        .expect("open engine");
+
+    // 1. Inspect bytes replacement
+    let preflight = engine
+        .inspect_asset_replacement(
+            asset_id.clone(),
+            cubby_ffi::MobileAssetReplacementSource::Bytes {
+                filename: "phonics-v2.pdf".to_string(),
+                bytes: b"%PDF-1.7 phonics v2 revised".to_vec(),
+            },
+        )
+        .await
+        .expect("inspect bytes");
+    assert_eq!(preflight.asset_id, asset_id);
+    assert_eq!(preflight.current_filename.as_deref(), Some("phonics-v1.pdf"));
+    assert_eq!(preflight.proposed.filename, "phonics-v2.pdf");
+    assert_eq!(preflight.proposed.kind, cubby_ffi::MobileAssetKind::Pdf);
+    assert!(!preflight.is_identical_to_current);
+    assert!(preflight.already_made);
+    assert_eq!(preflight.affected_lessons.len(), 2);
+    let affected_ids: Vec<&str> = preflight
+        .affected_lessons
+        .iter()
+        .map(|l| l.lesson_id.as_str())
+        .collect();
+    assert!(affected_ids.contains(&lesson_a_id.as_str()));
+    assert!(affected_ids.contains(&lesson_b_id.as_str()));
+
+    // 2. Replace from bytes with reset_prep_progress = true
+    let replaced = engine
+        .replace_asset_file(
+            asset_id.clone(),
+            cubby_ffi::MobileAssetReplacementSource::Bytes {
+                filename: "phonics-v2.pdf".to_string(),
+                bytes: b"%PDF-1.7 phonics v2 revised".to_vec(),
+            },
+            true,
+        )
+        .await
+        .expect("replace bytes");
+    assert!(!replaced.unchanged);
+    assert!(replaced.cleared_already_made);
+    assert!(!replaced.asset.already_made);
+    assert_eq!(replaced.asset.filename.as_deref(), Some("phonics-v2.pdf"));
+    assert_eq!(replaced.asset.title, "Phonics Chart");
+    assert_eq!(replaced.asset.notes_markdown, "Keep these notes");
+    assert!(
+        vault_root.join(".trash").is_dir(),
+        "iOS SoftDeleteTrashAdapter routed old file into .trash/"
+    );
+
+    // 3. Replace from local file path (Files/Photos picker flow)
+    let picked_path = dir.path().join("phonics-photo.png");
+    std::fs::write(&picked_path, b"png-photo-v3").expect("write picked file");
+    let replaced_from_path = engine
+        .replace_asset_file(
+            asset_id.clone(),
+            cubby_ffi::MobileAssetReplacementSource::FilePath {
+                path: picked_path.to_string_lossy().into_owned(),
+            },
+            false,
+        )
+        .await
+        .expect("replace from path");
+    assert!(!replaced_from_path.unchanged);
+    assert_eq!(
+        replaced_from_path.asset.filename.as_deref(),
+        Some("phonics-photo.png")
+    );
+    assert_eq!(
+        replaced_from_path.asset.kind,
+        cubby_ffi::MobileAssetKind::Image
+    );
+    assert!(picked_path.is_file(), "external picked file stays copy-only");
+
+    // 4. Re-replacing with identical bytes is a clean no-op
+    let noop = engine
+        .replace_asset_file(
+            asset_id,
+            cubby_ffi::MobileAssetReplacementSource::Bytes {
+                filename: "same.png".to_string(),
+                bytes: b"png-photo-v3".to_vec(),
+            },
+            true,
+        )
+        .await
+        .expect("noop replace");
+    assert!(noop.unchanged);
+}

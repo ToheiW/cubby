@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::vault::sync::{compute_file_sha256, schema::build_single_pk_json};
+use crate::vault::trash::TrashError;
 use crate::vault::{
     Vault, VaultError, VAULT_ASSETS_DIRNAME, VAULT_CLASSROOM_PHOTOS_DIRNAME, VAULT_INBOX_DIRNAME,
 };
@@ -257,6 +259,9 @@ pub enum BlobInstallError {
     #[error("Filesystem error: {0}")]
     Io(#[from] io::Error),
 
+    #[error("Trash error: {0}")]
+    Trash(#[from] TrashError),
+
     #[error("Failed to hydrate Inbox manifest: {0}")]
     Hydration(#[source] Box<VaultError>),
 }
@@ -265,6 +270,7 @@ impl From<BlobInstallError> for VaultError {
     fn from(err: BlobInstallError) -> Self {
         match err {
             BlobInstallError::Io(io_err) => VaultError::Io(io_err),
+            BlobInstallError::Trash(trash_err) => VaultError::Trash(trash_err),
             BlobInstallError::Hydration(vault_err) => *vault_err,
             other => VaultError::Validation(other.to_string()),
         }
@@ -280,6 +286,9 @@ pub struct InstalledBlob {
     pub relative_path: String,
     pub sha256: String,
     pub bytes_written: u64,
+    /// `true` when an incoming `BlobKind::Asset` upload was discarded without writing because the
+    /// local Vault holds a winning LWW version or tombstone for that Asset.
+    pub skipped_stale: bool,
 }
 
 /// Streaming, SHA-256-verified, symlink-safe atomic blob installer.
@@ -289,10 +298,11 @@ pub struct InstalledBlob {
 ///    and creates a hidden dot-prefixed sibling temp file protected by [`TempFileGuard`].
 /// 2. [`StagedBlobInstall::write_chunk`] (or [`StagedBlobInstall::write_reader`]) streams bytes
 ///    incrementally while enforcing `max_bytes`/`expected_bytes` and updating the SHA-256 hasher.
-/// 3. [`StagedBlobInstall::finish`] (or [`StagedBlobInstall::finish_with_inbox_vault`]) flushes and
-///    fsyncs the temp file, verifies exact length & constant-time SHA-256 equality, re-checks
-///    ancestor and leaf symlink containment immediately prior to atomic `rename`, disarms the
-///    cleanup guard, and optionally hydrates `sync_inbox_manifest` for Inbox blobs.
+/// 3. [`StagedBlobInstall::finish`] (or [`StagedBlobInstall::finish_with_vault_opener`]) flushes
+///    and fsyncs the temp file, verifies exact length & constant-time SHA-256 equality, re-checks
+///    ancestor and leaf symlink containment immediately prior to atomic `rename`, routes
+///    overwritten `assets/` files through `TrashAdapter`, disarms the cleanup guard, and
+///    optionally hydrates `sync_inbox_manifest` for Inbox blobs.
 ///
 /// Field declaration order guarantees `file` is closed BEFORE `tmp_guard` unlinks on drop.
 pub struct StagedBlobInstall {
@@ -412,11 +422,12 @@ impl StagedBlobInstall {
         self.validated.relative_path()
     }
 
-    /// Verifies exact length & SHA-256, re-checks ancestor and leaf symlink containment, atomically
+    /// Verifies exact length & SHA-256, re-checks ancestor and leaf symlink containment, routes any
+    /// overwritten existing `assets/` file with differing content to `vault.trash()`, atomically
     /// renames the temp file into place, and (when `vault` is `Some` and the blob is an Inbox item)
     /// hydrates `sync_inbox_manifest` mtime/size.
     pub fn finish(self, vault: Option<&Vault>) -> Result<InstalledBlob, BlobInstallError> {
-        let installed = self.finish_inner()?;
+        let installed = self.finish_inner(vault)?;
         if installed.kind == BlobKind::Inbox {
             if let Some(vault) = vault {
                 vault
@@ -431,9 +442,11 @@ impl StagedBlobInstall {
         Ok(installed)
     }
 
-    /// Variant of [`StagedBlobInstall::finish`] that lazily opens a [`Vault`] ONLY when installing
-    /// a `BlobKind::Inbox` blob so Asset/ClassroomPhoto transfers avoid redundant SQLite opens.
-    pub fn finish_with_inbox_vault<F, E>(
+    /// Variant of [`StagedBlobInstall::finish`] for sync server uploads that lazily opens a
+    /// [`Vault`] for `BlobKind::Asset` (stale-LWW guard + reversible Trash on same-path overwrite)
+    /// and `BlobKind::Inbox` (`sync_inbox_manifest` hydration), while skipping SQLite opens for
+    /// `BlobKind::ClassroomPhoto`.
+    pub fn finish_with_vault_opener<F, E>(
         self,
         open_vault: F,
     ) -> Result<InstalledBlob, BlobInstallError>
@@ -441,25 +454,32 @@ impl StagedBlobInstall {
         F: FnOnce() -> Result<Vault, E>,
         E: std::fmt::Display,
     {
-        let installed = self.finish_inner()?;
-        if installed.kind == BlobKind::Inbox {
-            let vault = open_vault().map_err(|err| {
+        let needs_vault = matches!(self.validated.kind(), BlobKind::Asset | BlobKind::Inbox);
+        let vault = if needs_vault {
+            Some(open_vault().map_err(|err| {
                 BlobInstallError::Hydration(Box::new(VaultError::Io(io::Error::other(
                     err.to_string(),
                 ))))
-            })?;
-            vault
-                .hydrate_inbox_manifest_blob(
-                    &installed.relative_path,
-                    &installed.sha256,
-                    &installed.path,
-                )
-                .map_err(|e| BlobInstallError::Hydration(Box::new(e)))?;
+            })?)
+        } else {
+            None
+        };
+        let installed = self.finish_inner(vault.as_ref())?;
+        if installed.kind == BlobKind::Inbox {
+            if let Some(vault) = vault.as_ref() {
+                vault
+                    .hydrate_inbox_manifest_blob(
+                        &installed.relative_path,
+                        &installed.sha256,
+                        &installed.path,
+                    )
+                    .map_err(|e| BlobInstallError::Hydration(Box::new(e)))?;
+            }
         }
         Ok(installed)
     }
 
-    fn finish_inner(mut self) -> Result<InstalledBlob, BlobInstallError> {
+    fn finish_inner(mut self, vault: Option<&Vault>) -> Result<InstalledBlob, BlobInstallError> {
         if let Some(expected_bytes) = self.expected_bytes {
             if self.bytes_written != expected_bytes {
                 return Err(BlobInstallError::SizeMismatch {
@@ -501,6 +521,50 @@ impl StagedBlobInstall {
             )));
         }
 
+        if self.validated.kind() == BlobKind::Asset {
+            if let Some(vault) = vault {
+                if vault
+                    .asset_blob_install_disposition(
+                        self.validated.relative_path(),
+                        &self.expected_sha256,
+                    )
+                    .map_err(|e| BlobInstallError::Hydration(Box::new(e)))?
+                    == AssetBlobInstallDisposition::SkipStale
+                {
+                    // Stale upload whose Asset metadata lost LWW or was deleted: discard staged
+                    // temp file without clobbering the winning file or leaving an orphan file.
+                    return Ok(InstalledBlob {
+                        path: self.final_path.clone(),
+                        kind: self.validated.kind(),
+                        classroom_kind: self.validated.classroom_kind(),
+                        relative_path: self.validated.relative_path().to_string(),
+                        sha256: self.expected_sha256.clone(),
+                        bytes_written: self.bytes_written,
+                        skipped_stale: true,
+                    });
+                }
+
+                // When overwriting an existing Asset file at the exact same `relative_path` with
+                // different content, route the superseded file to Trash first so MacBook (and iOS
+                // soft-delete Trash) retain a recoverable copy.
+                if let Ok(existing_meta) = fs::symlink_metadata(&self.final_path) {
+                    if existing_meta.is_file() {
+                        let same_content = compute_file_sha256(&self.final_path)
+                            .ok()
+                            .is_some_and(|existing_sha| {
+                                constant_time_eq_bytes(
+                                    existing_sha.as_bytes(),
+                                    self.expected_sha256.as_bytes(),
+                                )
+                            });
+                        if !same_content {
+                            vault.trash().trash_path(&self.final_path)?;
+                        }
+                    }
+                }
+            }
+        }
+
         let tmp_path = self
             .tmp_guard
             .path()
@@ -516,7 +580,73 @@ impl StagedBlobInstall {
             relative_path: self.validated.relative_path().to_string(),
             sha256: self.expected_sha256.clone(),
             bytes_written: self.bytes_written,
+            skipped_stale: false,
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AssetBlobInstallDisposition {
+    Install,
+    SkipStale,
+}
+
+impl Vault {
+    /// Checks whether an incoming `assets/<asset_id>/<filename>` blob upload/download matches
+    /// the local Vault's winning metadata row or was superseded by a newer LWW update/delete.
+    pub(crate) fn asset_blob_install_disposition(
+        &self,
+        relative_path: &str,
+        expected_sha256: &str,
+    ) -> Result<AssetBlobInstallDisposition, VaultError> {
+        use rusqlite::{params, OptionalExtension};
+
+        let mut parts = relative_path.split('/');
+        let first = parts.next();
+        let asset_id = parts.next();
+        if first != Some(VAULT_ASSETS_DIRNAME) {
+            return Ok(AssetBlobInstallDisposition::Install);
+        }
+        let Some(asset_id) = asset_id.filter(|s| !s.is_empty()) else {
+            return Ok(AssetBlobInstallDisposition::Install);
+        };
+
+        let row: Option<(Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT relative_path, content_sha256 FROM assets WHERE id = ?1",
+                params![asset_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        if let Some((db_rel, db_sha)) = row {
+            if db_rel.as_deref() == Some(relative_path)
+                && db_sha.as_deref() == Some(expected_sha256)
+            {
+                return Ok(AssetBlobInstallDisposition::Install);
+            }
+            if db_sha.is_some() {
+                return Ok(AssetBlobInstallDisposition::SkipStale);
+            }
+            return Ok(AssetBlobInstallDisposition::Install);
+        }
+
+        // If the Asset was tombstoned in `sync_row_clock`, do not materialize a deleted file.
+        let pk_json = build_single_pk_json("id", serde_json::Value::String(asset_id.to_string()));
+        let deleted: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT deleted FROM sync_row_clock WHERE table_name = 'assets' AND pk_json = ?1",
+                params![pk_json],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if deleted == Some(1) {
+            return Ok(AssetBlobInstallDisposition::SkipStale);
+        }
+
+        Ok(AssetBlobInstallDisposition::Install)
     }
 }
 
@@ -1230,26 +1360,28 @@ mod tests {
         assert!(mtime_ms >= 0, "expected hydrated mtime_ms >= 0, got {mtime_ms}");
         assert_eq!(size_bytes, bytes.len() as i64);
 
-        // Verify `finish_with_inbox_vault` skips vault opening for non-Inbox blobs and hydrates Inbox blobs.
-        let asset_bytes = b"asset-no-vault-open";
-        let asset_sha = compute_bytes_sha256(asset_bytes);
-        let mut asset_stage = StagedBlobInstall::begin(
+        // Verify `finish_with_vault_opener` skips vault opening for ClassroomPhoto blobs while
+        // still enforcing Vault guards on Asset blobs.
+        let photo_bytes = b"classroom-photo-no-vault-open";
+        let photo_sha = compute_bytes_sha256(photo_bytes);
+        let mut photo_stage = StagedBlobInstall::begin(
             vault.root(),
-            "assets/a-lazy/item.txt",
-            &asset_sha,
+            "classroom_photos/photos/ph-lazy/img.jpg",
+            &photo_sha,
             BlobInstallOptions::default(),
         )
-        .expect("begin asset stage");
-        asset_stage.write_chunk(asset_bytes).expect("write asset");
-        let installed_asset = asset_stage
-            .finish_with_inbox_vault(|| -> Result<Vault, &'static str> {
-                panic!("open_vault must not be invoked for non-Inbox blobs")
+        .expect("begin photo stage");
+        photo_stage.write_chunk(photo_bytes).expect("write photo");
+        let installed_photo = photo_stage
+            .finish_with_vault_opener(|| -> Result<Vault, &'static str> {
+                panic!("open_vault must not be invoked for ClassroomPhoto blobs")
             })
-            .expect("finish asset without opening vault");
-        assert_eq!(installed_asset.kind, BlobKind::Asset);
+            .expect("finish photo without opening vault");
+        assert_eq!(installed_photo.kind, BlobKind::ClassroomPhoto);
+        assert!(!installed_photo.skipped_stale);
         assert_eq!(
-            fs::read(&installed_asset.path).expect("read asset"),
-            asset_bytes
+            fs::read(&installed_photo.path).expect("read photo"),
+            photo_bytes
         );
     }
 }

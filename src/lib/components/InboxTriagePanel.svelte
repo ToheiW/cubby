@@ -1,7 +1,16 @@
 <script lang="ts">
-  import { AlertTriangle, CheckCircle2, ExternalLink, Folder, FolderInput, Send, Trash2 } from 'lucide-svelte';
-  import { useInboxStore, useVaultStore } from '$lib/context/appContext';
-  import type { InboxItem } from '$lib/types';
+  import {
+    AlertTriangle,
+    CheckCircle2,
+    ExternalLink,
+    Folder,
+    FolderInput,
+    RefreshCw,
+    Send,
+    Trash2,
+  } from 'lucide-svelte';
+  import { useAssetReplacement, useInboxStore, useVaultStore } from '$lib/context/appContext';
+  import type { Asset, InboxItem } from '$lib/types';
   import {
     buildDuplicateLocationSummary,
     getPrimaryDuplicateMatch,
@@ -10,6 +19,7 @@
   import InboxClassificationFields, {
     NEW_GROUP_SENTINEL,
   } from './InboxClassificationFields.svelte';
+  import ReplaceExistingAssetPickerModal from './ReplaceExistingAssetPickerModal.svelte';
 
   interface Props {
     item: InboxItem;
@@ -19,6 +29,7 @@
 
   const vaultStore = useVaultStore();
   const inbox = useInboxStore();
+  const replacement = useAssetReplacement();
 
   let title = $state('');
   let notesMarkdown = $state('');
@@ -27,6 +38,7 @@
   let selectedLessonId = $state('');
   let selectedGroupChoice = $state('');
   let newGroupTitle = $state('');
+  let replacePickerOpen = $state(false);
 
   let lastItemPath = $state<string | null>(null);
   let lastVaultGeneration = $state<number>(-1);
@@ -91,6 +103,7 @@
     selectedLessonId = '';
     selectedGroupChoice = '';
     newGroupTitle = '';
+    replacePickerOpen = false;
 
     if (inbox.keepSelectionForNext) {
       const validThemeIds = new Set(vaultStore.themes.map((t) => t.id));
@@ -198,7 +211,18 @@
     await vaultStore.inspector.openById(assetId);
   }
 
+  async function handleSelectReplacementTarget(targetAsset: Asset) {
+    replacePickerOpen = false;
+    await replacement.beginReplacement({
+      assetId: targetAsset.id,
+      source: { kind: 'inboxRelativePath', relativePath: item.relativePath },
+    });
+  }
+
   function handleWindowKeydown(event: KeyboardEvent) {
+    if (replacePickerOpen || replacement.pending !== null) {
+      return;
+    }
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       if (canFile) {
         event.preventDefault();
@@ -364,6 +388,17 @@
 
         <button
           type="button"
+          data-testid="inbox-replace-existing-btn"
+          disabled={inbox.isTriaging || replacement.isInspecting || replacement.isReplacing}
+          onclick={() => (replacePickerOpen = true)}
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <RefreshCw class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+          <span>Update existing Asset…</span>
+        </button>
+
+        <button
+          type="button"
           disabled={inbox.isTriaging}
           onclick={() => void handleMoveToUnassigned()}
           class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
@@ -390,3 +425,11 @@
     </div>
   </div>
 </div>
+
+{#if replacePickerOpen}
+  <ReplaceExistingAssetPickerModal
+    inboxItem={item}
+    onSelectAsset={(asset) => void handleSelectReplacementTarget(asset)}
+    onClose={() => (replacePickerOpen = false)}
+  />
+{/if}

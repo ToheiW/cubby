@@ -265,7 +265,8 @@ export function createImageAssetThumbnailLoader(
   bucket: ThumbnailBucket,
   getAsset: () => Pick<Asset, 'id' | 'kind' | 'isMissing' | 'relativePath' | 'filename' | 'sizeBytes'>,
   getFallbackUrl: () => string,
-  getIsVisible: () => boolean = () => true
+  getIsVisible: () => boolean = () => true,
+  getFileRevision: () => number = () => 0
 ): ImageThumbnailLoader {
   return createParameterizedImageThumbnailLoader(
     cache,
@@ -275,19 +276,27 @@ export function createImageAssetThumbnailLoader(
       if (asset.isMissing || asset.kind !== 'image' || !fallbackUrl) {
         return null;
       }
+      const fileRevision = getFileRevision();
+      const modifiedAt = fileRevision > 0 ? `r${fileRevision}` : undefined;
       const filenameOrPath = asset.relativePath ?? asset.filename;
       const useNativeThumbnail =
         cache.hasImageAssetThumbnailer &&
         shouldUseImageAssetThumbnail(filenameOrPath, asset.sizeBytes);
       return {
         key: `asset-img::${asset.id}::${bucket}`,
-        signature: `${asset.id}::${bucket}::${asset.sizeBytes}`,
+        signature: `${asset.id}::${bucket}::${asset.relativePath ?? ''}::${asset.sizeBytes}::${modifiedAt ?? ''}`,
         fallbackUrl,
         useNativeThumbnail,
         peekUrl: () =>
-          cache.getCachedImageAssetUrl(asset.id, bucket, { sizeBytes: asset.sizeBytes }),
+          cache.getCachedImageAssetUrl(asset.id, bucket, {
+            sizeBytes: asset.sizeBytes,
+            modifiedAt,
+          }),
         fetchUrl: () =>
-          cache.getImageAssetThumbnailUrl(asset.id, bucket, { sizeBytes: asset.sizeBytes }),
+          cache.getImageAssetThumbnailUrl(asset.id, bucket, {
+            sizeBytes: asset.sizeBytes,
+            modifiedAt,
+          }),
       };
     },
     getIsVisible

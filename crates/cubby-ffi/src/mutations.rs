@@ -19,9 +19,10 @@ use uuid::Uuid;
 use crate::error::CubbyFfiError;
 use crate::models::{
     AssetDetailView, CreateMobileEventInput, CreateMobileTodoInput, LessonDetailView,
-    MobileAssetSummary, MobileCalendarEvent, MobileCalendarTodo, MobileFileInboxInput,
-    MobileInboxItem, PrepChecklistView, SaveGeneratedPdfAssetInput, UpdateMobileEventInput,
-    UpdateMobileTodoInput,
+    MobileAssetReplacementPreflight, MobileAssetReplacementSource, MobileAssetSummary,
+    MobileCalendarEvent, MobileCalendarTodo, MobileFileInboxInput, MobileInboxItem,
+    MobileReplaceAssetFileResult, PrepChecklistView, SaveGeneratedPdfAssetInput,
+    UpdateMobileEventInput, UpdateMobileTodoInput,
 };
 use crate::read_models::{
     build_asset_detail_view, build_lesson_detail_view, build_prep_checklist_view, map_asset,
@@ -494,4 +495,57 @@ pub fn link_asset_to_lesson(
     )?;
     let updated = vault.get_asset(trimmed_asset)?;
     Ok(map_asset(vault, updated))
+}
+
+pub fn inspect_asset_replacement(
+    vault: &mut Vault,
+    asset_id: String,
+    source: MobileAssetReplacementSource,
+) -> Result<MobileAssetReplacementPreflight, CubbyFfiError> {
+    let preflight = vault.inspect_asset_replacement(&asset_id, source.into())?;
+    Ok(MobileAssetReplacementPreflight {
+        asset_id: preflight.asset_id,
+        title: preflight.title,
+        current_filename: preflight.current_filename,
+        current_mime_type: preflight.current_mime_type,
+        current_kind: preflight.current_kind.into(),
+        current_size_bytes: preflight.current_size_bytes,
+        current_content_sha256: preflight.current_content_sha256,
+        current_is_missing: preflight.current_is_missing,
+        already_made: preflight.already_made,
+        group_id: preflight.group_id,
+        group_title: preflight.group_title,
+        proposed: preflight.proposed.into(),
+        is_identical_to_current: preflight.is_identical_to_current,
+        affected_lessons: preflight
+            .affected_lessons
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        active_timetable_week_starts: preflight.active_timetable_week_starts,
+        completed_prep_week_starts: preflight.completed_prep_week_starts,
+        matching_other_assets: preflight
+            .matching_other_assets
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+    })
+}
+
+pub fn replace_asset_file(
+    vault: &mut Vault,
+    asset_id: String,
+    source: MobileAssetReplacementSource,
+    reset_prep_progress: bool,
+) -> Result<MobileReplaceAssetFileResult, CubbyFfiError> {
+    let res = vault.replace_asset_file(&asset_id, source.into(), reset_prep_progress)?;
+    Ok(MobileReplaceAssetFileResult {
+        asset: map_asset(vault, res.asset),
+        unchanged: res.unchanged,
+        previous_filename: res.previous_filename,
+        previous_relative_path: res.previous_relative_path,
+        cleared_already_made: res.cleared_already_made,
+        reset_prep_week_starts: res.reset_prep_week_starts,
+        affected_lessons: res.affected_lessons.into_iter().map(Into::into).collect(),
+    })
 }

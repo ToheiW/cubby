@@ -1,5 +1,10 @@
 import { vi } from 'vitest';
-import type { PdfPageDimensions, PdfRenderer } from '$lib/pdf/pdfRenderer';
+import type {
+  PdfDocumentOptions,
+  PdfPageDimensions,
+  PdfRenderer,
+  PdfThumbnailOptions,
+} from '$lib/pdf/pdfRenderer';
 
 export interface MockPdfRendererOptions {
   pageCount?: number;
@@ -13,23 +18,28 @@ export class MockPdfRenderer implements PdfRenderer {
   private pageCount: number;
 
   readonly renderThumbnail = vi.fn(
-    async (url: string, _maxWidth?: number): Promise<string> =>
+    async (url: string, _maxWidth?: number, _options?: PdfThumbnailOptions): Promise<string> =>
       `data:image/png;base64,pdf-thumb-${encodeURIComponent(url)}`
   );
 
-  readonly getPageCount = vi.fn(async (_url: string): Promise<number> => this.pageCount);
+  readonly getPageCount = vi.fn(
+    async (_url: string, _options?: PdfDocumentOptions): Promise<number> => this.pageCount
+  );
 
   readonly renderPageToCanvas = vi.fn(
     async (
       _url: string,
       pageNumber: number,
       canvas: HTMLCanvasElement,
-      _scale?: number
+      _scale?: number,
+      _options?: PdfDocumentOptions
     ): Promise<PdfPageDimensions> => {
       canvas.dataset.renderedPage = String(pageNumber);
       return { width: 640, height: 820 };
     }
   );
+
+  readonly invalidateAsset = vi.fn((_assetId: string): void => {});
 
   readonly clearCache = vi.fn((): void => {});
 

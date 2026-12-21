@@ -8,12 +8,26 @@ import Foundation
 import os
 import SwiftUI
 
+private nonisolated final class UITestReplaceTargetBox: Sendable {
+    private let assetId = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+    func set(_ value: String?) {
+        assetId.withLock { $0 = value }
+    }
+
+    func get() -> String? {
+        assetId.withLock { $0 }
+    }
+}
+
 private nonisolated final class UITestScriptedGeminiTransport: GeminiTransport, Sendable {
     private let delayNanos: UInt64
+    private let replaceTargetBox: UITestReplaceTargetBox?
     private let turnCounter = OSAllocatedUnfairLock<Int>(initialState: 0)
 
-    init(delayNanos: UInt64 = 0) {
+    init(delayNanos: UInt64 = 0, replaceTargetBox: UITestReplaceTargetBox? = nil) {
         self.delayNanos = delayNanos
+        self.replaceTargetBox = replaceTargetBox
     }
 
     func streamGenerateContent(
@@ -24,24 +38,38 @@ private nonisolated final class UITestScriptedGeminiTransport: GeminiTransport, 
             return count
         }
         let delay = delayNanos
+        let replaceAssetId = replaceTargetBox?.get()
         return AsyncThrowingStream { continuation in
             Task {
                 if delay > 0 {
                     try? await Task.sleep(nanoseconds: delay)
                 }
                 if turnIndex == 1 {
+                    let argumentsJSON: String
+                    if let replaceAssetId, !replaceAssetId.isEmpty {
+                        argumentsJSON = """
+                            {
+                              "title": "Pattern cards (Revised)",
+                              "filename": "pattern-cards-v2.pdf",
+                              "brief": "Create an updated printable A4 worksheet for Colour Patterns.",
+                              "replace_asset_id": "\(replaceAssetId)"
+                            }
+                            """
+                    } else {
+                        argumentsJSON = """
+                            {
+                              "title": "Colour Patterns Worksheet",
+                              "filename": "colour-patterns-worksheet.pdf",
+                              "brief": "Create a printable A4 worksheet for Colour Patterns."
+                            }
+                            """
+                    }
                     continuation.yield(
                         .functionCall(
                             GeminiFunctionCall(
                                 id: "uitest-pdf-1",
                                 name: "generate_pdf_asset",
-                                argumentsJSON: """
-                                    {
-                                      "title": "Colour Patterns Worksheet",
-                                      "filename": "colour-patterns-worksheet.pdf",
-                                      "brief": "Create a printable A4 worksheet for Colour Patterns."
-                                    }
-                                    """
+                                argumentsJSON: argumentsJSON
                             )
                         )
                     )
@@ -115,6 +143,7 @@ private nonisolated final class UITestKeychainStore: KeychainStore, Sendable {
 @main
 struct CubbyApp: App {
     @State private var environment: CubbyAppEnvironment
+    private let uiTestReplaceTargetBox: UITestReplaceTargetBox?
 
     init() {
         let args = ProcessInfo.processInfo.arguments
@@ -129,15 +158,23 @@ struct CubbyApp: App {
             let delayNanos: UInt64 = args.contains("--uitest-delayed-response")
                 ? 1_500_000_000
                 : 0
+            let replaceBox = args.contains("--uitest-replace-asset-preview")
+                ? UITestReplaceTargetBox()
+                : nil
+            self.uiTestReplaceTargetBox = replaceBox
             let env = CubbyAppEnvironment(
                 vaultStorage: PrivateVaultStorage(baseDirectoryURL: tempRoot),
                 keychainStore: keychain,
                 shareStagingStore: nil,
-                geminiTransport: UITestScriptedGeminiTransport(delayNanos: delayNanos),
+                geminiTransport: UITestScriptedGeminiTransport(
+                    delayNanos: delayNanos,
+                    replaceTargetBox: replaceBox
+                ),
                 todayOverride: "2026-04-20"
             )
             self._environment = State(initialValue: env)
         } else {
+            self.uiTestReplaceTargetBox = nil
             self._environment = State(initialValue: CubbyAppEnvironment())
         }
         #if canImport(AppIntents)
@@ -186,7 +223,7 @@ struct CubbyApp: App {
               let week = try? await client.timetableWeek(weekDate: "2026-04-20"),
               let rowId = week.rows.first?.id
         else { return }
-        _ = try? await client.saveGeneratedPdfAsset(
+        let seededAsset = try? await client.saveGeneratedPdfAsset(
             SaveGeneratedPdfAssetInput(
                 filename: "pattern-cards.pdf",
                 pdfBytes: Data("%PDF-1.4\n%%EOF\n".utf8),
@@ -198,6 +235,19 @@ struct CubbyApp: App {
                 groupId: nil
             )
         )
+        if let seededAsset, let uiTestReplaceTargetBox {
+            uiTestReplaceTargetBox.set(seededAsset.id)
+            _ = try? await client.mcpCallToolJSON(
+                name: "create_lesson",
+                argumentsJSON: #"{"title":"Pattern Review","aims_markdown":"Revisit two-colour patterns."}"#
+            )
+            if let refreshedLibrary = try? await client.library(),
+               let secondLesson = refreshedLibrary.lessons.first(where: { $0.title == "Pattern Review" })
+            {
+                _ = try? await client.linkAssetToLesson(assetId: seededAsset.id, lessonId: secondLesson.id)
+            }
+            _ = try? await client.setAssetAlreadyMade(assetId: seededAsset.id, alreadyMade: true)
+        }
         _ = try? await client.mcpCallToolJSON(
             name: "schedule_timetable_items",
             argumentsJSON: """

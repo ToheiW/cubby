@@ -1,16 +1,60 @@
 <script lang="ts">
-  import { AlertCircle, CheckCircle2, Inbox, X } from 'lucide-svelte';
-  import { useAssetImport, useInboxStore, useSharing, useVaultStore } from '$lib/context/appContext';
+  import { AlertCircle, CheckCircle2, Inbox, Info, X } from 'lucide-svelte';
+  import {
+    useAssetImport,
+    useAssetReplacement,
+    useInboxStore,
+    useSharing,
+    useVaultStore,
+  } from '$lib/context/appContext';
   import TrashOriginalsToast from './TrashOriginalsToast.svelte';
 
   const assetImport = useAssetImport();
+  const replacement = useAssetReplacement();
   const sharing = useSharing();
   const vaultStore = useVaultStore();
   const inbox = useInboxStore();
 </script>
 
-{#if sharing.toast || inbox.warmToast || assetImport.pendingTrashOriginals || assetImport.moveNotice}
+{#if replacement.toast || sharing.toast || inbox.warmToast || assetImport.pendingTrashOriginals || assetImport.moveNotice}
   <div class="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-2.5">
+    {#if replacement.toast}
+      {@const toast = replacement.toast}
+      <div
+        role={toast.tone === 'error' ? 'alert' : 'status'}
+        aria-live="polite"
+        data-testid="replace-asset-feedback-toast"
+        class="lv-toast-enter flex max-w-md items-center gap-3 rounded-2xl border bg-slate-900 px-4 py-3 text-white shadow-xl {toast.tone ===
+        'error'
+          ? 'border-rose-500/40'
+          : toast.tone === 'info'
+            ? 'border-sky-500/35'
+            : 'border-emerald-500/30'}"
+      >
+        {#if toast.tone === 'error'}
+          <AlertCircle class="h-5 w-5 shrink-0 text-rose-400" />
+        {:else if toast.tone === 'info'}
+          <Info class="h-5 w-5 shrink-0 text-sky-400" />
+        {:else}
+          <CheckCircle2 class="h-5 w-5 shrink-0 text-emerald-400" />
+        {/if}
+        <div class="min-w-0 flex-1">
+          <p class="text-xs font-medium text-white">{toast.title}</p>
+          {#if toast.detail}
+            <p class="mt-0.5 text-[11px] text-slate-400">{toast.detail}</p>
+          {/if}
+        </div>
+        <button
+          type="button"
+          aria-label="Dismiss notification"
+          title="Dismiss"
+          onclick={() => replacement.dismissToast()}
+          class="rounded-lg p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
+    {/if}
     {#if sharing.toast}
       {@const toast = sharing.toast}
       <div

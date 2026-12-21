@@ -102,4 +102,74 @@ describe('PdfRenderer seam & session cache', () => {
     expect(typeof first.renderPageToCanvas).toBe('function');
     expect(typeof first.clearCache).toBe('function');
   });
+
+  it('invalidates cached thumbnails when cacheKey changes or invalidateAsset is called', async () => {
+    let renderCount = 0;
+    const renderThumbnail = vi.fn(
+      async (url: string, maxWidth?: number, options?: { cacheKey?: string }) =>
+        `data:image/png;base64,thumb:${++renderCount}:${url}:${maxWidth ?? 360}:${options?.cacheKey ?? 'none'}`
+    );
+    const innerInvalidate = vi.fn();
+
+    const cached = createCachedPdfRenderer({
+      renderThumbnail,
+      getPageCount: vi.fn(async () => 2),
+      renderPageToCanvas: vi.fn(async () => ({ width: 500, height: 700 })),
+      invalidateAsset: innerInvalidate,
+      clearCache: () => {},
+    });
+
+    const url = 'asset://localhost/Vault/assets/asset-1/worksheet.pdf';
+    const otherUrl = 'asset://localhost/Vault/assets/asset-2/poster.pdf';
+
+    const v1 = await cached.renderThumbnail(url, 360, { assetId: 'asset-1', cacheKey: 'sha-v1' });
+    const other = await cached.renderThumbnail(otherUrl, 360, { assetId: 'asset-2', cacheKey: 'sha-other' });
+
+    // Same URL & cacheKey hits cache
+    expect(cached.getCachedThumbnail?.(url, 360, 'sha-v1')).toBe(v1);
+    expect(await cached.renderThumbnail(url, 360, { assetId: 'asset-1', cacheKey: 'sha-v1' })).toBe(v1);
+    expect(renderThumbnail).toHaveBeenCalledTimes(2);
+
+    // Same URL with a new cacheKey (same-filename replacement) misses cache and re-renders
+    expect(cached.getCachedThumbnail?.(url, 360, 'sha-v2')).toBeNull();
+    const v2 = await cached.renderThumbnail(url, 360, { assetId: 'asset-1', cacheKey: 'sha-v2' });
+    expect(v2).not.toBe(v1);
+    expect(renderThumbnail).toHaveBeenCalledTimes(3);
+
+    // invalidateAsset evicts asset-1 entries while keeping asset-2 intact
+    cached.invalidateAsset?.('asset-1');
+    expect(innerInvalidate).toHaveBeenCalledWith('asset-1');
+    expect(cached.getCachedThumbnail?.(url, 360, 'sha-v1')).toBeNull();
+    expect(cached.getCachedThumbnail?.(url, 360, 'sha-v2')).toBeNull();
+    expect(cached.getCachedThumbnail?.(otherUrl, 360, 'sha-other')).toBe(other);
+  });
+
+  it('busts nativeThumbnailResolver cache when cacheKey changes or invalidateAsset is called', async () => {
+    const nativeResolver = vi.fn(async (assetId: string) => `asset://localhost/cache/${assetId}.jpg`);
+    const renderer = createPdfJsRenderer({ nativeThumbnailResolver: nativeResolver });
+    const pdfUrl = 'asset://localhost/Vault/assets/asset-99/sheet.pdf';
+
+    const first = await renderer.renderThumbnail(pdfUrl, 360, {
+      assetId: 'asset-99',
+      cacheKey: 'rev-1',
+    });
+    expect(first).toBe('asset://localhost/cache/asset-99.jpg?ck=rev-1');
+    expect(nativeResolver).toHaveBeenCalledTimes(1);
+
+    // New cacheKey re-invokes resolver and updates cache-busting query param
+    const second = await renderer.renderThumbnail(pdfUrl, 360, {
+      assetId: 'asset-99',
+      cacheKey: 'rev-2',
+    });
+    expect(second).toBe('asset://localhost/cache/asset-99.jpg?ck=rev-2');
+    expect(nativeResolver).toHaveBeenCalledTimes(2);
+
+    // invalidateAsset clears native cache even for the same cacheKey
+    renderer.invalidateAsset?.('asset-99');
+    await renderer.renderThumbnail(pdfUrl, 360, {
+      assetId: 'asset-99',
+      cacheKey: 'rev-2',
+    });
+    expect(nativeResolver).toHaveBeenCalledTimes(3);
+  });
 });

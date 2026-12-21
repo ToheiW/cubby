@@ -329,24 +329,29 @@ public final class AssetDetailStore {
     public private(set) var detail: MobileAssetDetail?
     public private(set) var isLoading = false
     public private(set) var isSaving = false
+    public private(set) var isReplacingFile = false
     public private(set) var errorMessage: String?
     public private(set) var saveConfirmationMessage: String?
+    public private(set) var replaceFeedbackMessage: String?
 
     public var draftTitle = ""
     public var draftNotesMarkdown = ""
 
     public var onVaultDidMutate: (@MainActor () -> Void)?
+    public var onAssetFileReplaced: (@MainActor (_ previousPath: String?, _ newPath: String?) async -> Void)?
 
     private let client: CubbyClient
 
     public init(
         assetId: String,
         client: CubbyClient,
-        onVaultDidMutate: (@MainActor () -> Void)? = nil
+        onVaultDidMutate: (@MainActor () -> Void)? = nil,
+        onAssetFileReplaced: (@MainActor (_ previousPath: String?, _ newPath: String?) async -> Void)? = nil
     ) {
         self.assetId = assetId
         self.client = client
         self.onVaultDidMutate = onVaultDidMutate
+        self.onAssetFileReplaced = onAssetFileReplaced
     }
 
     public var hasUnsavedChanges: Bool {
@@ -415,6 +420,51 @@ public final class AssetDetailStore {
                 "AssetDetailStore failed toggling Already Made assetId=\(self.assetId, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
             errorMessage = error.localizedDescription
+        }
+    }
+
+    public func inspectReplacement(
+        source: AssetReplacementSource
+    ) async throws -> AssetReplacementPreflight {
+        try await client.inspectAssetReplacement(assetId: assetId, source: source)
+    }
+
+    @discardableResult
+    public func replaceFile(
+        source: AssetReplacementSource,
+        resetPrepProgress: Bool = true
+    ) async throws -> ReplaceAssetFileResult {
+        let previousPath = detail?.asset.localFilePath
+        let hadUnsavedEdits = hasUnsavedChanges
+        isReplacingFile = true
+        errorMessage = nil
+        replaceFeedbackMessage = nil
+        defer { isReplacingFile = false }
+
+        do {
+            let result = try await client.replaceAssetFile(
+                assetId: assetId,
+                source: source,
+                resetPrepProgress: resetPrepProgress
+            )
+            let updated = try await client.assetDetail(assetId: assetId)
+            detail = updated
+            if !hadUnsavedEdits {
+                draftTitle = updated.asset.title
+                draftNotesMarkdown = updated.asset.notesMarkdown
+            }
+            await onAssetFileReplaced?(previousPath, updated.asset.localFilePath)
+            onVaultDidMutate?()
+            replaceFeedbackMessage = result.unchanged
+                ? "File is already up to date"
+                : "File replaced"
+            return result
+        } catch {
+            CubbyLog.ui.error(
+                "AssetDetailStore failed replacing file assetId=\(self.assetId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+            errorMessage = error.localizedDescription
+            throw error
         }
     }
 }

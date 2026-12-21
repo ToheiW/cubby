@@ -214,6 +214,16 @@ export class InboxStore {
     this.selectedPaths = [];
   }
 
+  prepareForItemRemoval(relativePath: string): void {
+    this.activePath = this.computeNextPath([relativePath]);
+    if (this.selectedPaths.includes(relativePath)) {
+      this.selectedPaths = this.selectedPaths.filter((p) => p !== relativePath);
+    }
+    if (this.filteredItems.length <= 1) {
+      void this.deps.closeQuickLook();
+    }
+  }
+
   setKeepSelectionForNext(enabled: boolean): void {
     this.keepSelectionForNext = enabled;
     if (!enabled) {

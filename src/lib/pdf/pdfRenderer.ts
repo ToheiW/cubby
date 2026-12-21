@@ -1,3 +1,5 @@
+import { appendUrlCacheBustParam } from '$lib/utils/urlCacheBust';
+
 export interface PdfPageDimensions {
   width: number;
   height: number;
@@ -6,6 +8,11 @@ export interface PdfPageDimensions {
 export interface PdfThumbnailOptions {
   signal?: AbortSignal;
   assetId?: string;
+  cacheKey?: string;
+}
+
+export interface PdfDocumentOptions {
+  cacheKey?: string;
 }
 
 export interface PdfJsRendererOptions {
@@ -14,14 +21,16 @@ export interface PdfJsRendererOptions {
 
 export interface PdfRenderer {
   renderThumbnail(url: string, maxWidth?: number, options?: PdfThumbnailOptions): Promise<string>;
-  getCachedThumbnail?(url: string, maxWidth?: number): string | null;
-  getPageCount(url: string): Promise<number>;
+  getCachedThumbnail?(url: string, maxWidth?: number, cacheKey?: string): string | null;
+  getPageCount(url: string, options?: PdfDocumentOptions): Promise<number>;
   renderPageToCanvas(
     url: string,
     pageNumber: number,
     canvas: HTMLCanvasElement,
-    scale?: number
+    scale?: number,
+    options?: PdfDocumentOptions
   ): Promise<PdfPageDimensions>;
+  invalidateAsset?(assetId: string): void;
   clearCache(): void;
 }
 
@@ -56,6 +65,26 @@ export function isPdfRenderAbortedError(err: unknown): boolean {
   );
 }
 
+function appendCacheBustParam(url: string, cacheKey?: string): string {
+  return appendUrlCacheBustParam(url, 'ck', cacheKey);
+}
+
+function buildThumbnailCacheKey(url: string, maxWidth: number, cacheKey?: string): string {
+  return cacheKey ? `${url}::${maxWidth}::${cacheKey}` : `${url}::${maxWidth}`;
+}
+
+function urlMatchesAssetId(url: string, assetId: string): boolean {
+  if (!assetId) {
+    return false;
+  }
+  const encodedId = encodeURIComponent(assetId);
+  return (
+    url.includes(`/assets/${assetId}/`) ||
+    url.includes(`%2Fassets%2F${encodedId}%2F`) ||
+    url.includes(`assets%2F${encodedId}%2F`)
+  );
+}
+
 interface InFlightThumbnailEntry {
   controller: AbortController;
   waiters: number;
@@ -65,8 +94,21 @@ interface InFlightThumbnailEntry {
 export function createCachedPdfRenderer(inner: PdfRenderer): PdfRenderer {
   const thumbnailCache = new Map<string, string>();
   const inFlight = new Map<string, InFlightThumbnailEntry>();
+  const keysByAssetId = new Map<string, Set<string>>();
 
-  function setCacheEntry(key: string, value: string): void {
+  function trackAssetKey(assetId: string | undefined, key: string): void {
+    if (!assetId) {
+      return;
+    }
+    let set = keysByAssetId.get(assetId);
+    if (!set) {
+      set = new Set<string>();
+      keysByAssetId.set(assetId, set);
+    }
+    set.add(key);
+  }
+
+  function setCacheEntry(key: string, value: string, assetId?: string): void {
     const existing = thumbnailCache.get(key);
     if (existing !== undefined) {
       thumbnailCache.delete(key);
@@ -75,6 +117,7 @@ export function createCachedPdfRenderer(inner: PdfRenderer): PdfRenderer {
       }
     }
     thumbnailCache.set(key, value);
+    trackAssetKey(assetId, key);
     while (thumbnailCache.size > MAX_CACHED_THUMBNAILS) {
       const oldestKey = thumbnailCache.keys().next().value;
       if (oldestKey === undefined) {
@@ -89,8 +132,12 @@ export function createCachedPdfRenderer(inner: PdfRenderer): PdfRenderer {
   }
 
   return {
-    getCachedThumbnail(url: string, maxWidth = DEFAULT_THUMBNAIL_WIDTH): string | null {
-      const key = `${url}::${maxWidth}`;
+    getCachedThumbnail(
+      url: string,
+      maxWidth = DEFAULT_THUMBNAIL_WIDTH,
+      cacheKey?: string
+    ): string | null {
+      const key = buildThumbnailCacheKey(url, maxWidth, cacheKey);
       const cached = thumbnailCache.get(key);
       if (cached !== undefined) {
         // Refresh LRU position
@@ -106,7 +153,8 @@ export function createCachedPdfRenderer(inner: PdfRenderer): PdfRenderer {
       maxWidth = DEFAULT_THUMBNAIL_WIDTH,
       options?: PdfThumbnailOptions
     ): Promise<string> {
-      const key = `${url}::${maxWidth}`;
+      const cacheKey = options?.cacheKey;
+      const key = buildThumbnailCacheKey(url, maxWidth, cacheKey);
       const cached = thumbnailCache.get(key);
       if (cached) {
         thumbnailCache.delete(key);
@@ -123,12 +171,13 @@ export function createCachedPdfRenderer(inner: PdfRenderer): PdfRenderer {
       let entry = inFlight.get(key);
       if (!entry) {
         const controller = new AbortController();
+        trackAssetKey(assetId, key);
         const promise = inner
-          .renderThumbnail(url, maxWidth, { signal: controller.signal, assetId })
+          .renderThumbnail(url, maxWidth, { signal: controller.signal, assetId, cacheKey })
           .then((dataUrl) => {
             if (inFlight.get(key) === entry) {
               inFlight.delete(key);
-              setCacheEntry(key, dataUrl);
+              setCacheEntry(key, dataUrl, assetId);
             } else {
               revokeIfBlobUrl(dataUrl);
             }
@@ -198,17 +247,50 @@ export function createCachedPdfRenderer(inner: PdfRenderer): PdfRenderer {
       });
     },
 
-    getPageCount(url: string): Promise<number> {
-      return inner.getPageCount(url);
+    getPageCount(url: string, options?: PdfDocumentOptions): Promise<number> {
+      return inner.getPageCount(url, options);
     },
 
     renderPageToCanvas(
       url: string,
       pageNumber: number,
       canvas: HTMLCanvasElement,
-      scale = DEFAULT_PREVIEW_SCALE
+      scale = DEFAULT_PREVIEW_SCALE,
+      options?: PdfDocumentOptions
     ): Promise<PdfPageDimensions> {
-      return inner.renderPageToCanvas(url, pageNumber, canvas, scale);
+      return inner.renderPageToCanvas(url, pageNumber, canvas, scale, options);
+    },
+
+    invalidateAsset(assetId: string): void {
+      const trackedKeys = keysByAssetId.get(assetId);
+      if (trackedKeys) {
+        for (const key of trackedKeys) {
+          const cached = thumbnailCache.get(key);
+          if (cached !== undefined) {
+            thumbnailCache.delete(key);
+            revokeIfBlobUrl(cached);
+          }
+          const active = inFlight.get(key);
+          if (active) {
+            inFlight.delete(key);
+            active.controller.abort();
+          }
+        }
+        keysByAssetId.delete(assetId);
+      }
+      for (const [key, value] of Array.from(thumbnailCache.entries())) {
+        if (urlMatchesAssetId(key, assetId)) {
+          thumbnailCache.delete(key);
+          revokeIfBlobUrl(value);
+        }
+      }
+      for (const [key, entry] of Array.from(inFlight.entries())) {
+        if (urlMatchesAssetId(key, assetId)) {
+          inFlight.delete(key);
+          entry.controller.abort();
+        }
+      }
+      inner.invalidateAsset?.(assetId);
     },
 
     clearCache(): void {
@@ -216,6 +298,7 @@ export function createCachedPdfRenderer(inner: PdfRenderer): PdfRenderer {
         revokeIfBlobUrl(value);
       }
       thumbnailCache.clear();
+      keysByAssetId.clear();
       for (const entry of inFlight.values()) {
         entry.controller.abort();
       }
@@ -307,28 +390,37 @@ export function createPdfJsRenderer(options: PdfJsRendererOptions = {}): PdfRend
   let activeThumbnails = 0;
   let activeInteractive = 0;
 
-  async function resolveNativeThumbnail(assetId: string): Promise<string | null> {
+  async function resolveNativeThumbnail(
+    assetId: string,
+    cacheKey?: string
+  ): Promise<string | null> {
     if (!nativeThumbnailResolver) {
       return null;
     }
-    if (nativeThumbCache.has(assetId)) {
-      return nativeThumbCache.get(assetId) ?? null;
+    const mapKey = cacheKey ? `${assetId}::${cacheKey}` : assetId;
+    if (nativeThumbCache.has(mapKey)) {
+      return nativeThumbCache.get(mapKey) ?? null;
     }
-    const existing = nativeThumbInFlight.get(assetId);
+    const existing = nativeThumbInFlight.get(mapKey);
     if (existing) {
       return existing;
     }
     const promise = nativeThumbnailResolver(assetId)
-      .then((url) => {
-        nativeThumbInFlight.delete(assetId);
-        nativeThumbCache.set(assetId, url);
-        return url;
+      .then((rawUrl) => {
+        const displayUrl = rawUrl ? appendCacheBustParam(rawUrl, cacheKey) : null;
+        if (nativeThumbInFlight.get(mapKey) === promise) {
+          nativeThumbInFlight.delete(mapKey);
+          nativeThumbCache.set(mapKey, displayUrl);
+        }
+        return displayUrl;
       })
       .catch(() => {
-        nativeThumbInFlight.delete(assetId);
+        if (nativeThumbInFlight.get(mapKey) === promise) {
+          nativeThumbInFlight.delete(mapKey);
+        }
         return null;
       });
-    nativeThumbInFlight.set(assetId, promise);
+    nativeThumbInFlight.set(mapKey, promise);
     return promise;
   }
 
@@ -400,33 +492,36 @@ export function createPdfJsRenderer(options: PdfJsRendererOptions = {}): PdfRend
 
   async function getInteractiveDocument(
     pdfjs: PdfJsModule,
-    url: string
+    url: string,
+    cacheKey?: string
   ): Promise<PdfDocumentProxy> {
-    const existing = interactiveDocCache.get(url);
+    const docKey = cacheKey ? `${url}::${cacheKey}` : url;
+    const existing = interactiveDocCache.get(docKey);
     if (existing) {
       // Refresh LRU position
-      interactiveDocCache.delete(url);
-      interactiveDocCache.set(url, existing);
+      interactiveDocCache.delete(docKey);
+      interactiveDocCache.set(docKey, existing);
       return existing.promise;
     }
 
-    const loadingTask = pdfjs.getDocument({ url });
+    const effectiveUrl = appendCacheBustParam(url, cacheKey);
+    const loadingTask = pdfjs.getDocument({ url: effectiveUrl });
     const entry: CachedInteractiveDoc = {
       loadingTask,
       promise: loadingTask.promise.catch((err) => {
-        if (interactiveDocCache.get(url) === entry) {
-          interactiveDocCache.delete(url);
+        if (interactiveDocCache.get(docKey) === entry) {
+          interactiveDocCache.delete(docKey);
         }
         void loadingTask.destroy().catch(() => {});
         throw err;
       }),
     };
 
-    interactiveDocCache.set(url, entry);
+    interactiveDocCache.set(docKey, entry);
 
     while (interactiveDocCache.size > MAX_CACHED_INTERACTIVE_DOCS) {
       const oldestKey = interactiveDocCache.keys().next().value;
-      if (oldestKey === undefined || oldestKey === url) {
+      if (oldestKey === undefined || oldestKey === docKey) {
         break;
       }
       const evicted = interactiveDocCache.get(oldestKey);
@@ -454,12 +549,13 @@ export function createPdfJsRenderer(options: PdfJsRendererOptions = {}): PdfRend
     ): Promise<string> {
       const signal = options?.signal;
       const assetId = options?.assetId;
+      const cacheKey = options?.cacheKey;
       if (signal?.aborted) {
         throw createAbortError();
       }
 
       if (assetId && nativeThumbnailResolver) {
-        const nativeUrl = await resolveNativeThumbnail(assetId);
+        const nativeUrl = await resolveNativeThumbnail(assetId, cacheKey);
         if (signal?.aborted) {
           throw createAbortError();
         }
@@ -476,7 +572,7 @@ export function createPdfJsRenderer(options: PdfJsRendererOptions = {}): PdfRend
         if (signal?.aborted) {
           throw createAbortError();
         }
-        const loadingTask = pdfjs.getDocument({ url });
+        const loadingTask = pdfjs.getDocument({ url: appendCacheBustParam(url, cacheKey) });
         try {
           const pdf = await loadingTask.promise;
           if (signal?.aborted) {
@@ -537,10 +633,10 @@ export function createPdfJsRenderer(options: PdfJsRendererOptions = {}): PdfRend
       }, signal);
     },
 
-    async getPageCount(url: string): Promise<number> {
+    async getPageCount(url: string, options?: PdfDocumentOptions): Promise<number> {
       return withInteractivePriority(async () => {
         const pdfjs = await loadPdfJs();
-        const pdf = await getInteractiveDocument(pdfjs, url);
+        const pdf = await getInteractiveDocument(pdfjs, url, options?.cacheKey);
         return pdf.numPages;
       });
     },
@@ -549,7 +645,8 @@ export function createPdfJsRenderer(options: PdfJsRendererOptions = {}): PdfRend
       url: string,
       pageNumber: number,
       canvas: HTMLCanvasElement,
-      scale = DEFAULT_PREVIEW_SCALE
+      scale = DEFAULT_PREVIEW_SCALE,
+      options?: PdfDocumentOptions
     ): Promise<PdfPageDimensions> {
       const previousJob = activeCanvasJobs.get(canvas);
       const job: CanvasRenderJob = {
@@ -577,7 +674,7 @@ export function createPdfJsRenderer(options: PdfJsRendererOptions = {}): PdfRend
         }
 
         try {
-          const pdf = await getInteractiveDocument(pdfjs, url);
+          const pdf = await getInteractiveDocument(pdfjs, url, options?.cacheKey);
           if (job.cancelled) {
             return { width: canvas.width, height: canvas.height };
           }
@@ -637,6 +734,26 @@ export function createPdfJsRenderer(options: PdfJsRendererOptions = {}): PdfRend
       } finally {
         if (activeCanvasJobs.get(canvas) === job) {
           activeCanvasJobs.delete(canvas);
+        }
+      }
+    },
+
+    invalidateAsset(assetId: string): void {
+      const prefix = `${assetId}::`;
+      for (const key of Array.from(nativeThumbCache.keys())) {
+        if (key === assetId || key.startsWith(prefix)) {
+          nativeThumbCache.delete(key);
+        }
+      }
+      for (const key of Array.from(nativeThumbInFlight.keys())) {
+        if (key === assetId || key.startsWith(prefix)) {
+          nativeThumbInFlight.delete(key);
+        }
+      }
+      for (const [docKey, entry] of Array.from(interactiveDocCache.entries())) {
+        if (urlMatchesAssetId(docKey, assetId)) {
+          interactiveDocCache.delete(docKey);
+          void entry.loadingTask.destroy().catch(() => {});
         }
       }
     },

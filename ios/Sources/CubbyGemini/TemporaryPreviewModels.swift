@@ -58,6 +58,8 @@ public nonisolated struct TemporaryPreviewVersion: Identifiable, Codable, Equata
     public let notesMarkdown: String
     /// Populated once explicitly saved to the Vault; reused by Attach to Lesson without duplicating.
     public var savedAssetId: String?
+    /// Optional existing file-backed Asset ID targeted by Gemini (`replace_asset_id`) for one-tap replacement.
+    public var suggestedTargetAssetId: String?
     public var attachedLessonIds: [String]
     public let createdAt: Date
 
@@ -76,6 +78,7 @@ public nonisolated struct TemporaryPreviewVersion: Identifiable, Codable, Equata
         suggestedTags: [String] = [],
         notesMarkdown: String = "",
         savedAssetId: String? = nil,
+        suggestedTargetAssetId: String? = nil,
         attachedLessonIds: [String] = [],
         createdAt: Date = Date()
     ) {
@@ -93,6 +96,7 @@ public nonisolated struct TemporaryPreviewVersion: Identifiable, Codable, Equata
         self.suggestedTags = suggestedTags
         self.notesMarkdown = notesMarkdown
         self.savedAssetId = savedAssetId
+        self.suggestedTargetAssetId = suggestedTargetAssetId
         self.attachedLessonIds = attachedLessonIds
         self.createdAt = createdAt
     }
@@ -156,6 +160,36 @@ public nonisolated struct TemporaryPreviewMaterial: Identifiable, Codable, Equat
     public var title: String {
         displayedVersion?.title ?? "Preview"
     }
+
+    /// Suggested target Asset ID for in-place replacement: checks the displayed version's
+    /// `suggestedTargetAssetId` first, then falls back to the most recent earlier version's
+    /// `savedAssetId` (or `suggestedTargetAssetId`).
+    public var effectiveSuggestedTargetAssetId: String? {
+        if let explicit = displayedVersion?.suggestedTargetAssetId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty
+        {
+            return explicit
+        }
+        guard !versions.isEmpty else { return nil }
+        let clampedIndex = min(max(0, displayedVersionIndex), versions.count - 1)
+        for version in versions[..<clampedIndex].reversed() {
+            if let saved = version.savedAssetId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !saved.isEmpty
+            {
+                return saved
+            }
+        }
+        for version in versions[..<clampedIndex].reversed() {
+            if let suggested = version.suggestedTargetAssetId?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !suggested.isEmpty
+            {
+                return suggested
+            }
+        }
+        return nil
+    }
 }
 
 /// One row in the cross-chat **Recent Materials** list (`GeminiChatDatabase` projection).
@@ -176,6 +210,7 @@ public nonisolated struct RecentGeneratedMaterial: Identifiable, Equatable, Hash
     public let versionNumber: Int
     public let versionCount: Int
     public let savedAssetId: String?
+    public let suggestedTargetAssetId: String?
     public let attachedLessonIds: [String]
     public let createdAt: Date
     public let updatedAt: Date
@@ -199,6 +234,7 @@ public nonisolated struct RecentGeneratedMaterial: Identifiable, Equatable, Hash
         versionNumber: Int,
         versionCount: Int,
         savedAssetId: String? = nil,
+        suggestedTargetAssetId: String? = nil,
         attachedLessonIds: [String] = [],
         createdAt: Date,
         updatedAt: Date,
@@ -221,6 +257,7 @@ public nonisolated struct RecentGeneratedMaterial: Identifiable, Equatable, Hash
         self.versionNumber = versionNumber
         self.versionCount = versionCount
         self.savedAssetId = savedAssetId
+        self.suggestedTargetAssetId = suggestedTargetAssetId
         self.attachedLessonIds = attachedLessonIds
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -230,6 +267,32 @@ public nonisolated struct RecentGeneratedMaterial: Identifiable, Equatable, Hash
 
     public var isSavedToVault: Bool {
         savedAssetId != nil
+    }
+}
+
+/// Candidate file-backed Assets shown in `ReplaceTargetAssetPickerSheet`.
+public nonisolated struct ReplaceTargetAssetPickerData: Equatable, Sendable {
+    public let suggestedAsset: MobileAssetSummary?
+    public let lessonAssets: [MobileAssetSummary]
+    public let allFileBackedAssets: [MobileAssetSummary]
+
+    public init(
+        suggestedAsset: MobileAssetSummary?,
+        lessonAssets: [MobileAssetSummary],
+        allFileBackedAssets: [MobileAssetSummary]
+    ) {
+        self.suggestedAsset = suggestedAsset
+        self.lessonAssets = lessonAssets
+        self.allFileBackedAssets = allFileBackedAssets
+    }
+
+    public var suggestedAndLessonAssets: [MobileAssetSummary] {
+        var result: [MobileAssetSummary] = []
+        if let suggestedAsset {
+            result.append(suggestedAsset)
+        }
+        result.append(contentsOf: lessonAssets)
+        return result
     }
 }
 

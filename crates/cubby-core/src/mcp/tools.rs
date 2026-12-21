@@ -18,6 +18,7 @@ use crate::vault::Vault;
 pub const DESKTOP_ONLY_TOOL_NAMES: &[&str] = &[
     "import_files_to_vault",
     "add_to_inbox",
+    "replace_asset_file",
     "printer_status",
     "plan_timetable_day_print",
     "plan_timetable_week_print",
@@ -30,6 +31,7 @@ pub const DESKTOP_ONLY_TOOL_NAMES: &[&str] = &[
 pub const STRICTLY_DESKTOP_ONLY_TOOL_NAMES: &[&str] = &[
     "import_files_to_vault",
     "add_to_inbox",
+    "replace_asset_file",
     "plan_file_print_batch",
 ];
 
@@ -312,6 +314,7 @@ fn dispatch_core_tool(
         "save_generated_file_asset"
         | "import_files_to_vault"
         | "add_to_inbox"
+        | "replace_asset_file"
         | "create_text_asset"
         | "update_asset"
         | "manage_asset_group" => assets::call_tool_for_mode(vault, mode, name, arguments)

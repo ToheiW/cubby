@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -10,7 +11,7 @@ use crate::vault::print_types::{
     ColorMode, DuplexMode, PaperSize, PaperSource, PrintSettingsPatch, ScalingMode,
 };
 use crate::vault::{
-    AddToInboxInput, BulkUpdateAssetMetadataInput, CreateAssetGroupInput,
+    AddToInboxInput, AssetReplacementSource, BulkUpdateAssetMetadataInput, CreateAssetGroupInput,
     CreateFileAssetFromBytesInput, CreateTextAssetInput, ImportFileAssetsInput,
     UpdateAssetGroupInput, UpdateAssetInput, UpdateAssetPrintSettingsInput, Vault, VaultError,
     MAX_GENERATED_ASSET_BYTES,
@@ -64,6 +65,24 @@ struct ImportFilesToVaultArgs {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct AddToInboxArgs {
     source_paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct ReplaceAssetFileArgs {
+    asset_id: String,
+    #[serde(default)]
+    source_path: Option<String>,
+    #[serde(default)]
+    text_content: Option<String>,
+    #[serde(default)]
+    base64_content: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
+    #[serde(default)]
+    reset_prep_progress: Option<bool>,
+    #[serde(default)]
+    confirm_shared_replacement: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -311,6 +330,49 @@ pub fn tool_definitions_for_mode(mode: McpMode) -> Vec<ToolDefinition> {
             annotations: ToolAnnotations::write(),
         },
         ToolDefinition {
+            name: "replace_asset_file".to_string(),
+            description: format!(
+                "Replace a file-backed Asset's backing file in place under the same asset_id (preserving title, notes, Themes, Tags, Asset Group, Lesson/Timetable links, Print Profile, and Prep Step defaults) while routing the old file to Trash. Rejects text-only Assets. Supply 'asset_id' and exactly one of 'source_path' (absolute local path, copy-only), 'text_content' (UTF-8, requires 'filename'), or 'base64_content' (base64 bytes, max {} bytes, requires 'filename'). If the Asset is shared across more than one Lesson (directly or via its Asset Group) and 'confirm_shared_replacement' is not true, returns a non-mutating confirmation_required response listing affected Lessons so you can confirm with the teacher first. Defaults 'reset_prep_progress' to true (clears Already Made and current/future week Prep Checklist completions while leaving past weeks untouched).",
+                MAX_GENERATED_ASSET_BYTES
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "asset_id": {
+                        "type": "string",
+                        "description": "Existing file-backed Asset ID whose file should be replaced."
+                    },
+                    "source_path": {
+                        "type": "string",
+                        "description": "Absolute local file path to copy as the replacement file (copy-only; mutually exclusive with text_content and base64_content)."
+                    },
+                    "text_content": {
+                        "type": "string",
+                        "description": "UTF-8 text file content (requires 'filename'; mutually exclusive with source_path and base64_content)."
+                    },
+                    "base64_content": {
+                        "type": "string",
+                        "description": "RFC 4648 base64-encoded binary content (requires 'filename'; mutually exclusive with source_path and text_content)."
+                    },
+                    "filename": {
+                        "type": "string",
+                        "description": "Target filename (required for text_content/base64_content; optional filename override when using source_path)."
+                    },
+                    "reset_prep_progress": {
+                        "type": "boolean",
+                        "description": "Whether to clear Already Made and current/future Timetable Week Prep Checklist completions (default true; past weeks are never modified)."
+                    },
+                    "confirm_shared_replacement": {
+                        "type": "boolean",
+                        "description": "Must be set to true after confirming with the teacher when the Asset affects more than one Lesson (default false)."
+                    }
+                },
+                "required": ["asset_id"],
+                "additionalProperties": false
+            }),
+            annotations: ToolAnnotations::write(),
+        },
+        ToolDefinition {
             name: "create_text_asset".to_string(),
             description: "Create a text-only Asset (AssetKind::Text) such as a brainstorming note, song lyrics, or activity idea. Rejects unknown Theme IDs; reuses existing Tags case-insensitively and creates new Tags when needed.".to_string(),
             input_schema: json!({
@@ -484,6 +546,7 @@ pub fn call_tool_for_mode(
         }
         "import_files_to_vault" => Some(handle_import_files_to_vault(vault, arguments)),
         "add_to_inbox" => Some(handle_add_to_inbox(vault, arguments)),
+        "replace_asset_file" => Some(handle_replace_asset_file(vault, arguments)),
         "create_text_asset" => Some(handle_create_text_asset(vault, arguments)),
         "update_asset" => Some(handle_update_asset(vault, arguments)),
         "manage_asset_group" => Some(handle_manage_asset_group(vault, arguments)),
@@ -517,6 +580,127 @@ fn normalize_optional_id(raw: Option<String>) -> Option<String> {
             Some(trimmed.to_string())
         }
     })
+}
+
+fn handle_replace_asset_file(vault: &mut Vault, arguments: Value) -> ToolCallResult {
+    let args: ReplaceAssetFileArgs = match serde_json::from_value(arguments) {
+        Ok(args) => args,
+        Err(err) => {
+            return ToolCallResult::error(format!("Invalid replace_asset_file arguments: {err}"));
+        }
+    };
+
+    let source_count = usize::from(args.source_path.is_some())
+        + usize::from(args.text_content.is_some())
+        + usize::from(args.base64_content.is_some());
+    if source_count == 0 {
+        return ToolCallResult::error(
+            "Provide exactly one of 'source_path', 'text_content', or 'base64_content'.",
+        );
+    }
+    if source_count > 1 {
+        return ToolCallResult::error(
+            "Provide only one of 'source_path', 'text_content', or 'base64_content', not multiple.",
+        );
+    }
+
+    let source = if let Some(source_path) = args.source_path {
+        let trimmed = source_path.trim();
+        if trimmed.is_empty() {
+            return ToolCallResult::error("'source_path' cannot be empty.");
+        }
+        AssetReplacementSource::ExternalPath {
+            path: PathBuf::from(trimmed),
+            filename_override: args.filename,
+        }
+    } else if let Some(text) = args.text_content {
+        let Some(filename) = args
+            .filename
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            return ToolCallResult::error("'filename' is required when using 'text_content'.");
+        };
+        AssetReplacementSource::Bytes {
+            filename,
+            bytes: text.into_bytes(),
+        }
+    } else {
+        let b64 = args.base64_content.expect("checked source_count == 1");
+        let Some(filename) = args
+            .filename
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            return ToolCallResult::error("'filename' is required when using 'base64_content'.");
+        };
+        let bytes = match base64::decode_with_limit(&b64, MAX_GENERATED_ASSET_BYTES) {
+            Ok(decoded) => decoded,
+            Err(err) => return ToolCallResult::error(err),
+        };
+        AssetReplacementSource::Bytes { filename, bytes }
+    };
+
+    let preflight = match vault.inspect_asset_replacement(&args.asset_id, source.clone()) {
+        Ok(preflight) => preflight,
+        Err(err) => return ToolCallResult::error(err.to_string()),
+    };
+
+    if preflight.affected_lessons.len() > 1 && !args.confirm_shared_replacement {
+        let lesson_titles: Vec<&str> = preflight
+            .affected_lessons
+            .iter()
+            .map(|l| l.title.as_str())
+            .collect();
+        let asset_group = preflight.group_id.as_ref().map(|gid| {
+            json!({
+                "id": gid,
+                "title": preflight.group_title,
+            })
+        });
+        return ToolCallResult::json(&json!({
+            "status": "confirmation_required",
+            "replaced": false,
+            "assetId": preflight.asset_id,
+            "title": preflight.title,
+            "currentFilename": preflight.current_filename,
+            "proposed": preflight.proposed,
+            "isIdenticalToCurrent": preflight.is_identical_to_current,
+            "affectedLessons": preflight.affected_lessons,
+            "assetGroup": asset_group,
+            "alreadyMade": preflight.already_made,
+            "activeTimetableWeekStarts": preflight.active_timetable_week_starts,
+            "completedPrepWeekStarts": preflight.completed_prep_week_starts,
+            "matchingOtherAssets": preflight.matching_other_assets,
+            "message": format!(
+                "Asset '{}' is shared across {} Lessons ({}). Confirm with the teacher that they want to replace the file across all affected Lessons, then re-call replace_asset_file with confirm_shared_replacement: true.",
+                preflight.title,
+                preflight.affected_lessons.len(),
+                lesson_titles.join(", ")
+            ),
+        }));
+    }
+
+    let reset_prep_progress = args.reset_prep_progress.unwrap_or(true);
+    match vault.replace_asset_file(&args.asset_id, source, reset_prep_progress) {
+        Ok(res) => ToolCallResult::json(&json!({
+            "status": if res.unchanged { "unchanged" } else { "replaced" },
+            "replaced": !res.unchanged,
+            "unchanged": res.unchanged,
+            "asset": res.asset,
+            "previousFilename": res.previous_filename,
+            "previousRelativePath": res.previous_relative_path,
+            "clearedAlreadyMade": res.cleared_already_made,
+            "resetPrepWeekStarts": res.reset_prep_week_starts,
+            "affectedLessons": res.affected_lessons,
+            "matchingOtherAssets": preflight.matching_other_assets,
+        })),
+        Err(err) => ToolCallResult::error(err.to_string()),
+    }
 }
 
 fn handle_save_generated_file_asset(
@@ -1992,6 +2176,10 @@ mod tests {
                 "add_to_inbox",
                 json!({ "source_paths": ["/tmp/x.txt"], "move_originals": true }),
             ),
+            (
+                "replace_asset_file",
+                json!({ "asset_id": a2_id, "text_content": "hi", "filename": "a.txt", "extra": 1 }),
+            ),
         ] {
             let resp = call_mcp(
                 &mut server,
@@ -2003,5 +2191,221 @@ mod tests {
                 "expected {tool} with unknown field to fail"
             );
         }
+    }
+
+    #[test]
+    fn replace_asset_file_enforces_shared_confirmation_prep_reset_text_rejection_and_mobile_exclusion()
+    {
+        use std::fs;
+        use std::sync::Arc;
+        use crate::mcp::McpMode;
+        use crate::vault::trash::FakeTrashAdapter;
+        use crate::vault::{
+            resolve_week_start_iso, AddTimetableUnscheduledItemInput,
+            CreateFileAssetFromBytesInput, CreateLessonInput, CreateTextAssetInput,
+            SetWeekAssetPrepStepInput, TimetableItemKind, UpdateAssetPrepConfigInput,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let trash = Arc::new(FakeTrashAdapter::new());
+        let mut vault = Vault::create(&dir.path().join("Vault"))
+            .expect("create vault")
+            .with_trash_adapter(trash.clone());
+
+        let lesson1 = vault
+            .create_lesson(CreateLessonInput {
+                title: "Lesson Alpha".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("lesson1");
+        let lesson2 = vault
+            .create_lesson(CreateLessonInput {
+                title: "Lesson Beta".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("lesson2");
+
+        let single_asset = vault
+            .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                filename: "single.txt".to_string(),
+                bytes: b"single-v1".to_vec(),
+                title: Some("Single Sheet".to_string()),
+                lesson_id: Some(lesson1.summary.id.clone()),
+                ..Default::default()
+            })
+            .expect("single asset");
+        let shared_asset = vault
+            .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                filename: "shared.docx".to_string(),
+                bytes: b"shared-v1".to_vec(),
+                title: Some("Shared Flashcards".to_string()),
+                lesson_id: Some(lesson1.summary.id.clone()),
+                ..Default::default()
+            })
+            .expect("shared asset");
+        vault
+            .link_assets_to_lesson(&lesson2.summary.id, &[shared_asset.id.clone()])
+            .expect("link lesson2");
+        let text_asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Notes Only".to_string(),
+                notes_markdown: "Hello".to_string(),
+                ..Default::default()
+            })
+            .expect("text asset");
+
+        let current_monday = resolve_week_start_iso(None).expect("current monday");
+        for aid in [&single_asset.id, &shared_asset.id] {
+            vault
+                .update_asset_prep_config(UpdateAssetPrepConfigInput {
+                    asset_id: aid.clone(),
+                    already_made: Some(true),
+                    ..Default::default()
+                })
+                .expect("already made");
+            vault
+                .add_timetable_unscheduled_item(AddTimetableUnscheduledItemInput {
+                    week_start_date: current_monday.clone(),
+                    item_kind: TimetableItemKind::Asset,
+                    item_id: aid.clone(),
+                    target_index: None,
+                })
+                .expect("schedule");
+            vault
+                .set_week_asset_prep_step(SetWeekAssetPrepStepInput {
+                    week_start_date: current_monday.clone(),
+                    asset_id: aid.clone(),
+                    step: "print".to_string(),
+                    completed: true,
+                })
+                .expect("complete print");
+        }
+
+        let external_file = dir.path().join("revised-from-disk.pdf");
+        fs::write(&external_file, b"%PDF-1.7 disk-replacement").expect("write external");
+
+        let mut server = McpServer::new(vault);
+
+        // 1. Single-Lesson replacement via source_path + filename override succeeds immediately
+        //    and defaults reset_prep_progress to true.
+        let r1 = call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "replace_asset_file",
+                "arguments": {
+                    "asset_id": single_asset.id,
+                    "source_path": external_file.to_string_lossy(),
+                    "filename": "single-revised.pdf"
+                }
+            }),
+        );
+        assert_ne!(r1["result"]["isError"], true, "single replace ok: {r1}");
+        let p1 = parse_tool_json(&r1);
+        assert_eq!(p1["status"], "replaced");
+        assert_eq!(p1["replaced"], true);
+        assert_eq!(p1["asset"]["filename"], "single-revised.pdf");
+        assert_eq!(p1["asset"]["kind"], "pdf");
+        assert_eq!(p1["clearedAlreadyMade"], true);
+        assert_eq!(p1["resetPrepWeekStarts"], json!([current_monday]));
+
+        // 2. Multi-Lesson replacement WITHOUT confirm_shared_replacement returns confirmation_required
+        //    without mutating disk, DB, or prep state.
+        let r2 = call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "replace_asset_file",
+                "arguments": {
+                    "asset_id": shared_asset.id,
+                    "text_content": "<html>revised shared</html>",
+                    "filename": "shared-v2.html"
+                }
+            }),
+        );
+        assert_ne!(r2["result"]["isError"], true, "confirmation response ok: {r2}");
+        let p2 = parse_tool_json(&r2);
+        assert_eq!(p2["status"], "confirmation_required");
+        assert_eq!(p2["replaced"], false);
+        assert_eq!(p2["alreadyMade"], true);
+        assert_eq!(p2["affectedLessons"].as_array().unwrap().len(), 2);
+        assert_eq!(p2["completedPrepWeekStarts"], json!([current_monday]));
+        assert_eq!(
+            server
+                .vault()
+                .get_asset(&shared_asset.id)
+                .expect("still untouched")
+                .filename
+                .as_deref(),
+            Some("shared.docx")
+        );
+
+        // 3. Re-calling WITH confirm_shared_replacement: true and reset_prep_progress: false
+        //    replaces the file while preserving Already Made and week prep completions.
+        let r3 = call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "replace_asset_file",
+                "arguments": {
+                    "asset_id": shared_asset.id,
+                    "text_content": "<html>revised shared</html>",
+                    "filename": "shared-v2.html",
+                    "reset_prep_progress": false,
+                    "confirm_shared_replacement": true
+                }
+            }),
+        );
+        assert_ne!(r3["result"]["isError"], true, "confirmed replace ok: {r3}");
+        let p3 = parse_tool_json(&r3);
+        assert_eq!(p3["status"], "replaced");
+        assert_eq!(p3["replaced"], true);
+        assert_eq!(p3["asset"]["filename"], "shared-v2.html");
+        assert_eq!(p3["asset"]["alreadyMade"], true);
+        assert_eq!(p3["clearedAlreadyMade"], false);
+        assert_eq!(p3["resetPrepWeekStarts"], json!([]));
+
+        // 4. Text-only Asset rejected cleanly.
+        let r4 = call_mcp(
+            &mut server,
+            "tools/call",
+            json!({
+                "name": "replace_asset_file",
+                "arguments": {
+                    "asset_id": text_asset.id,
+                    "text_content": "nope",
+                    "filename": "note.txt"
+                }
+            }),
+        );
+        assert_eq!(r4["result"]["isError"], true);
+
+        // 5. EmbeddedMobile mode MUST NOT list or allow replace_asset_file.
+        let mobile_vault = Vault::open(server.vault().root()).expect("reopen for mobile");
+        let mut mobile_server = McpServer::new_with_mode(mobile_vault, McpMode::EmbeddedMobile);
+        let list_resp = call_mcp(&mut mobile_server, "tools/list", json!({}));
+        let tool_names: Vec<&str> = list_resp["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(
+            !tool_names.contains(&"replace_asset_file"),
+            "replace_asset_file must not be registered in EmbeddedMobile mode"
+        );
+        let blocked_call = call_mcp(
+            &mut mobile_server,
+            "tools/call",
+            json!({
+                "name": "replace_asset_file",
+                "arguments": {
+                    "asset_id": single_asset.id,
+                    "text_content": "blocked",
+                    "filename": "blocked.txt"
+                }
+            }),
+        );
+        assert_eq!(blocked_call["result"]["isError"], true);
     }
 }

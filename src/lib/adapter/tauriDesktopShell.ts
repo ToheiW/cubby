@@ -206,7 +206,7 @@ export function createTauriDesktopShellAdapter(
     async pickFiles(options?: PickFilesOptions): Promise<string[]> {
       const selected = await open({
         directory: false,
-        multiple: true,
+        multiple: options?.multiple ?? true,
         title: options?.title,
       });
       if (Array.isArray(selected)) {

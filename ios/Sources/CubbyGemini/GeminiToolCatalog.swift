@@ -132,7 +132,7 @@ nonisolated extension GeminiMCPHost {
     /// and appends the PDF and dynamic tool-group loader tools.
     public static func loadCatalog(client: CubbyClient) async throws -> GeminiMCPCatalog {
         let rawJSON = try await client.mcpListToolsJSON()
-        var descriptors = try parseToolDefinitions(from: rawJSON)
+        var descriptors = try parseToolDefinitions(from: rawJSON).map(augmentEmbeddedToolDescriptor)
         descriptors.append(pdfDescriptor(direct: true))
         descriptors.append(pdfDescriptor(direct: false))
         descriptors.append(enableToolGroupDescriptor())
@@ -155,7 +155,7 @@ nonisolated extension GeminiMCPHost {
         }
         let mobileAddendum = """
             \(pdfRule) Include clear cutting guides on flashcards unless told otherwise.
-            PDFs default to Temporary Previews (do not claim saved unless saved_to_vault: true); save/attach only when asked, and ask which Lesson if ambiguous. Suggest existing Tags only unless asked to create new ones. Use inspect_item on demand for unattached Assets. Call \(enableToolGroupToolName) if you need unloaded vault_write, timetable, calendar, classroom, or printing tools. If PDF generation fails, report without retrying. Keep replies concise, warm, and practical.
+            PDFs default to Temporary Previews (do not claim saved unless saved_to_vault: true); save/attach only when asked, and ask which Lesson if ambiguous. When the teacher asks to remake, revise, or update an existing file-backed material on a Lesson, pass its existing Asset id as replace_asset_id when generating the PDF so the Temporary Preview suggests replacing that Asset in place—never claim the existing Asset was already overwritten; tell the teacher to review the preview and tap Replace or Update existing Asset. Suggest existing Tags only unless asked to create new ones. Use inspect_item on demand for unattached Assets. Call \(enableToolGroupToolName) if you need unloaded vault_write, timetable, calendar, classroom, or printing tools. If PDF generation fails, report without retrying. Keep replies concise, warm, and practical.
             """
         return "\(base)\n\n\(mobileAddendum)"
     }
@@ -513,6 +513,39 @@ nonisolated extension GeminiMCPHost {
         return []
     }
 
+    private static func augmentEmbeddedToolDescriptor(
+        _ descriptor: GeminiMCPToolDescriptor
+    ) -> GeminiMCPToolDescriptor {
+        guard descriptor.name == "save_generated_file_asset" else {
+            return descriptor
+        }
+        guard var schema = parseJSONObject(descriptor.parametersJSON) else {
+            return descriptor
+        }
+        var properties = (schema["properties"] as? [String: Any]) ?? [:]
+        if properties["replace_asset_id"] == nil {
+            properties["replace_asset_id"] = [
+                "type": "string",
+                "description": "Optional existing file-backed Asset ID when revising or remaking an existing material. Always stays a Temporary Preview so the teacher can review and tap Replace.",
+            ]
+            schema["properties"] = properties
+        }
+        let updatedParametersJSON: String
+        if let encoded = serializeJSONObject(schema) {
+            updatedParametersJSON = GeminiSchemaSanitizer.sanitizeSchemaToJSONString(encoded)
+        } else {
+            updatedParametersJSON = descriptor.parametersJSON
+        }
+        return GeminiMCPToolDescriptor(
+            name: descriptor.name,
+            description: descriptor.description,
+            parametersJSON: updatedParametersJSON,
+            readOnlyHint: descriptor.readOnlyHint,
+            destructiveHint: descriptor.destructiveHint,
+            isNativeTool: descriptor.isNativeTool
+        )
+    }
+
     private static func pdfDescriptor(direct: Bool) -> GeminiMCPToolDescriptor {
         let field = direct ? "brief" : "html"
         let instructions = direct
@@ -556,9 +589,13 @@ nonisolated extension GeminiMCPHost {
                   "type": "string",
                   "description": "Optional existing Asset Group ID to add this PDF Asset into when saving."
                 },
+                "replace_asset_id": {
+                  "type": "string",
+                  "description": "Optional existing file-backed Asset ID when remaking or revising an existing material. Always creates a Temporary Preview first so the teacher can inspect and tap Replace."
+                },
                 "save_to_vault": {
                   "type": "boolean",
-                  "description": "Default false (creates a Temporary Preview in chat). Set true only when the teacher explicitly asked to save or attach to the Vault."
+                  "description": "Default false (creates a Temporary Preview in chat). Set true only when the teacher explicitly asked to save or attach a new Asset (ignored when replace_asset_id is provided)."
                 }
               },
               "required": ["title", "\(field)"]

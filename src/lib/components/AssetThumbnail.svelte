@@ -11,12 +11,15 @@
     useImageThumbnailCache,
     useOfficeThumbnailCache,
     usePdfRenderer,
+    useVaultStore,
   } from '$lib/context/appContext';
   import { createImageAssetThumbnailLoader } from '$lib/images/imageThumbnailLoader.svelte';
+  import { appendCacheBustVersion } from '$lib/office/officeThumbnailCache.svelte';
   import { createOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
   import { isPdfRenderAbortedError } from '$lib/pdf/pdfRenderer';
   import type { Asset } from '$lib/types';
   import { getOfficeFormatMeta } from '$lib/utils/assetDisplay';
+  import { buildAssetFileCacheKey } from '$lib/utils/assetReplacementDisplay';
   import { observeViewport } from '$lib/utils/viewportObserver';
   import OfficeFormatIcon from './OfficeFormatIcon.svelte';
 
@@ -29,6 +32,7 @@
 
   let { asset, resolveAssetUrl, variant = 'tile', maxWidth = 360 }: Props = $props();
 
+  const vaultStore = useVaultStore();
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
   const imageThumbnails = useImageThumbnailCache();
@@ -43,8 +47,12 @@
   const assetId = $derived(asset.id);
   const assetKind = $derived(asset.kind);
   const assetIsMissing = $derived(asset.isMissing);
+  const fileRevision = $derived(vaultStore.getAssetFileRevision(asset.id));
+  const fileCacheKey = $derived(buildAssetFileCacheKey(asset, fileRevision));
   const assetUrl = $derived(
-    assetIsMissing || !asset.relativePath ? '' : resolveAssetUrl(asset.relativePath)
+    assetIsMissing || !asset.relativePath
+      ? ''
+      : appendCacheBustVersion(resolveAssetUrl(asset.relativePath), fileRevision)
   );
   const officeMeta = $derived(getOfficeFormatMeta(asset));
 
@@ -52,14 +60,16 @@
     officeThumbnails,
     'thumbnail',
     () => asset,
-    () => isNearViewport
+    () => isNearViewport,
+    () => fileRevision
   );
   const imageThumb = createImageAssetThumbnailLoader(
     imageThumbnails,
     'thumbnail',
     () => asset,
     () => assetUrl,
-    () => isNearViewport
+    () => isNearViewport,
+    () => fileRevision
   );
 
   $effect(() => {
@@ -84,6 +94,7 @@
   $effect(() => {
     const currentId = assetId;
     const currentUrl = assetUrl;
+    const currentCacheKey = fileCacheKey;
     const currentKind = assetKind;
     const isMissing = assetIsMissing;
     const targetWidth = maxWidth;
@@ -96,7 +107,7 @@
       return;
     }
 
-    const requestKey = `${currentUrl}::${targetWidth}`;
+    const requestKey = `${currentUrl}::${targetWidth}::${currentCacheKey}`;
     if (loadedPdfKey === requestKey) {
       return;
     }
@@ -105,7 +116,7 @@
     pdfDataUrl = null;
     pdfError = false;
 
-    const cached = pdfRenderer.getCachedThumbnail?.(currentUrl, targetWidth) ?? null;
+    const cached = pdfRenderer.getCachedThumbnail?.(currentUrl, targetWidth, currentCacheKey) ?? null;
     if (cached) {
       loadedPdfKey = requestKey;
       pdfDataUrl = cached;
@@ -121,7 +132,11 @@
     const controller = new AbortController();
 
     void pdfRenderer
-      .renderThumbnail(currentUrl, targetWidth, { signal: controller.signal, assetId: currentId })
+      .renderThumbnail(currentUrl, targetWidth, {
+        signal: controller.signal,
+        assetId: currentId,
+        cacheKey: currentCacheKey,
+      })
       .then((dataUrl) => {
         if (!cancelled) {
           loadedPdfKey = requestKey;

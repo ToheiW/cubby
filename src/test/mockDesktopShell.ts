@@ -624,11 +624,12 @@ export class MockDesktopShellAdapter implements DesktopShellAdapter {
     return this.folderQueue.shift() ?? null;
   }
 
-  async pickFiles(_options?: PickFilesOptions): Promise<string[]> {
+  async pickFiles(options?: PickFilesOptions): Promise<string[]> {
     if (this.fileQueue.length === 0) {
       return [];
     }
-    return [...(this.fileQueue.shift() ?? [])];
+    const batch = [...(this.fileQueue.shift() ?? [])];
+    return options?.multiple === false ? batch.slice(0, 1) : batch;
   }
 
   async pickImageFile(_options?: PickImageFileOptions): Promise<string | null> {

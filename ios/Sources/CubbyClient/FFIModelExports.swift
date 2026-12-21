@@ -606,3 +606,50 @@ public typealias MobileSemesterStorageSummary = CubbyCoreFFI.MobileSemesterStora
 extension MobileSemesterStorageSummary: Identifiable {
     public var id: String { semesterId }
 }
+
+// Replace an Asset's File FFI value types.
+public typealias MobileAffectedLessonSummary = CubbyCoreFFI.MobileAffectedLessonSummary
+public typealias MobileAssetReplacementPreflight = CubbyCoreFFI.MobileAssetReplacementPreflight
+public typealias MobileAssetReplacementSource = CubbyCoreFFI.MobileAssetReplacementSource
+public typealias MobileDuplicateAssetMatch = CubbyCoreFFI.MobileDuplicateAssetMatch
+public typealias MobileReplaceAssetFileResult = CubbyCoreFFI.MobileReplaceAssetFileResult
+public typealias MobileReplacementProposedFile = CubbyCoreFFI.MobileReplacementProposedFile
+
+public typealias AffectedLessonSummary = MobileAffectedLessonSummary
+public typealias AssetReplacementPreflight = MobileAssetReplacementPreflight
+public typealias AssetReplacementSource = MobileAssetReplacementSource
+public typealias DuplicateAssetMatch = MobileDuplicateAssetMatch
+public typealias ReplaceAssetFileResult = MobileReplaceAssetFileResult
+public typealias ReplacementProposedFile = MobileReplacementProposedFile
+
+extension MobileAffectedLessonSummary: Identifiable {
+    public var id: String { lessonId }
+}
+
+extension MobileDuplicateAssetMatch: Identifiable {
+    public var id: String { assetId }
+}
+
+extension MobileAssetReplacementPreflight {
+    /// `true` when resetting prep progress clears `Already Made` or any current/upcoming Prep Steps.
+    public var hasPrepProgressToReset: Bool {
+        alreadyMade || !completedPrepWeekStarts.isEmpty
+    }
+
+    /// `true` when the proposed replacement file changes the Asset's detected file kind.
+    public var changesFileKind: Bool {
+        currentKind != proposed.kind
+    }
+
+    /// `true` when more than one Lesson is affected, or when replacing from a specific Lesson
+    /// context and at least one other Lesson is also affected.
+    public func affectsOtherLessons(contextLessonId: String? = nil) -> Bool {
+        if affectedLessons.count > 1 {
+            return true
+        }
+        if let contextLessonId, !contextLessonId.isEmpty {
+            return affectedLessons.contains { $0.lessonId != contextLessonId }
+        }
+        return false
+    }
+}

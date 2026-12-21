@@ -161,8 +161,9 @@ function createParameterizedOfficeThumbnailLoader(
 export function createOfficeThumbnailLoader(
   cache: OfficeThumbnailCache,
   bucket: ThumbnailBucket,
-  getAsset: () => Pick<Asset, 'id' | 'kind' | 'isMissing' | 'sizeBytes'>,
-  getIsVisible: () => boolean = () => true
+  getAsset: () => Pick<Asset, 'id' | 'kind' | 'isMissing' | 'relativePath' | 'sizeBytes'>,
+  getIsVisible: () => boolean = () => true,
+  getFileRevision: () => number = () => 0
 ): OfficeThumbnailLoader {
   return createParameterizedOfficeThumbnailLoader(
     cache,
@@ -172,6 +173,8 @@ export function createOfficeThumbnailLoader(
       const currentKind = asset.kind;
       const isMissing = asset.isMissing;
       const currentSizeBytes = asset.sizeBytes;
+      const fileRevision = getFileRevision();
+      const modifiedAt = fileRevision > 0 ? `r${fileRevision}` : undefined;
 
       if (isMissing || currentKind !== 'office') {
         return null;
@@ -179,8 +182,12 @@ export function createOfficeThumbnailLoader(
 
       return {
         key: currentId,
-        signature: `${currentId}::${bucket}::${currentSizeBytes}`,
-        fetchUrl: () => cache.getThumbnailUrl(currentId, bucket, { sizeBytes: currentSizeBytes }),
+        signature: `${currentId}::${bucket}::${asset.relativePath ?? ''}::${currentSizeBytes}::${modifiedAt ?? ''}`,
+        fetchUrl: () =>
+          cache.getThumbnailUrl(currentId, bucket, {
+            sizeBytes: currentSizeBytes,
+            modifiedAt,
+          }),
       };
     },
     getIsVisible

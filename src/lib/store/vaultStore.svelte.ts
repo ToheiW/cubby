@@ -4,6 +4,7 @@ import { createTauriVaultClient } from '$lib/adapter/tauriVaultClient';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { AssetImport } from '$lib/store/assetImport.svelte';
 import { AssetInspector } from '$lib/store/assetInspector.svelte';
+import { AssetReplacement } from '$lib/store/assetReplacement.svelte';
 import { AssetSelection } from '$lib/store/assetSelection.svelte';
 import { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import { CalendarStore } from '$lib/store/calendar.svelte';
@@ -41,12 +42,91 @@ import type {
   UpdatePrintProfileInput,
   UpdateThemeInput,
   VaultInfo,
+  VaultSnapshot,
   VaultSnapshotInput,
   VaultTab,
   ViewMode,
 } from '$lib/types';
 
 export type VaultStatus = 'loading' | 'picker' | 'ready';
+
+interface AssetMediaSignature {
+  relativePath: string | null;
+  filename: string | null;
+  sizeBytes: number;
+  mimeType: string;
+  kind: Asset['kind'];
+  isMissing: boolean;
+  updatedAt: string;
+}
+
+function collectHydratedSnapshotAssets(snapshot: VaultSnapshot): Map<string, Asset> {
+  const byId = new Map<string, Asset>();
+  const addAsset = (asset: Asset | null | undefined) => {
+    if (asset && asset.kind !== 'text') {
+      byId.set(asset.id, asset);
+    }
+  };
+  const addGroup = (group: AssetGroup | null | undefined) => {
+    if (!group) {
+      return;
+    }
+    addAsset(group.coverAsset);
+    for (const member of group.assets) {
+      addAsset(member);
+    }
+  };
+
+  for (const asset of snapshot.assets) {
+    addAsset(asset);
+  }
+  for (const item of snapshot.assetLibraryItems) {
+    if (item.itemKind === 'asset') {
+      addAsset(item.asset);
+    } else {
+      addGroup(item.group);
+    }
+  }
+  for (const lesson of snapshot.lessons) {
+    addAsset(lesson.coverAsset);
+  }
+  for (const lesson of snapshot.bundleItems) {
+    addAsset(lesson.coverAsset);
+  }
+  if (snapshot.activeLesson) {
+    addAsset(snapshot.activeLesson.coverAsset);
+    for (const asset of snapshot.activeLesson.assets) {
+      addAsset(asset);
+    }
+    for (const group of snapshot.activeLesson.assetGroups) {
+      addGroup(group);
+    }
+  }
+  addAsset(snapshot.inspectedAsset);
+  addGroup(snapshot.inspectedAssetGroup);
+
+  if (snapshot.timetable) {
+    const collectPlaced = (items: Array<{ target: { itemKind: string; asset?: Asset; group?: AssetGroup; lesson?: LessonSummary } }>) => {
+      for (const placed of items) {
+        if (placed.target.itemKind === 'asset') {
+          addAsset(placed.target.asset);
+        } else if (placed.target.itemKind === 'assetGroup') {
+          addGroup(placed.target.group);
+        } else if (placed.target.itemKind === 'lesson') {
+          addAsset(placed.target.lesson?.coverAsset);
+        }
+      }
+    };
+    collectPlaced(snapshot.timetable.week.unscheduledItems);
+    for (const row of snapshot.timetable.week.rows) {
+      for (const slot of row.slots) {
+        collectPlaced(slot.items);
+      }
+    }
+  }
+
+  return byId;
+}
 
 export class VaultStore {
   status = $state<VaultStatus>('loading');
@@ -75,6 +155,7 @@ export class VaultStore {
   readonly lessonEditor: LessonEditor;
   readonly bundle: BundleQueue;
   readonly import: AssetImport;
+  readonly replacement: AssetReplacement;
   readonly sharing: Sharing;
   readonly inspector: AssetInspector;
   readonly timetable: TimetableStore;
@@ -82,10 +163,46 @@ export class VaultStore {
   readonly classroom: ClassroomStore;
 
   private _vaultGeneration = $state(0);
+  private _assetMediaRevision = $state(0);
+  private assetFileRevisions = $state<Record<string, number>>({});
+  private readonly knownAssetMediaSignatures = new Map<string, AssetMediaSignature>();
+  private readonly pendingInvalidatedAssetIds = new Set<string>();
   private syncSeq = 0;
 
   get vaultGeneration(): number {
     return this._vaultGeneration;
+  }
+
+  get assetMediaRevision(): number {
+    return this._assetMediaRevision;
+  }
+
+  getAssetFileRevision(assetId: string): number {
+    return this.assetFileRevisions[assetId] ?? 0;
+  }
+
+  consumeInvalidatedAssetIds(): string[] {
+    const ids = Array.from(this.pendingInvalidatedAssetIds);
+    this.pendingInvalidatedAssetIds.clear();
+    return ids;
+  }
+
+  private bumpAssetFileRevisions(assetIds: Iterable<string>): void {
+    let nextMap: Record<string, number> | null = null;
+    for (const assetId of assetIds) {
+      if (!assetId) {
+        continue;
+      }
+      if (nextMap === null) {
+        nextMap = { ...this.assetFileRevisions };
+      }
+      nextMap[assetId] = (nextMap[assetId] ?? 0) + 1;
+      this.pendingInvalidatedAssetIds.add(assetId);
+    }
+    if (nextMap !== null) {
+      this.assetFileRevisions = nextMap;
+      this._assetMediaRevision += 1;
+    }
   }
 
   activeTheme = $derived.by(() => {
@@ -160,6 +277,18 @@ export class VaultStore {
         this.errorMessage = message;
       },
     });
+    this.replacement = new AssetReplacement({
+      vault: this.vault,
+      shell: this.shell,
+      getVaultGeneration: () => this.vaultGeneration,
+      syncSnapshot: (options) => this.syncSnapshot(options),
+      setError: (message) => {
+        this.errorMessage = message;
+      },
+      onInboxItemConsumed: (relativePath) => {
+        this.inbox.prepareForItemRemoval(relativePath);
+      },
+    });
     this.inbox = new InboxStore({
       vault: this.vault,
       shell: this.shell,
@@ -222,7 +351,10 @@ export class VaultStore {
     await this.calendar.openTimetableForDate(isoDate);
   }
 
-  private async syncSnapshot(options?: { external?: boolean }): Promise<void> {
+  private async syncSnapshot(options?: {
+    external?: boolean;
+    replacedAssetId?: string;
+  }): Promise<void> {
     if (!this.activeVault) {
       return;
     }
@@ -280,6 +412,42 @@ export class VaultStore {
         snapshot.scopedAssetTags,
         (t) => t.id
       );
+      const incomingAssetsById = collectHydratedSnapshotAssets(snapshot);
+
+      const changedMediaAssetIds = new Set<string>();
+      if (options?.replacedAssetId) {
+        changedMediaAssetIds.add(options.replacedAssetId);
+      }
+      for (const [assetId, nextAsset] of incomingAssetsById) {
+        const prevSig = this.knownAssetMediaSignatures.get(assetId);
+        if (prevSig) {
+          const fileMetadataChanged =
+            prevSig.relativePath !== nextAsset.relativePath ||
+            prevSig.filename !== nextAsset.filename ||
+            prevSig.sizeBytes !== nextAsset.sizeBytes ||
+            prevSig.mimeType !== nextAsset.mimeType ||
+            prevSig.kind !== nextAsset.kind ||
+            prevSig.isMissing !== nextAsset.isMissing;
+          const externalUpdated =
+            Boolean(options?.external) && prevSig.updatedAt !== nextAsset.updatedAt;
+          if (fileMetadataChanged || externalUpdated) {
+            changedMediaAssetIds.add(assetId);
+          }
+        }
+        this.knownAssetMediaSignatures.set(assetId, {
+          relativePath: nextAsset.relativePath,
+          filename: nextAsset.filename,
+          sizeBytes: nextAsset.sizeBytes,
+          mimeType: nextAsset.mimeType,
+          kind: nextAsset.kind,
+          isMissing: nextAsset.isMissing,
+          updatedAt: nextAsset.updatedAt,
+        });
+      }
+      if (changedMediaAssetIds.size > 0) {
+        this.bumpAssetFileRevisions(changedMediaAssetIds);
+      }
+
       this.lessons = reconcileListByKey(this.lessons, snapshot.lessons, (l) => l.id);
       this.assets = reconcileListByKey(this.assets, snapshot.assets, (a) => a.id);
       this.assetLibraryItems = reconcileListByKey(
@@ -414,12 +582,16 @@ export class VaultStore {
     this.inbox.reset();
     this.lessonEditor.close();
     this.import.reset();
+    this.replacement.reset();
     this.sharing.reset();
     this.inspector.reset();
     this.bundle.reset();
     this.timetable.reset();
     this.calendar.reset();
     this.classroom.reset();
+    this.assetFileRevisions = {};
+    this.knownAssetMediaSignatures.clear();
+    this.pendingInvalidatedAssetIds.clear();
   }
 
   async initialize(): Promise<void> {

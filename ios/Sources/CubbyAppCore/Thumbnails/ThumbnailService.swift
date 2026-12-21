@@ -24,6 +24,12 @@ actor ThumbnailService {
         self.cache = cache
     }
 
+    func invalidate(paths: [String]) async {
+        for path in paths where !path.isEmpty {
+            await cache.invalidate(path: path)
+        }
+    }
+
     func thumbnail(for request: ThumbnailRequest) async throws -> CGImage? {
         let consumer = UUID()
         let image = try await withTaskCancellationHandler {

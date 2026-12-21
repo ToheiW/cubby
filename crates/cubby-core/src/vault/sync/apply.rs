@@ -1153,21 +1153,31 @@ fn apply_upsert_op(
         return Ok(());
     }
 
-    // If a winning remote update replaced or cleared a managed Classroom Hub media path
-    // (e.g. avatar/cover swap or removal), clean up the superseded local file post-commit.
+    // If a winning remote update replaced or cleared a file-backed Asset's `relative_path` or a
+    // managed Classroom Hub media path (e.g. filename/extension change, avatar/cover swap, or
+    // removal), clean up the superseded local file post-commit.
     if let Some(ref local_row) = existing_local_row {
-        let media_col = match schema.name {
-            "students" => Some("avatar_relative_path"),
-            "photo_activities" => Some("cover_relative_path"),
-            "classroom_photos" => Some("relative_path"),
-            "face_references" => Some("enrolment_relative_path"),
-            _ => None,
-        };
-        if let Some(col) = media_col {
-            if let Some(old_rel) = local_row.get(col).and_then(Value::as_str) {
-                let new_rel = final_row.get(col).and_then(Value::as_str);
+        if schema.name == "assets" {
+            if let Some(old_rel) = local_row.get("relative_path").and_then(Value::as_str) {
+                let new_rel = final_row.get("relative_path").and_then(Value::as_str);
                 if new_rel != Some(old_rel) {
-                    media_cleanup.queue_classroom_media_for_cleanup(vault_root, old_rel);
+                    media_cleanup.queue_asset_for_trash(vault_root, old_rel);
+                }
+            }
+        } else {
+            let media_col = match schema.name {
+                "students" => Some("avatar_relative_path"),
+                "photo_activities" => Some("cover_relative_path"),
+                "classroom_photos" => Some("relative_path"),
+                "face_references" => Some("enrolment_relative_path"),
+                _ => None,
+            };
+            if let Some(col) = media_col {
+                if let Some(old_rel) = local_row.get(col).and_then(Value::as_str) {
+                    let new_rel = final_row.get(col).and_then(Value::as_str);
+                    if new_rel != Some(old_rel) {
+                        media_cleanup.queue_classroom_media_for_cleanup(vault_root, old_rel);
+                    }
                 }
             }
         }

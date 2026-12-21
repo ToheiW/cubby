@@ -5,6 +5,7 @@ import type { OfficeThumbnailCache } from '$lib/office/officeThumbnailCache.svel
 import type { PdfRenderer } from '$lib/pdf/pdfRenderer';
 import type { AssetImport } from '$lib/store/assetImport.svelte';
 import type { AssetInspector } from '$lib/store/assetInspector.svelte';
+import type { AssetReplacement } from '$lib/store/assetReplacement.svelte';
 import type { AssetSelection } from '$lib/store/assetSelection.svelte';
 import type { BundleQueue } from '$lib/store/bundleQueue.svelte';
 import type { CalendarStore } from '$lib/store/calendar.svelte';
@@ -55,6 +56,10 @@ export function useAssetSelection(): AssetSelection {
 
 export function useAssetImport(): AssetImport {
   return requireAppContext('useAssetImport').store.import;
+}
+
+export function useAssetReplacement(): AssetReplacement {
+  return requireAppContext('useAssetReplacement').store.replacement;
 }
 
 export function useInboxStore(): InboxStore {

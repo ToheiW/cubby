@@ -1,5 +1,6 @@
 mod duplicates;
 mod import;
+mod replace;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -38,6 +39,11 @@ pub(super) use import::{move_file_across_dirs, split_filename};
 pub use import::{
     CreateFileAssetFromBytesInput, ImportAssetsResult, ImportFileAssetsInput,
     MAX_GENERATED_ASSET_BYTES,
+};
+pub use replace::{
+    AffectedLessonSummary, AssetReplacementPreflight, AssetReplacementSource,
+    AssetReplacementSourceInput, InspectAssetReplacementInput, ReplaceAssetFileInput,
+    ReplaceAssetFileResult, ReplacementProposedFile,
 };
 #[cfg(test)]
 pub(super) use import::import_lesson_files;

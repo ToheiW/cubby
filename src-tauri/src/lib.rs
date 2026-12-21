@@ -15,7 +15,7 @@ use crate::session::VaultSession;
 use crate::sync_server::SyncServerManager;
 use crate::tauri_cmd::{
     InboxWatcher, MacOsQuickLookThumbnailer, PendingDockDrops, PrintService, ThumbnailCache,
-    VaultDbWatcher, FACE_ANALYSIS_UPDATED_EVENT,
+    VaultDbWatcher, FACE_ANALYSIS_UPDATED_EVENT, VAULT_CHANGED_EVENT,
 };
 use crate::vault::trash::SystemTrashAdapter;
 
@@ -58,16 +58,24 @@ pub fn run() {
                 let _ = app_handle_for_face.emit(FACE_ANALYSIS_UPDATED_EVENT, activity_id);
             })));
 
+            let thumbnail_cache = ThumbnailCache::new(
+                thumbnail_cache_dir,
+                Arc::new(MacOsQuickLookThumbnailer),
+            );
+            let cache_for_sync = thumbnail_cache.clone();
+            let app_handle_for_sync = app.handle().clone();
+
             app.manage(PrintService::for_macos(config_dir.clone(), app_cache_dir));
             app.manage(
                 SyncServerManager::for_macos(config_dir, Arc::new(SystemTrashAdapter))
-                    .with_face_cache_path(face_cache_path),
+                    .with_face_cache_path(face_cache_path)
+                    .with_on_asset_blob_installed(Arc::new(move |asset_id| {
+                        cache_for_sync.remove_for_assets(&[asset_id.to_string()]);
+                        let _ = app_handle_for_sync.emit(VAULT_CHANGED_EVENT, ());
+                    })),
             );
             app.manage(session);
-            app.manage(ThumbnailCache::new(
-                thumbnail_cache_dir,
-                Arc::new(MacOsQuickLookThumbnailer),
-            ));
+            app.manage(thumbnail_cache);
             app.manage(InboxWatcher::for_app(app.handle().clone()));
             app.manage(VaultDbWatcher::for_app(app.handle().clone()));
             app.manage(PendingDockDrops::new());

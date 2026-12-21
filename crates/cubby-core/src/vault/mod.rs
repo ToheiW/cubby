@@ -52,10 +52,13 @@ pub use asset_groups::{
 };
 pub(crate) use assets::detect_mime_and_kind;
 pub use assets::{
-    Asset, AssetFilterKind, AssetKind, BulkUpdateAssetMetadataInput, CreateFileAssetFromBytesInput,
-    CreateTextAssetInput, DuplicateAssetMatch, ImportAssetsResult, ImportFileAssetsInput,
-    IncomingDuplicateCheckItem, ListAssetsInput, ReuseExistingAssetInput, ReuseExistingAssetResult,
-    UpdateAssetInput, MAX_GENERATED_ASSET_BYTES,
+    AffectedLessonSummary, Asset, AssetFilterKind, AssetKind, AssetReplacementPreflight,
+    AssetReplacementSource, AssetReplacementSourceInput, BulkUpdateAssetMetadataInput,
+    CreateFileAssetFromBytesInput, CreateTextAssetInput, DuplicateAssetMatch, ImportAssetsResult,
+    ImportFileAssetsInput, IncomingDuplicateCheckItem, InspectAssetReplacementInput,
+    ListAssetsInput, ReplaceAssetFileInput, ReplaceAssetFileResult, ReplacementProposedFile,
+    ReuseExistingAssetInput, ReuseExistingAssetResult, UpdateAssetInput,
+    MAX_GENERATED_ASSET_BYTES,
 };
 pub use blob_store::{
     classroom_media_subspace_root, prepare_contained_destination, resolve_contained_file,
@@ -476,6 +479,10 @@ impl Vault {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(crate) fn trash(&self) -> &Arc<dyn TrashAdapter> {
+        &self.trash
     }
 
     pub fn data_version(&self) -> Result<i64, VaultError> {

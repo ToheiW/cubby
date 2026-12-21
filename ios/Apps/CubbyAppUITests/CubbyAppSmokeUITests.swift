@@ -574,6 +574,130 @@ nonisolated final class CubbyAppSmokeUITests: XCTestCase {
     }
 
     @MainActor
+    func testReplaceAssetFileFromAssetDetailAndGeminiPreview() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--uitest-context-aware-gemini",
+            "--uitest-with-api-key",
+            "--uitest-replace-asset-preview",
+        ]
+        app.launch()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
+
+        // 1. Open seeded file-backed Asset in Library -> verify Replace File menu options.
+        tabBar.buttons["Library"].tap()
+        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
+
+        let assetRow = app.buttons["Open details for Pattern cards"]
+        if !assetRow.waitForExistence(timeout: 3) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(assetRow.waitForExistence(timeout: 5), "Expected seeded Pattern cards Asset in Library")
+        assetRow.tap()
+
+        let replaceFileButton = app.buttons["cubby.assetDetail.replaceFile"]
+        if !replaceFileButton.waitForExistence(timeout: 3) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(replaceFileButton.waitForExistence(timeout: 5), "Expected Replace File menu on AssetDetailView")
+        replaceFileButton.tap()
+
+        XCTAssertTrue(
+            app.buttons["cubby.assetDetail.replaceFromFiles"].waitForExistence(timeout: 3)
+                || app.buttons["Choose from Files…"].waitForExistence(timeout: 2),
+            "Expected Choose from Files option in Replace File menu"
+        )
+        XCTAssertTrue(
+            app.buttons["cubby.assetDetail.replaceFromPhotos"].exists
+                || app.buttons["Choose from Photos…"].exists,
+            "Expected Choose from Photos option in Replace File menu"
+        )
+        // Dismiss menu and Asset Detail sheet.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.1)).tap()
+        let assetDone = app.buttons["Done"].firstMatch
+        if assetDone.waitForExistence(timeout: 3) {
+            assetDone.tap()
+        }
+
+        // 2. Open Colour Patterns Lesson -> Ask Gemini -> generate preview targeting Pattern cards.
+        tabBar.buttons["Plan"].tap()
+        openSeededLesson(in: app)
+
+        let moreButton = app.buttons["cubby.lessonDetail.more"]
+        XCTAssertTrue(moreButton.waitForExistence(timeout: 5))
+        moreButton.tap()
+        let askGemini = app.buttons["Ask Gemini"]
+        XCTAssertTrue(askGemini.waitForExistence(timeout: 3))
+        askGemini.tap()
+
+        let worksheetChip = app.buttons["cubby.gemini.shortcut.worksheet"]
+        XCTAssertTrue(worksheetChip.waitForExistence(timeout: 5))
+        worksheetChip.tap()
+        app.buttons["cubby.gemini.send"].tap()
+
+        // 3. Verify one-tap Replace chip AND overflow Update existing Asset picker.
+        let quickReplaceChip = app.buttons["cubby.gemini.preview.quickReplace"]
+        XCTAssertTrue(
+            quickReplaceChip.waitForExistence(timeout: 8),
+            "Expected one-tap Replace chip when Gemini passes replace_asset_id"
+        )
+
+        let previewMore = app.buttons["cubby.gemini.preview.more"]
+        XCTAssertTrue(previewMore.waitForExistence(timeout: 3))
+        previewMore.tap()
+        let updateExistingMenu = app.buttons["cubby.gemini.preview.updateExisting"]
+        XCTAssertTrue(
+            updateExistingMenu.waitForExistence(timeout: 3),
+            "Expected Update existing Asset option in Temporary Preview overflow menu"
+        )
+        updateExistingMenu.tap()
+
+        XCTAssertTrue(
+            app.navigationBars["Update Existing Asset"].waitForExistence(timeout: 5),
+            "Expected ReplaceTargetAssetPickerSheet"
+        )
+        XCTAssertTrue(
+            app.staticTexts["Pattern cards"].waitForExistence(timeout: 5),
+            "Expected Pattern cards pinned in Suggested & Lesson Assets"
+        )
+        app.buttons["cubby.replacePicker.cancel"].tap()
+
+        // 4. Tap the one-tap Replace chip -> verify shared-Lesson amber warning + prep reset toggle -> confirm!
+        XCTAssertTrue(quickReplaceChip.waitForExistence(timeout: 5))
+        quickReplaceChip.tap()
+
+        XCTAssertTrue(
+            app.navigationBars["Replace File"].waitForExistence(timeout: 5),
+            "Expected ReplaceAssetFileConfirmSheet"
+        )
+        XCTAssertTrue(
+            app.otherElements["cubby.replaceAsset.multiLessonWarning"].waitForExistence(timeout: 3)
+                || app.staticTexts["Shared across 2 Lessons"].waitForExistence(timeout: 2),
+            "Expected amber multi-Lesson warning for Asset shared across 2 Lessons"
+        )
+        XCTAssertTrue(
+            app.switches["cubby.replaceAsset.resetPrepToggle"].waitForExistence(timeout: 3),
+            "Expected contextual prep-reset toggle when Already Made is set"
+        )
+
+        let confirmReplace = app.buttons["cubby.replaceAsset.confirm"]
+        XCTAssertTrue(confirmReplace.waitForExistence(timeout: 3))
+        XCTAssertTrue(confirmReplace.isEnabled)
+        confirmReplace.tap()
+
+        // 5. Confirmation sheet dismisses and card shows updated feedback.
+        let updatedFeedback = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS 'Updated \"Pattern cards\"'")
+        ).firstMatch
+        XCTAssertTrue(
+            updatedFeedback.waitForExistence(timeout: 6),
+            "Expected updated confirmation feedback after replacing existing Asset"
+        )
+    }
+
+    @MainActor
     private func openSeededLesson(in app: XCUIApplication) {
         let lessonPredicate = NSPredicate(
             format: "label CONTAINS 'Colour Patterns' AND NOT (identifier BEGINSWITH 'cubby.timetable.reflect.')"

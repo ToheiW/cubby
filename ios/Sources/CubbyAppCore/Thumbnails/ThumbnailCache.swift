@@ -22,6 +22,7 @@ actor ThumbnailCache {
         var accessed: Date
     }
     private var entries: [String: Entry] = [:]
+    private var keysByPath: [String: Set<String>] = [:]
     private var used = 0
     private var indexed = false
 
@@ -41,7 +42,24 @@ actor ThumbnailCache {
         }
         let version = "\(modified.timeIntervalSinceReferenceDate.bitPattern)-\(bytes)-\(pixelSize.width)x\(pixelSize.height)"
         let key = SHA256.hash(data: Data("\(version):\(url.path)".utf8)).map { String(format: "%02x", $0) }.joined()
+        keysByPath[url.path, default: []].insert(key)
         return (url, key)
+    }
+
+    func invalidate(path: String) {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        let candidateKeys = (keysByPath.removeValue(forKey: path) ?? [])
+            .union(keysByPath.removeValue(forKey: normalized) ?? [])
+        let manager = FileManager.default
+        for key in candidateKeys {
+            let file = directory.appending(path: key)
+            if manager.fileExists(atPath: file.path) {
+                try? manager.removeItem(at: file)
+            }
+            if let removed = entries.removeValue(forKey: key) {
+                used -= removed.bytes
+            }
+        }
     }
 
     enum Hit {

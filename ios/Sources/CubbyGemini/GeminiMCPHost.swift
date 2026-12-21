@@ -44,6 +44,7 @@ public nonisolated struct GeneratedPreviewDraft: Equatable, Sendable {
     public let instructions: String
     public let generationMode: PreviewGenerationMode
     public let savedAssetId: String?
+    public let suggestedTargetAssetId: String?
     public let attachedLessonId: String?
 
     public init(
@@ -55,6 +56,7 @@ public nonisolated struct GeneratedPreviewDraft: Equatable, Sendable {
         instructions: String,
         generationMode: PreviewGenerationMode,
         savedAssetId: String? = nil,
+        suggestedTargetAssetId: String? = nil,
         attachedLessonId: String? = nil
     ) {
         self.title = title
@@ -65,6 +67,7 @@ public nonisolated struct GeneratedPreviewDraft: Equatable, Sendable {
         self.instructions = instructions
         self.generationMode = generationMode
         self.savedAssetId = savedAssetId
+        self.suggestedTargetAssetId = suggestedTargetAssetId
         self.attachedLessonId = attachedLessonId
     }
 }
@@ -290,6 +293,9 @@ public nonisolated enum GeminiMCPHost: Sendable {
         let groupId = normalizeOptionalString(
             (args["group_id"] as? String) ?? (args["groupId"] as? String)
         )
+        let replaceAssetId = normalizeOptionalString(
+            (args["replace_asset_id"] as? String) ?? (args["replaceAssetId"] as? String)
+        )
         // Strictly honor teacher instruction from policy; never allow the model to self-authorize new Tags.
         let allowNewTags = policy.allowNewTags
 
@@ -315,14 +321,15 @@ public nonisolated enum GeminiMCPHost: Sendable {
         let resolvedTags = await resolveTagNames(rawTagNames, client: client, allowNewTags: allowNewTags)
         let generationMode: PreviewGenerationMode = direct ? .directPDF : .htmlRender
 
-        // Preview-by-default (ADR-0018): only write to the Vault when the teacher explicitly asked
-        // to save or attach AND any attachment destination is unambiguous!
+        // Preview-by-default (ADR-0018): NEVER silently overwrite an existing Asset during a tool
+        // call when `replace_asset_id` is passed, and only write a new Asset when the teacher
+        // explicitly asked to save or attach AND any attachment destination is unambiguous.
         let wantsAttach = policy.explicitAttachRequested
         let wantsSave = policy.explicitSaveRequested || wantsAttach
         let targetLessonId = argLessonId ?? (wantsAttach ? policy.sourceLessonId : nil)
         let ambiguousAttachDestination = wantsAttach && targetLessonId == nil
 
-        if !wantsSave || ambiguousAttachDestination {
+        if replaceAssetId != nil || !wantsSave || ambiguousAttachDestination {
             let preview = GeneratedPreviewDraft(
                 title: rawTitle,
                 filename: filename,
@@ -332,6 +339,7 @@ public nonisolated enum GeminiMCPHost: Sendable {
                 instructions: content,
                 generationMode: generationMode,
                 savedAssetId: nil,
+                suggestedTargetAssetId: replaceAssetId,
                 attachedLessonId: nil
             )
             var payload: [String: Any] = [
@@ -341,7 +349,10 @@ public nonisolated enum GeminiMCPHost: Sendable {
                 "filename": filename,
                 "byteCount": pdfData.count,
             ]
-            if ambiguousAttachDestination {
+            if let replaceAssetId {
+                payload["suggested_target_asset_id"] = replaceAssetId
+                payload["message"] = "Created a Temporary Preview targeting existing Asset \(replaceAssetId). The existing Asset has not been modified yet—tell the teacher to inspect the preview and tap Replace or Update existing Asset."
+            } else if ambiguousAttachDestination {
                 payload["needs_lesson_destination"] = true
                 payload["message"] = "Created a Temporary Preview. Ask the teacher which Lesson to attach it to, or let them choose from Attach to Lesson."
             } else {
@@ -443,15 +454,18 @@ public nonisolated enum GeminiMCPHost: Sendable {
         let allowNewTags = policy.allowNewTags
         let resolvedTags = await resolveTagNames(rawTags, client: client, allowNewTags: allowNewTags)
         let argLessonId = normalizeOptionalString((args["lesson_id"] as? String) ?? (args["lessonId"] as? String))
+        let replaceAssetId = normalizeOptionalString(
+            (args["replace_asset_id"] as? String) ?? (args["replaceAssetId"] as? String)
+        )
 
         let wantsAttach = policy.explicitAttachRequested
         let wantsSave = policy.explicitSaveRequested || wantsAttach
         let targetLessonId = argLessonId ?? (wantsAttach ? policy.sourceLessonId : nil)
         let ambiguousAttach = wantsAttach && targetLessonId == nil
 
-        // If preview-by-default applies (or attach destination is ambiguous), keep as Temporary Preview
-        // when PDF bytes were supplied instead of writing directly to the Vault.
-        if !wantsSave || ambiguousAttach {
+        // Always stay preview-first when `replace_asset_id` is passed (never silently overwrite an
+        // existing Asset or create a duplicate during a tool call), or when preview-by-default applies.
+        if replaceAssetId != nil || !wantsSave || ambiguousAttach {
             let encoded = (args["content_base64"] as? String)
                 ?? (args["bytes_base64"] as? String)
                 ?? (args["base64_content"] as? String)
@@ -467,19 +481,25 @@ public nonisolated enum GeminiMCPHost: Sendable {
                         instructions: notes.isEmpty ? rawTitle : notes,
                         generationMode: .directPDF,
                         savedAssetId: nil,
+                        suggestedTargetAssetId: replaceAssetId,
                         attachedLessonId: nil
                     )
-                    let message = ambiguousAttach
-                        ? "Created a Temporary Preview. Ask the teacher which Lesson to attach it to before saving."
-                        : "Created a Temporary Preview in chat. Not saved to the Vault yet."
-                    let responseJSON = serializeJSONObject([
+                    var payload: [String: Any] = [
                         "status": "preview_ready",
                         "saved_to_vault": false,
                         "title": rawTitle,
                         "filename": filename,
-                        "needs_lesson_destination": ambiguousAttach,
-                        "message": message,
-                    ]) ?? #"{"status":"preview_ready","saved_to_vault":false}"#
+                        "needs_lesson_destination": ambiguousAttach && replaceAssetId == nil,
+                    ]
+                    if let replaceAssetId {
+                        payload["suggested_target_asset_id"] = replaceAssetId
+                        payload["message"] = "Created a Temporary Preview targeting existing Asset \(replaceAssetId). The existing Asset has not been modified yet—tell the teacher to inspect the preview and tap Replace or Update existing Asset."
+                    } else if ambiguousAttach {
+                        payload["message"] = "Created a Temporary Preview. Ask the teacher which Lesson to attach it to before saving."
+                    } else {
+                        payload["message"] = "Created a Temporary Preview in chat. Not saved to the Vault yet."
+                    }
+                    let responseJSON = serializeJSONObject(payload) ?? #"{"status":"preview_ready","saved_to_vault":false}"#
                     return GeminiMCPExecutionOutcome(
                         responseJSON: responseJSON,
                         didMutateVault: false,
@@ -490,9 +510,14 @@ public nonisolated enum GeminiMCPHost: Sendable {
                     )
                 }
             }
-            let message = ambiguousAttach
-                ? "Clarify which Lesson to attach this material to before saving to the Vault."
-                : "Generated materials stay as Temporary Previews by default. Use \(generatePDFToolName) for printable PDFs, or wait for the teacher to ask to save to the Vault."
+            let message: String
+            if let replaceAssetId {
+                message = "Existing Assets are never overwritten silently during a tool call. Use \(generatePDFToolName) or \(renderHTMLToPDFAssetToolName) with replace_asset_id \"\(replaceAssetId)\" to create a Temporary Preview so the teacher can review and tap Replace."
+            } else if ambiguousAttach {
+                message = "Clarify which Lesson to attach this material to before saving to the Vault."
+            } else {
+                message = "Generated materials stay as Temporary Previews by default. Use \(generatePDFToolName) for printable PDFs, or wait for the teacher to ask to save to the Vault."
+            }
             return GeminiMCPExecutionOutcome(
                 responseJSON: serializeJSONObject(["status": "preview_required", "saved_to_vault": false, "message": message]) ?? #"{"saved_to_vault":false}"#,
                 didMutateVault: false,
@@ -502,7 +527,10 @@ public nonisolated enum GeminiMCPHost: Sendable {
             )
         }
 
-        // Explicit save/attach: sanitize tags against existing Vault tags and inherit Lesson Themes.
+        // Explicit save/attach: strip mobile-only preview hints before forwarding to Rust
+        // (`#[serde(deny_unknown_fields)]`), sanitize tags, and inherit Lesson Themes.
+        args.removeValue(forKey: "replace_asset_id")
+        args.removeValue(forKey: "replaceAssetId")
         args["tag_names"] = resolvedTags
         if let targetLessonId {
             args["lesson_id"] = targetLessonId

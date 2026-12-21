@@ -310,6 +310,25 @@ public struct CubbyClient: Sendable {
         try await engine.saveGeneratedPdfAsset(input: input)
     }
 
+    public func inspectAssetReplacement(
+        assetId: String,
+        source: AssetReplacementSource
+    ) async throws -> AssetReplacementPreflight {
+        try await engine.inspectAssetReplacement(assetId: assetId, source: source)
+    }
+
+    public func replaceAssetFile(
+        assetId: String,
+        source: AssetReplacementSource,
+        resetPrepProgress: Bool = true
+    ) async throws -> ReplaceAssetFileResult {
+        try await engine.replaceAssetFile(
+            assetId: assetId,
+            source: source,
+            resetPrepProgress: resetPrepProgress
+        )
+    }
+
     public func linkAssetToLesson(
         assetId: String,
         lessonId: String,

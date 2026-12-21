@@ -33,8 +33,9 @@ use crate::face_cache::{
 use crate::{create_mobile_vault, init_process_hygiene, open_mobile_vault};
 use crate::models::{
     AssetDetailView, CalendarMonthView, CreateMobileEventInput, CreateMobileTodoInput, InboxView,
-    LessonDetailView, LibraryView, MobileAssetSummary, MobileCalendarEvent, MobileCalendarTodo,
-    MobileFileInboxInput, MobileInboxItem, PrepChecklistView, SaveGeneratedPdfAssetInput,
+    LessonDetailView, LibraryView, MobileAssetReplacementPreflight, MobileAssetReplacementSource,
+    MobileAssetSummary, MobileCalendarEvent, MobileCalendarTodo, MobileFileInboxInput,
+    MobileInboxItem, MobileReplaceAssetFileResult, PrepChecklistView, SaveGeneratedPdfAssetInput,
     SearchView, SyncStatusView, TimetableWeekView, TodayView, UpdateMobileEventInput,
     UpdateMobileTodoInput,
 };
@@ -545,6 +546,29 @@ impl CubbyMobileEngine {
                 lesson_id,
                 inherit_lesson_themes,
             )
+        })
+        .await
+    }
+
+    pub async fn inspect_asset_replacement(
+        &self,
+        asset_id: String,
+        source: MobileAssetReplacementSource,
+    ) -> Result<MobileAssetReplacementPreflight, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::inspect_asset_replacement(server.vault_mut(), asset_id, source)
+        })
+        .await
+    }
+
+    pub async fn replace_asset_file(
+        &self,
+        asset_id: String,
+        source: MobileAssetReplacementSource,
+        reset_prep_progress: bool,
+    ) -> Result<MobileReplaceAssetFileResult, CubbyFfiError> {
+        self.run_blocking(move |server| {
+            mutations::replace_asset_file(server.vault_mut(), asset_id, source, reset_prep_progress)
         })
         .await
     }

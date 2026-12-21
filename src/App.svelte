@@ -41,6 +41,8 @@
   const FOCUS_REFRESH_COOLDOWN_MS = 1000;
 
   let lastClearedGeneration = 0;
+  let lastHandledMediaRevision = 0;
+  let lastFocusRevalidatedMediaRevision = 0;
   let lastFocusRefreshAt = 0;
   let isRefreshingOnFocus = false;
 
@@ -55,6 +57,21 @@
       imageThumbnails.clearCache();
       if (hadPreviousVault) {
         void effectiveShell.closeAssetQuickLook().catch(() => {});
+      }
+    }
+  });
+
+  $effect(() => {
+    const mediaRevision = vaultStore.assetMediaRevision;
+    if (mediaRevision > lastHandledMediaRevision) {
+      lastHandledMediaRevision = mediaRevision;
+      const invalidatedIds = vaultStore.consumeInvalidatedAssetIds();
+      for (const assetId of invalidatedIds) {
+        effectivePdf.invalidateAsset?.(assetId);
+      }
+      if (!isRefreshingOnFocus && mediaRevision > lastFocusRevalidatedMediaRevision) {
+        officeThumbnails.revalidate();
+        imageThumbnails.revalidate();
       }
     }
   });
@@ -79,6 +96,7 @@
           vaultStore.activeVault &&
           vaultStore.vaultGeneration === generation
         ) {
+          lastFocusRevalidatedMediaRevision = vaultStore.assetMediaRevision;
           officeThumbnails.revalidate();
           imageThumbnails.revalidate();
         }

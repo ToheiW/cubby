@@ -2,6 +2,8 @@ mod intake;
 mod scan;
 mod triage;
 
+pub(in crate::vault) use triage::prune_empty_inbox_ancestors;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

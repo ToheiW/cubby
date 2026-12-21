@@ -975,6 +975,21 @@ public final class CubbyAppEnvironment {
             store.onEditClassPulse = { [weak self] in
                 self?.openClassPulseEditorFromGemini()
             }
+            store.onAssetFileReplaced = { [weak self] previousRelativePath, newLocalFilePath in
+                guard let self else { return }
+                var paths: [String] = []
+                if let previousRelativePath, !previousRelativePath.isEmpty, let vaultURL = self.client?.vaultURL {
+                    paths.append(vaultURL.appendingPathComponent(previousRelativePath).path)
+                }
+                if let newLocalFilePath, !newLocalFilePath.isEmpty {
+                    paths.append(newLocalFilePath)
+                }
+                Task { [weak self] in
+                    guard let self else { return }
+                    await self.thumbnailService.invalidate(paths: paths)
+                    self.libraryStore?.bumpPreviewRevision()
+                }
+            }
             return store
         } catch {
             CubbyLog.gemini.error(

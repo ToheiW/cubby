@@ -16,14 +16,16 @@ use crate::sync_client::{
 use crate::vault::trash::FakeTrashAdapter;
 use crate::vault::{
     compute_file_sha256, encode_bootstrap_frame_header, resolve_contained_file,
-    validate_sha256_hex, ActivityCategory, BlobInstallOptions, BootstrapManifest,
+    resolve_week_start_iso, validate_sha256_hex, ActivityCategory,
+    AddTimetableUnscheduledItemInput, AssetKind, BlobInstallOptions, BootstrapManifest,
     CreateClassInput, CreateFileAssetFromBytesInput, CreateLessonInput, CreatePhotoActivityInput,
     CreateSemesterInput, CreateStudentInput, CreateThemeInput, DetectedFaceObservation, FaceCache,
     HandshakeRequest, HandshakeResponse, ImportClassroomPhotoBytesInput, LocalFaceJobStatus,
     NormalizedFaceBox, PruneSemesterScope, RecordPhotoAnalysisInput, RemoteApplyContext,
-    StagedBlobInstall, StoreEnrolmentEmbeddingInput, SyncOpsPullResponse, SyncOpsPushRequest,
-    SyncOpsPushResponse, UpdateLessonInput, UpdateSemesterInput, UpsertLocalFaceJobInput, Vault,
-    VaultPathScope, SYNC_PROTOCOL_VERSION,
+    SetWeekAssetPrepStepInput, StagedBlobInstall, StoreEnrolmentEmbeddingInput,
+    SyncOpsPullResponse, SyncOpsPushRequest, SyncOpsPushResponse, TimetableItemKind,
+    UpdateAssetPrepConfigInput, UpdateLessonInput, UpdateSemesterInput, UpsertLocalFaceJobInput,
+    Vault, VaultPathScope, SYNC_PROTOCOL_VERSION,
 };
 
 #[derive(Default)]
@@ -962,6 +964,384 @@ fn in_memory_phase7_face_cache_biometric_purge_and_job_reopen_execute_atomically
                 .unwrap()
                 .is_empty(),
             "Phase 7 on server must purge Leo's cached enrolment embeddings atomically during push_ops"
+        );
+    }
+}
+
+fn shift_monday_iso(monday_iso: &str, delta_weeks: i64) -> String {
+    let base = chrono::NaiveDate::parse_from_str(monday_iso, "%Y-%m-%d").expect("parse monday");
+    (base + chrono::Duration::days(delta_weeks * 7))
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+fn list_dir_filenames(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("read dir")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn peer_sync_replaces_asset_files_same_and_changed_extension_and_syncs_prep_reset() {
+    let dir = TempDir::new().expect("temp dir");
+    let mac_root = dir.path().join("MacVault");
+    let ios_root = dir.path().join("IosVault");
+    let mac_trash = Arc::new(FakeTrashAdapter::new());
+    let ios_trash = Arc::new(FakeTrashAdapter::new());
+
+    let mut mac_vault = Vault::create(&mac_root)
+        .expect("create mac vault")
+        .with_trash_adapter(mac_trash.clone());
+    let asset = mac_vault
+        .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+            filename: "story.docx".to_string(),
+            bytes: b"docx-v1-content".to_vec(),
+            title: Some("Story Worksheet".to_string()),
+            ..Default::default()
+        })
+        .expect("create asset");
+    mac_vault
+        .update_asset_prep_config(UpdateAssetPrepConfigInput {
+            asset_id: asset.id.clone(),
+            already_made: Some(true),
+            ..Default::default()
+        })
+        .expect("already made");
+
+    let current_monday = resolve_week_start_iso(None).expect("current monday");
+    let past_monday = shift_monday_iso(&current_monday, -1);
+    let next_monday = shift_monday_iso(&current_monday, 1);
+
+    for week in [&past_monday, &current_monday, &next_monday] {
+        mac_vault
+            .add_timetable_unscheduled_item(AddTimetableUnscheduledItemInput {
+                week_start_date: week.clone(),
+                item_kind: TimetableItemKind::Asset,
+                item_id: asset.id.clone(),
+                target_index: None,
+            })
+            .expect("schedule");
+        mac_vault
+            .set_week_asset_prep_step(SetWeekAssetPrepStepInput {
+                week_start_date: week.clone(),
+                asset_id: asset.id.clone(),
+                step: "print".to_string(),
+                completed: true,
+            })
+            .expect("complete print");
+    }
+
+    let transport = InMemoryPeerTransport::new(mac_vault, "MacBook Pro").with_chunk_size(64);
+    let cfg = PeerSyncSessionConfig {
+        device_id: "iphone-replace-1".to_string(),
+        device_name: "Teacher iPhone".to_string(),
+        expected_vault_id: None,
+        oversized_inbox_threshold_bytes: None,
+        auto_offload_archived_semesters: false,
+        face_cache_path: None,
+        active_face_model_id: None,
+        trash_policy: SyncTrashPolicy::Custom(ios_trash.clone()),
+    };
+
+    // 1. Initial bootstrap Mac -> iPhone.
+    let boot = run_peer_sync(&ios_root, &cfg, &transport, None, None).expect("bootstrap");
+    assert!(boot.did_bootstrap);
+
+    // 2. Replace on iPhone with CHANGED filename/extension (story.docx -> story-v2.pdf) + reset prep.
+    {
+        let mut ios = Vault::open(&ios_root)
+            .expect("open ios")
+            .with_trash_adapter(ios_trash.clone());
+        let res = ios
+            .replace_asset_file_from_bytes(
+                &asset.id,
+                "story-v2.pdf",
+                b"%PDF-1.7 ios-revised-v2",
+                true,
+            )
+            .expect("ios replace");
+        assert!(res.cleared_already_made);
+        assert_eq!(
+            res.reset_prep_week_starts,
+            vec![current_monday.clone(), next_monday.clone()]
+        );
+    }
+
+    let sync1 = run_peer_sync(&ios_root, &cfg, &transport, None, None).expect("sync1");
+    assert!(!sync1.did_bootstrap);
+    assert_eq!(sync1.uploaded_blobs, 1);
+
+    // Verify MacBook received story-v2.pdf, trashed old story.docx (zero orphan files!), and synced prep reset.
+    transport.with_server_vault(|mac| {
+        let mac_asset = mac.get_asset(&asset.id).expect("mac asset");
+        assert_eq!(mac_asset.filename.as_deref(), Some("story-v2.pdf"));
+        assert_eq!(mac_asset.kind, AssetKind::Pdf);
+        assert!(!mac_asset.already_made);
+        assert_eq!(
+            list_dir_filenames(&mac.asset_dir(&asset.id)),
+            vec!["story-v2.pdf".to_string()],
+            "no orphan story.docx left on Mac"
+        );
+        assert_eq!(
+            fs::read(mac.asset_dir(&asset.id).join("story-v2.pdf")).expect("read mac pdf"),
+            b"%PDF-1.7 ios-revised-v2"
+        );
+        assert_eq!(mac_trash.trashed_paths().len(), 1);
+        assert!(mac_trash.trashed_paths()[0].ends_with("story.docx"));
+
+        let past_completed = mac
+            .get_timetable_week_prep_checklist(Some(&past_monday))
+            .expect("past checklist")
+            .items
+            .into_iter()
+            .find(|a| a.asset_id == asset.id)
+            .expect("past asset")
+            .steps
+            .into_iter()
+            .find(|s| s.step == "print")
+            .expect("print step")
+            .is_completed;
+        assert!(past_completed, "past week prep completion preserved on Mac");
+
+        for week in [&current_monday, &next_monday] {
+            let completed = mac
+                .get_timetable_week_prep_checklist(Some(week))
+                .expect("checklist")
+                .items
+                .into_iter()
+                .find(|a| a.asset_id == asset.id)
+                .expect("asset")
+                .steps
+                .into_iter()
+                .find(|s| s.step == "print")
+                .expect("print step")
+                .is_completed;
+            assert!(!completed, "current/future week prep reset synced to Mac");
+        }
+    });
+
+    // 3. Replace on iPhone with SAME filename (story-v2.pdf -> story-v2.pdf, new bytes) and sync to Mac.
+    {
+        let mut ios = Vault::open(&ios_root)
+            .expect("open ios")
+            .with_trash_adapter(ios_trash.clone());
+        ios.replace_asset_file_from_bytes(
+            &asset.id,
+            "story-v2.pdf",
+            b"%PDF-1.7 ios-same-name-v3",
+            false,
+        )
+        .expect("ios same-name replace");
+    }
+
+    let sync2 = run_peer_sync(&ios_root, &cfg, &transport, None, None).expect("sync2");
+    assert_eq!(sync2.uploaded_blobs, 1);
+
+    // Verify MacBook trashed the previous story-v2.pdf BEFORE overwriting with v3!
+    transport.with_server_vault(|mac| {
+        assert_eq!(
+            fs::read(mac.asset_dir(&asset.id).join("story-v2.pdf")).expect("read mac v3"),
+            b"%PDF-1.7 ios-same-name-v3"
+        );
+        assert_eq!(mac_trash.trashed_paths().len(), 2);
+        assert!(mac_trash.trashed_paths()[1].ends_with("story-v2.pdf"));
+    });
+
+    // 4. Replace on Mac with SAME filename (story-v2.pdf -> story-v2.pdf, v4) and sync to iPhone.
+    transport.with_server_vault(|mac| {
+        mac.replace_asset_file_from_bytes(
+            &asset.id,
+            "story-v2.pdf",
+            b"%PDF-1.7 mac-same-name-v4",
+            false,
+        )
+        .expect("mac replace v4");
+    });
+
+    let ios_trashed_before = ios_trash.trashed_paths().len();
+    let sync3 = run_peer_sync(&ios_root, &cfg, &transport, None, None).expect("sync3");
+    assert_eq!(sync3.downloaded_blobs, 1);
+
+    let ios = Vault::open(&ios_root).expect("open ios");
+    assert_eq!(
+        fs::read(ios.asset_dir(&asset.id).join("story-v2.pdf")).expect("read ios v4"),
+        b"%PDF-1.7 mac-same-name-v4"
+    );
+    assert_eq!(
+        ios_trash.trashed_paths().len(),
+        ios_trashed_before + 1,
+        "iPhone routed overwritten same-filename asset through its TrashAdapter"
+    );
+}
+
+#[test]
+fn peer_sync_concurrent_offline_replacement_converges_via_lww_with_reversible_trash() {
+    // Subcase A: Mac edit has strictly newer HLC -> Mac wins LWW; iPhone's stale upload MUST NOT
+    // clobber Mac's winning file or leave an orphan file; iPhone converges to Mac's file & trashes its own.
+    {
+        let dir = TempDir::new().expect("temp dir");
+        let mac_root = dir.path().join("MacVaultA");
+        let ios_root = dir.path().join("IosVaultA");
+        let mac_trash = Arc::new(FakeTrashAdapter::new());
+        let ios_trash = Arc::new(FakeTrashAdapter::new());
+
+        let mut mac_vault = Vault::create(&mac_root)
+            .expect("create mac")
+            .with_trash_adapter(mac_trash.clone());
+        let asset = mac_vault
+            .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                filename: "poster.pdf".to_string(),
+                bytes: b"%PDF-1.4 original".to_vec(),
+                ..Default::default()
+            })
+            .expect("asset");
+
+        let transport = InMemoryPeerTransport::new(mac_vault, "MacBook Pro").with_chunk_size(64);
+        let cfg = PeerSyncSessionConfig {
+            device_id: "iphone-lww-a".to_string(),
+            device_name: "Teacher iPhone".to_string(),
+            expected_vault_id: None,
+            oversized_inbox_threshold_bytes: None,
+            auto_offload_archived_semesters: false,
+            face_cache_path: None,
+            active_face_model_id: None,
+            trash_policy: SyncTrashPolicy::Custom(ios_trash.clone()),
+        };
+        run_peer_sync(&ios_root, &cfg, &transport, None, None).expect("bootstrap");
+
+        // iPhone replaces offline FIRST (older HLC).
+        {
+            let mut ios = Vault::open(&ios_root)
+                .expect("open ios")
+                .with_trash_adapter(ios_trash.clone());
+            ios.replace_asset_file_from_bytes(
+                &asset.id,
+                "poster.pdf",
+                b"%PDF-1.4 ios-older-offline-edit",
+                false,
+            )
+            .expect("ios offline replace");
+        }
+        // Ensure Mac's wall-clock HLC is strictly newer.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        transport.with_server_vault(|mac| {
+            mac.replace_asset_file_from_bytes(
+                &asset.id,
+                "poster.pdf",
+                b"%PDF-1.4 mac-newer-winner",
+                false,
+            )
+            .expect("mac offline replace");
+        });
+        let mac_trashed_before_sync = mac_trash.trashed_paths().len();
+
+        run_peer_sync(&ios_root, &cfg, &transport, None, None).expect("sync converge A");
+
+        // Mac's winning file was NOT clobbered and NOT trashed by iPhone's stale upload.
+        transport.with_server_vault(|mac| {
+            assert_eq!(
+                fs::read(mac.asset_dir(&asset.id).join("poster.pdf")).expect("mac winner"),
+                b"%PDF-1.4 mac-newer-winner"
+            );
+            assert_eq!(
+                mac_trash.trashed_paths().len(),
+                mac_trashed_before_sync,
+                "stale upload must not trash Mac's winning file"
+            );
+        });
+        // iPhone converged to Mac's winning file and trashed its superseded offline edit.
+        let ios = Vault::open(&ios_root).expect("open ios");
+        assert_eq!(
+            fs::read(ios.asset_dir(&asset.id).join("poster.pdf")).expect("ios converged"),
+            b"%PDF-1.4 mac-newer-winner"
+        );
+        assert!(
+            ios_trash.trashed_paths().len() >= 2,
+            "iPhone trashed original on local replace and superseded offline edit on sync convergence"
+        );
+    }
+
+    // Subcase B: iPhone edit has strictly newer HLC -> iPhone wins LWW; Mac trashes its superseded
+    // offline replacement file to Mac Trash and converges to iPhone's file.
+    {
+        let dir = TempDir::new().expect("temp dir");
+        let mac_root = dir.path().join("MacVaultB");
+        let ios_root = dir.path().join("IosVaultB");
+        let mac_trash = Arc::new(FakeTrashAdapter::new());
+        let ios_trash = Arc::new(FakeTrashAdapter::new());
+
+        let mut mac_vault = Vault::create(&mac_root)
+            .expect("create mac")
+            .with_trash_adapter(mac_trash.clone());
+        let asset = mac_vault
+            .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                filename: "poster.pdf".to_string(),
+                bytes: b"%PDF-1.4 original".to_vec(),
+                ..Default::default()
+            })
+            .expect("asset");
+
+        let transport = InMemoryPeerTransport::new(mac_vault, "MacBook Pro").with_chunk_size(64);
+        let cfg = PeerSyncSessionConfig {
+            device_id: "iphone-lww-b".to_string(),
+            device_name: "Teacher iPhone".to_string(),
+            expected_vault_id: None,
+            oversized_inbox_threshold_bytes: None,
+            auto_offload_archived_semesters: false,
+            face_cache_path: None,
+            active_face_model_id: None,
+            trash_policy: SyncTrashPolicy::Custom(ios_trash.clone()),
+        };
+        run_peer_sync(&ios_root, &cfg, &transport, None, None).expect("bootstrap");
+
+        // Mac replaces offline FIRST (older HLC).
+        transport.with_server_vault(|mac| {
+            mac.replace_asset_file_from_bytes(
+                &asset.id,
+                "poster.pdf",
+                b"%PDF-1.4 mac-older-offline-edit",
+                false,
+            )
+            .expect("mac offline replace");
+        });
+        let mac_trashed_before_sync = mac_trash.trashed_paths().len();
+
+        // Ensure iPhone's wall-clock HLC is strictly newer.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        {
+            let mut ios = Vault::open(&ios_root)
+                .expect("open ios")
+                .with_trash_adapter(ios_trash.clone());
+            ios.replace_asset_file_from_bytes(
+                &asset.id,
+                "poster.pdf",
+                b"%PDF-1.4 ios-newer-winner",
+                false,
+            )
+            .expect("ios offline replace");
+        }
+
+        run_peer_sync(&ios_root, &cfg, &transport, None, None).expect("sync converge B");
+
+        // Mac converged to iPhone's winning file AND routed its superseded offline edit to Trash!
+        transport.with_server_vault(|mac| {
+            assert_eq!(
+                fs::read(mac.asset_dir(&asset.id).join("poster.pdf")).expect("mac converged"),
+                b"%PDF-1.4 ios-newer-winner"
+            );
+            assert_eq!(
+                mac_trash.trashed_paths().len(),
+                mac_trashed_before_sync + 1,
+                "Mac must trash its superseded concurrent offline file before overwriting"
+            );
+        });
+        let ios = Vault::open(&ios_root).expect("open ios");
+        assert_eq!(
+            fs::read(ios.asset_dir(&asset.id).join("poster.pdf")).expect("ios winner"),
+            b"%PDF-1.4 ios-newer-winner"
         );
     }
 }

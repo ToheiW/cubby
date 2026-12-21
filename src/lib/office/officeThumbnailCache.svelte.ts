@@ -1,4 +1,5 @@
 import type { DesktopShellAdapter, ThumbnailBucket } from '$lib/adapter/desktopShell';
+import { appendUrlCacheBustParam } from '$lib/utils/urlCacheBust';
 
 export interface OfficeThumbnailRequestOptions {
   sizeBytes?: number;
@@ -32,14 +33,7 @@ interface CacheEntry {
 }
 
 export function appendCacheBustVersion(url: string, version: number): string {
-  if (version <= 0 || url.startsWith('data:')) {
-    return url;
-  }
-  const hashIndex = url.indexOf('#');
-  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
-  const hash = hashIndex >= 0 ? url.slice(hashIndex) : '';
-  const separator = base.includes('?') ? '&' : '?';
-  return `${base}${separator}v=${version}${hash}`;
+  return appendUrlCacheBustParam(url, 'v', version);
 }
 
 export function createOfficeThumbnailCache(source: OfficeThumbnailSource): OfficeThumbnailCache {

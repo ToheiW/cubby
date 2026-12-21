@@ -82,13 +82,15 @@ pub struct ReuseExistingAssetResult {
     pub trashed_inbox_count: usize,
 }
 
-struct FileBackedAssetIndex {
-    sizes_present: HashSet<i64>,
-    by_sha: HashMap<String, Vec<String>>,
-    unhashed_by_size: HashMap<i64, Vec<(String, String)>>,
+pub(super) struct FileBackedAssetIndex {
+    pub(super) sizes_present: HashSet<i64>,
+    pub(super) by_sha: HashMap<String, Vec<String>>,
+    pub(super) unhashed_by_size: HashMap<i64, Vec<(String, String)>>,
 }
 
-fn load_file_backed_asset_index(conn: &Connection) -> Result<FileBackedAssetIndex, VaultError> {
+pub(super) fn load_file_backed_asset_index(
+    conn: &Connection,
+) -> Result<FileBackedAssetIndex, VaultError> {
     let mut stmt = conn.prepare(
         "SELECT id, size_bytes, content_sha256, relative_path
          FROM assets
@@ -131,7 +133,7 @@ fn load_file_backed_asset_index(conn: &Connection) -> Result<FileBackedAssetInde
     })
 }
 
-fn find_unhashed_matches_for_size(
+pub(super) fn find_unhashed_matches_for_size(
     vault_root: &Path,
     unhashed_by_size: &HashMap<i64, Vec<(String, String)>>,
     size_bytes: i64,
@@ -168,7 +170,7 @@ struct BaseMatchRow {
     updated_at: String,
 }
 
-fn hydrate_duplicate_matches(
+pub(super) fn hydrate_duplicate_matches(
     conn: &Connection,
     asset_ids: &[String],
 ) -> Result<HashMap<String, DuplicateAssetMatch>, VaultError> {
@@ -403,7 +405,7 @@ fn hydrate_duplicate_matches(
     Ok(out)
 }
 
-fn has_missing_asset_sha256(conn: &Connection) -> Result<bool, VaultError> {
+pub(super) fn has_missing_asset_sha256(conn: &Connection) -> Result<bool, VaultError> {
     let exists: i64 = conn.query_row(
         "SELECT EXISTS(
              SELECT 1 FROM assets

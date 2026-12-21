@@ -148,6 +148,7 @@ fn mcp_tool_surface_safety_audit() {
         ("add_to_inbox", (false, false)),
         ("create_text_asset", (false, false)),
         ("save_generated_file_asset", (false, false)),
+        ("replace_asset_file", (false, false)),
         ("update_asset", (false, false)),
         ("manage_asset_group", (false, false)),
         ("create_lesson", (false, false)),

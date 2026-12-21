@@ -58,6 +58,8 @@ const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_BLOB_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
+pub type AssetBlobInstalledCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct SyncServerState {
     pub vault_root: PathBuf,
@@ -70,6 +72,10 @@ pub struct SyncServerState {
     pub trash: Arc<dyn TrashAdapter>,
     pub print_provider: Arc<dyn SyncPrintProvider>,
     pub max_blob_upload_bytes: u64,
+    /// Optional host callback invoked with the affected `asset_id` immediately after a
+    /// `BlobKind::Asset` blob is written to disk (used by Desktop to evict `ThumbnailCache` and
+    /// emit `vault-changed` so UI refreshes after `POST /sync/ops` -> `PUT /sync/blobs`).
+    pub on_asset_blob_installed: Option<AssetBlobInstalledCallback>,
 }
 
 pub fn build_sync_router(state: SyncServerState) -> Router {
@@ -733,6 +739,17 @@ struct PutBlobQuery {
     path: Option<String>,
 }
 
+fn asset_id_from_relative_path(relative_path: &str) -> Option<&str> {
+    let mut parts = relative_path.split('/');
+    let first = parts.next()?;
+    let asset_id = parts.next()?;
+    if first == "assets" && !asset_id.is_empty() && parts.next().is_some() {
+        Some(asset_id)
+    } else {
+        None
+    }
+}
+
 fn map_blob_install_error(err: BlobInstallError) -> ApiError {
     match err {
         BlobInstallError::InvalidSha256(msg) => ApiError::bad_request("invalid_sha256", msg),
@@ -749,8 +766,9 @@ fn map_blob_install_error(err: BlobInstallError) -> ApiError {
             ApiError::bad_request("sha256_mismatch", err.to_string())
         }
         BlobInstallError::Io(e) => ApiError::internal(format!("Blob I/O error: {e}")),
+        BlobInstallError::Trash(e) => ApiError::internal(format!("Failed to move replaced file to Trash: {e}")),
         BlobInstallError::Hydration(e) => {
-            ApiError::internal(format!("Failed to hydrate Inbox manifest: {e}"))
+            ApiError::internal(format!("Failed to hydrate Vault state: {e}"))
         }
     }
 }
@@ -827,8 +845,16 @@ async fn handle_put_blob(
     let active = staged.take().expect("staged blob install present");
     let installed = tokio::task::spawn_blocking(move || {
         let installed = active
-            .finish_with_inbox_vault(|| open_server_vault(&state_clone).map_err(|e| e.message))
+            .finish_with_vault_opener(|| open_server_vault(&state_clone).map_err(|e| e.message))
             .map_err(map_blob_install_error)?;
+
+        if installed.kind == BlobKind::Asset && !installed.skipped_stale {
+            if let Some(ref on_installed) = state_clone.on_asset_blob_installed {
+                if let Some(asset_id) = asset_id_from_relative_path(&installed.relative_path) {
+                    on_installed(asset_id);
+                }
+            }
+        }
 
         let is_face_relevant_blob = installed.kind == BlobKind::ClassroomPhoto
             && matches!(
@@ -1040,6 +1066,7 @@ mod tests {
             trash: Arc::new(FakeTrashAdapter::new()),
             print_provider: Arc::new(DummyPrintProvider),
             max_blob_upload_bytes: DEFAULT_MAX_BLOB_UPLOAD_BYTES,
+            on_asset_blob_installed: None,
         };
         let app = build_sync_router(state);
 
@@ -1150,5 +1177,139 @@ mod tests {
             .await
             .expect("read body");
         assert_eq!(body_bytes.as_ref(), payload);
+    }
+
+    #[tokio::test]
+    async fn asset_blob_put_evicts_thumbnail_cache_emits_notification_and_skips_stale_uploads() {
+        use cubby_core::quicklook::NoopQuickLookThumbnailer;
+        use cubby_core::vault::CreateFileAssetFromBytesInput;
+
+        use crate::tauri_cmd::ThumbnailCache;
+
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("Vault");
+        let config_dir = dir.path().join("Config");
+        let thumb_dir = dir.path().join("Thumbs");
+        fs::create_dir_all(&thumb_dir).expect("thumb dir");
+
+        let (vault_id, asset_id, rel_path, v2_sha) = {
+            let mut vault = Vault::create(&vault_root).expect("create vault");
+            let asset = vault
+                .create_file_asset_from_bytes(CreateFileAssetFromBytesInput {
+                    filename: "sheet.pdf".to_string(),
+                    bytes: b"%PDF-1.4 v1".to_vec(),
+                    ..Default::default()
+                })
+                .expect("create asset");
+            let v2_sha = compute_bytes_sha256(b"%PDF-1.4 v2-synced");
+            let vid = vault.sync_meta().expect("meta").vault_id;
+            let rel = asset.relative_path.expect("relative_path");
+            (vid, asset.id, rel, v2_sha)
+        };
+
+        // Simulate a winning remote metadata op already applied by `POST /sync/ops` pointing DB
+        // at v2 while disk still holds v1 (and Desktop ThumbnailCache holds a cached entry for it).
+        {
+            let conn = rusqlite::Connection::open(vault_root.join(VAULT_DB_FILENAME)).unwrap();
+            conn.execute(
+                "UPDATE assets SET content_sha256 = ?1, size_bytes = ?2 WHERE id = ?3",
+                rusqlite::params![v2_sha, b"%PDF-1.4 v2-synced".len() as i64, asset_id],
+            )
+            .expect("update asset sha to v2");
+        }
+
+        let thumb_cache = ThumbnailCache::new(thumb_dir.clone(), Arc::new(NoopQuickLookThumbnailer));
+        let cached_thumb = thumb_dir.join(format!("{asset_id}__thumbnail__oldhash.jpg"));
+        let cached_inspector = thumb_dir.join(format!("{asset_id}__inspector__oldhash.png"));
+        fs::write(&cached_thumb, b"stale-thumb").expect("write stale thumb");
+        fs::write(&cached_inspector, b"stale-inspector").expect("write stale inspector");
+        assert!(cached_thumb.is_file());
+        assert!(cached_inspector.is_file());
+
+        let trash = Arc::new(FakeTrashAdapter::new());
+        let notified_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let notified_clone = Arc::clone(&notified_ids);
+        let cache_clone = thumb_cache.clone();
+
+        let auth = Arc::new(
+            SyncAuthStore::load(&config_dir, &vault_id, chrono::Duration::minutes(5))
+                .expect("auth store"),
+        );
+        let pairing = auth.current_or_generate_pairing_code().expect("code");
+        let (token, _) = auth
+            .consume_pairing_code_and_issue_token(&pairing.code, "ios-asset-route", "iPhone")
+            .expect("issue token")
+            .expect("some token");
+
+        let state = SyncServerState {
+            vault_root: vault_root.clone(),
+            vault_id,
+            config_dir,
+            face_cache_path: None,
+            device_name: "MacBook".to_string(),
+            cert_fingerprint: "00".repeat(32),
+            auth,
+            trash: trash.clone(),
+            print_provider: Arc::new(DummyPrintProvider),
+            max_blob_upload_bytes: DEFAULT_MAX_BLOB_UPLOAD_BYTES,
+            on_asset_blob_installed: Some(Arc::new(move |aid| {
+                cache_clone.remove_for_assets(&[aid.to_string()]);
+                notified_clone.lock().unwrap().push(aid.to_string());
+            })),
+        };
+        let app = build_sync_router(state);
+
+        // 1. Upload winning v2 blob -> trashes v1, writes v2, evicts ThumbnailCache, fires callback.
+        let put_v2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/sync/blobs/{v2_sha}?path={rel_path}"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::from(&b"%PDF-1.4 v2-synced"[..]))
+                    .unwrap(),
+            )
+            .await
+            .expect("put v2");
+        assert_eq!(put_v2.status(), StatusCode::OK);
+        assert_eq!(
+            fs::read(vault_root.join(&rel_path)).unwrap(),
+            b"%PDF-1.4 v2-synced"
+        );
+        assert_eq!(trash.trashed_paths().len(), 1);
+        assert!(
+            !cached_thumb.exists() && !cached_inspector.exists(),
+            "ThumbnailCache entries for replaced Asset must be evicted after blob install"
+        );
+        assert_eq!(*notified_ids.lock().unwrap(), vec![asset_id.clone()]);
+
+        // 2. Upload a stale blob whose SHA does not match DB's winning v2 -> must NOT overwrite,
+        //    must NOT trash v2, and must NOT fire callback again.
+        let stale_bytes = b"%PDF-1.4 stale-loser";
+        let stale_sha = compute_bytes_sha256(stale_bytes);
+        let put_stale = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/sync/blobs/{stale_sha}?path={rel_path}"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::from(&stale_bytes[..]))
+                    .unwrap(),
+            )
+            .await
+            .expect("put stale");
+        assert_eq!(put_stale.status(), StatusCode::OK);
+        assert_eq!(
+            fs::read(vault_root.join(&rel_path)).unwrap(),
+            b"%PDF-1.4 v2-synced",
+            "stale upload must not overwrite winning Asset blob"
+        );
+        assert_eq!(trash.trashed_paths().len(), 1);
+        assert_eq!(
+            *notified_ids.lock().unwrap(),
+            vec![asset_id],
+            "stale upload must not emit vault-changed / cache eviction"
+        );
     }
 }

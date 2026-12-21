@@ -105,6 +105,10 @@ struct RecentMaterialsSheet: View {
     @State private var searchText = ""
     @State private var isLoading = false
     @State private var savingMaterialIds: Set<String> = []
+    @State private var inspectingMaterialIds: Set<String> = []
+    @State private var suggestedAssetsByMaterialId: [String: MobileAssetSummary] = [:]
+    @State private var replacePickerTarget: RecentGeneratedMaterial?
+    @State private var directReplaceTarget: DirectReplaceSheetTarget?
     @State private var feedbackByMaterialId: [String: String] = [:]
     @State private var errorByMaterialId: [String: String] = [:]
     @State private var pendingDeleteMaterial: RecentGeneratedMaterial?
@@ -160,7 +164,42 @@ struct RecentMaterialsSheet: View {
                 ShareableGeneratedPDF.scheduleStaleStagingCleanup()
                 isLoading = true
                 await store.refreshRecentMaterials()
+                await refreshSuggestedTargets()
                 isLoading = false
+            }
+            .task(id: store.recentMaterials.map { "\($0.materialId):\($0.suggestedTargetAssetId ?? ""):\($0.savedAssetId ?? "")" }) {
+                await refreshSuggestedTargets()
+            }
+            .sheet(item: $replacePickerTarget) { item in
+                ReplaceTargetAssetPickerSheet(
+                    store: store,
+                    materialId: item.materialId,
+                    contextLessonId: item.sourceLessonId,
+                    suggestedTargetAssetId: item.suggestedTargetAssetId,
+                    onReplaced: { result in
+                        feedbackByMaterialId[item.materialId] = result.unchanged
+                            ? "\"\(result.asset.title)\" is already up to date"
+                            : "Updated \"\(result.asset.title)\""
+                    }
+                )
+            }
+            .sheet(item: $directReplaceTarget) { target in
+                ReplaceAssetFileConfirmSheet(
+                    preflight: target.preflight,
+                    contextLessonId: target.contextLessonId,
+                    onConfirm: { resetPrepProgress in
+                        try await store.replaceExistingAssetWithPreview(
+                            materialId: target.materialId,
+                            targetAssetId: target.preflight.assetId,
+                            resetPrepProgress: resetPrepProgress
+                        )
+                    },
+                    onCompleted: { result in
+                        feedbackByMaterialId[target.materialId] = result.unchanged
+                            ? "\"\(result.asset.title)\" is already up to date"
+                            : "Updated \"\(result.asset.title)\""
+                    }
+                )
             }
             .confirmationDialog(
                 pendingDeleteMaterial?.isSavedToVault == true
@@ -348,6 +387,21 @@ struct RecentMaterialsSheet: View {
                 overflowMenu(for: item, isSaving: isSaving)
             }
 
+            if item.isFileAvailable,
+               !item.isSavedToVault,
+               let suggested = suggestedAssetsByMaterialId[item.materialId]
+            {
+                let isInspecting = inspectingMaterialIds.contains(item.materialId)
+                SuggestedAssetReplaceChip(
+                    assetTitle: suggested.title,
+                    isLoading: isInspecting,
+                    isDisabled: isSaving || isInspecting,
+                    accessibilityIdentifier: "cubby.gemini.recentMaterials.quickReplace.\(item.materialId)"
+                ) {
+                    openDirectReplacement(for: item, targetAsset: suggested)
+                }
+            }
+
             if isSaving {
                 HStack(spacing: 6) {
                     ProgressView()
@@ -431,6 +485,18 @@ struct RecentMaterialsSheet: View {
                 }
                 .disabled(isSaving)
                 .accessibilityIdentifier("cubby.gemini.recentMaterials.save.\(item.materialId)")
+            }
+
+            if item.isFileAvailable {
+                Button {
+                    errorByMaterialId[item.materialId] = nil
+                    feedbackByMaterialId[item.materialId] = nil
+                    replacePickerTarget = item
+                } label: {
+                    Label("Update existing Asset…", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(isSaving)
+                .accessibilityIdentifier("cubby.gemini.recentMaterials.updateExisting.\(item.materialId)")
             }
 
             Button {
@@ -519,6 +585,47 @@ struct RecentMaterialsSheet: View {
             do {
                 try await store.deletePreviewMaterial(materialId: item.materialId)
                 CubbyGeminiTheme.triggerLightImpactHaptic()
+            } catch {
+                errorByMaterialId[item.materialId] = error.localizedDescription
+            }
+        }
+    }
+
+    private func refreshSuggestedTargets() async {
+        var resolved: [String: MobileAssetSummary] = [:]
+        for item in store.recentMaterials where item.isFileAvailable && !item.isSavedToVault {
+            if let targetId = item.suggestedTargetAssetId,
+               let asset = await store.resolveSuggestedTargetAsset(
+                   for: item.materialId,
+                   explicitSuggestedId: targetId
+               )
+            {
+                resolved[item.materialId] = asset
+            }
+        }
+        suggestedAssetsByMaterialId = resolved
+    }
+
+    private func openDirectReplacement(
+        for item: RecentGeneratedMaterial,
+        targetAsset: MobileAssetSummary
+    ) {
+        guard !inspectingMaterialIds.contains(item.materialId) else { return }
+        inspectingMaterialIds.insert(item.materialId)
+        errorByMaterialId[item.materialId] = nil
+        feedbackByMaterialId[item.materialId] = nil
+        Task {
+            defer { inspectingMaterialIds.remove(item.materialId) }
+            do {
+                let preflight = try await store.inspectPreviewReplacement(
+                    materialId: item.materialId,
+                    targetAssetId: targetAsset.id
+                )
+                directReplaceTarget = DirectReplaceSheetTarget(
+                    materialId: item.materialId,
+                    contextLessonId: item.sourceLessonId,
+                    preflight: preflight
+                )
             } catch {
                 errorByMaterialId[item.materialId] = error.localizedDescription
             }

@@ -286,31 +286,20 @@ enum ClassroomPhotosPickerImporter {
     static func stageSingleCover(
         _ item: PhotosPickerItem
     ) async throws -> StagedCoverFile? {
-        if let transferred = try? await item.loadTransferable(type: PickedImageTransferFile.self) {
-            return StagedCoverFile(
-                fileURL: transferred.fileURL,
-                cleanupDirectory: transferred.fileURL.deletingLastPathComponent()
-            )
+        guard let staged = try await PickedPhotoFileStager.stageSingleImage(
+            item,
+            fallbackBasename: "cover"
+        ) else {
+            return nil
         }
-        if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
-            let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-            return try await CubbyBlockingExecutor.run {
-                let dir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("cubby-cover-picker-\(UUID().uuidString)", isDirectory: true)
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let destURL = dir.appendingPathComponent("cover.\(ext)")
-                try data.write(to: destURL, options: .atomic)
-                return StagedCoverFile(fileURL: destURL, cleanupDirectory: dir)
-            }
-        }
-        return nil
+        return StagedCoverFile(
+            fileURL: staged.fileURL,
+            cleanupDirectory: staged.cleanupDirectory
+        )
     }
 
     static func cleanupStagedCover(_ staged: StagedCoverFile) async {
-        let dir = staged.cleanupDirectory
-        try? await CubbyBlockingExecutor.run {
-            try? FileManager.default.removeItem(at: dir)
-        }
+        await PickedPhotoFileStager.cleanupDirectory(staged.cleanupDirectory)
     }
 }
 #endif

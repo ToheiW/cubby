@@ -87,6 +87,9 @@ pub fn execute_vault_request(
 ) -> Result<VaultReply, String> {
     let deleted_cache_ids = match &request {
         VaultRequest::Mutate(VaultMutation::DeleteAsset { asset_id }) => vec![asset_id.clone()],
+        VaultRequest::Mutate(VaultMutation::ReplaceAssetFile { input }) => {
+            vec![input.asset_id.clone()]
+        }
         VaultRequest::Mutate(VaultMutation::DeleteAssetGroup {
             group_id,
             delete_assets: true,

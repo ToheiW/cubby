@@ -16,6 +16,10 @@ public struct TemporaryPreviewCardView: View {
     @State private var isRefineSheetPresented = false
     @State private var refineInstructions = ""
     @State private var isLessonPickerPresented = false
+    @State private var isReplacePickerPresented = false
+    @State private var directReplaceTarget: DirectReplaceSheetTarget?
+    @State private var isLoadingReplacePreflight = false
+    @State private var suggestedTargetAsset: MobileAssetSummary?
     @State private var isMutatingVault = false
     @State private var statusFeedback: String?
     @State private var actionError: String?
@@ -232,6 +236,16 @@ public struct TemporaryPreviewCardView: View {
                         .disabled(isMutatingVault || isSaved)
                         .accessibilityIdentifier("cubby.gemini.preview.save")
 
+                        Button {
+                            actionError = nil
+                            statusFeedback = nil
+                            isReplacePickerPresented = true
+                        } label: {
+                            Label("Update existing Asset…", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(isMutatingVault)
+                        .accessibilityIdentifier("cubby.gemini.preview.updateExisting")
+
                         ShareLink(
                             item: fileURL,
                             preview: SharePreview(version.title)
@@ -251,6 +265,17 @@ public struct TemporaryPreviewCardView: View {
                     }
                     .accessibilityLabel("More PDF actions")
                     .accessibilityIdentifier("cubby.gemini.preview.more")
+                }
+
+                if let suggested = suggestedTargetAsset, !isSaved {
+                    SuggestedAssetReplaceChip(
+                        assetTitle: suggested.title,
+                        isLoading: isLoadingReplacePreflight,
+                        isDisabled: isMutatingVault || isLoadingReplacePreflight,
+                        accessibilityIdentifier: "cubby.gemini.preview.quickReplace"
+                    ) {
+                        openDirectReplacement(targetAsset: suggested)
+                    }
                 }
 
                 if isMutatingVault {
@@ -293,6 +318,43 @@ public struct TemporaryPreviewCardView: View {
                 GeminiLessonPickerSheet(store: store) { selectedLesson in
                     attachDisplayedVersion(lessonId: selectedLesson.id, lessonTitle: selectedLesson.title)
                 }
+            }
+            .sheet(isPresented: $isReplacePickerPresented) {
+                ReplaceTargetAssetPickerSheet(
+                    store: store,
+                    materialId: material.id,
+                    contextLessonId: material.sourceLessonId ?? store.planningContext?.lessonId,
+                    suggestedTargetAssetId: material.effectiveSuggestedTargetAssetId,
+                    onReplaced: { result in
+                        statusFeedback = result.unchanged
+                            ? "\"\(result.asset.title)\" is already up to date"
+                            : "Updated \"\(result.asset.title)\""
+                    }
+                )
+            }
+            .sheet(item: $directReplaceTarget) { target in
+                ReplaceAssetFileConfirmSheet(
+                    preflight: target.preflight,
+                    contextLessonId: target.contextLessonId,
+                    onConfirm: { resetPrepProgress in
+                        try await store.replaceExistingAssetWithPreview(
+                            materialId: target.materialId,
+                            targetAssetId: target.preflight.assetId,
+                            resetPrepProgress: resetPrepProgress
+                        )
+                    },
+                    onCompleted: { result in
+                        statusFeedback = result.unchanged
+                            ? "\"\(result.asset.title)\" is already up to date"
+                            : "Updated \"\(result.asset.title)\""
+                    }
+                )
+            }
+            .task(id: "\(material.id):\(material.displayedVersionIndex):\(material.effectiveSuggestedTargetAssetId ?? "")") {
+                suggestedTargetAsset = await store.resolveSuggestedTargetAsset(
+                    for: material.id,
+                    explicitSuggestedId: material.effectiveSuggestedTargetAssetId
+                )
             }
         }
     }
@@ -406,6 +468,29 @@ public struct TemporaryPreviewCardView: View {
                 }
             } catch GeminiPreviewError.lessonDestinationRequired {
                 isLessonPickerPresented = true
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func openDirectReplacement(targetAsset: MobileAssetSummary) {
+        guard !isLoadingReplacePreflight else { return }
+        isLoadingReplacePreflight = true
+        actionError = nil
+        statusFeedback = nil
+        Task {
+            defer { isLoadingReplacePreflight = false }
+            do {
+                let preflight = try await store.inspectPreviewReplacement(
+                    materialId: material.id,
+                    targetAssetId: targetAsset.id
+                )
+                directReplaceTarget = DirectReplaceSheetTarget(
+                    materialId: material.id,
+                    contextLessonId: material.sourceLessonId ?? store.planningContext?.lessonId,
+                    preflight: preflight
+                )
             } catch {
                 actionError = error.localizedDescription
             }

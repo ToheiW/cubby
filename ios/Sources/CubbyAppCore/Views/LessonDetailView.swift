@@ -1,9 +1,13 @@
 import CubbyClient
 import CubbyGemini
+#if canImport(PhotosUI)
+import PhotosUI
+#endif
 import SwiftUI
 #if os(iOS)
 import UIKit
 #endif
+import UniformTypeIdentifiers
 
 /// **Lesson Detail** view (`ADR-0016`, Ticket 10).
 ///
@@ -721,10 +725,19 @@ private struct LessonNotesEditor: View {
 /// **Prep Steps** summary, linked **Lessons**, and editable notes persisted via `CubbyClient`.
 public struct AssetDetailView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var store: AssetDetailStore
+    @State private var replacementController: AssetFileReplacementController
+    @State private var isFileImporterPresented = false
+    @State private var isPhotosPickerPresented = false
+    #if canImport(PhotosUI)
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    #endif
     private let client: CubbyClient
     public let environment: CubbyAppEnvironment
     public let showsDismissButton: Bool
+
+    private var store: AssetDetailStore {
+        replacementController.detailStore
+    }
 
     public init(
         assetId: String,
@@ -733,13 +746,11 @@ public struct AssetDetailView: View {
         showsDismissButton: Bool = false
     ) {
         self.client = client
-        self._store = State(
-            initialValue: AssetDetailStore(
+        self._replacementController = State(
+            initialValue: AssetFileReplacementController(
                 assetId: assetId,
                 client: client,
-                onVaultDidMutate: {
-                    environment.scheduleLiveRefresh()
-                }
+                environment: environment
             )
         )
         self.environment = environment
@@ -803,58 +814,128 @@ public struct AssetDetailView: View {
         .task {
             await store.load()
         }
+        .fileImporter(
+            isPresented: $isFileImporterPresented,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                Task { await replacementController.prepareFromImportedFile(url) }
+            case .failure(let error):
+                replacementController.recordPickerError(error.localizedDescription)
+            }
+        }
+        #if canImport(PhotosUI)
+        .photosPicker(
+            isPresented: $isPhotosPickerPresented,
+            selection: $selectedPhotoItem,
+            matching: .images
+        )
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            selectedPhotoItem = nil
+            Task { await replacementController.prepareFromPhoto(newItem) }
+        }
+        #endif
+        .sheet(item: $replacementController.pendingReplacement) { pending in
+            ReplaceAssetFileConfirmSheet(
+                preflight: pending.preflight,
+                onConfirm: { resetPrepProgress in
+                    try await replacementController.confirmReplacement(
+                        pending,
+                        resetPrepProgress: resetPrepProgress
+                    )
+                },
+                onCompleted: { _ in
+                    CubbyTheme.triggerSuccessHaptic()
+                }
+            )
+            .onDisappear {
+                Task { await replacementController.cleanupStagedDirectory(pending.cleanupDirectory) }
+            }
+        }
     }
 
     private func assetDetailForm(detail: MobileAssetDetail, previewHeight: CGFloat) -> some View {
         let asset = detail.asset
         return Form {
-            if asset.isMissing {
-                Label("Missing File", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.secondary)
-            } else if let path = asset.localFilePath {
+            if asset.kind != .text {
                 Section {
-                    if asset.kind == .audio {
-                        let playing = environment.audioPlayerStore.isPlaying(assetId: asset.id)
-                        Button {
-                            CubbyTheme.triggerLightImpactHaptic()
-                            environment.openAssetQuickAction(asset)
-                        } label: {
-                            Label(playing ? "Pause Audio" : "Play Audio", systemImage: playing ? "pause.fill" : "play.fill")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(CubbyTheme.emerald)
-                    } else {
-                        GeometryReader { row in
+                    if asset.isMissing {
+                        Label("Missing File", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.secondary)
+                    } else if let path = asset.localFilePath {
+                        if asset.kind == .audio {
+                            let playing = environment.audioPlayerStore.isPlaying(assetId: asset.id)
                             Button {
                                 CubbyTheme.triggerLightImpactHaptic()
                                 environment.openAssetQuickAction(asset)
                             } label: {
-                                FileThumbnail(
-                                    environment: environment, path: path,
-                                    symbol: CubbyTheme.symbolName(for: asset.kind),
-                                    size: row.size, alwaysFit: true
-                                )
+                                Label(playing ? "Pause Audio" : "Play Audio", systemImage: playing ? "pause.fill" : "play.fill")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Preview \(asset.title)")
+                            .buttonStyle(.borderedProminent)
+                            .tint(CubbyTheme.emerald)
+                        } else {
+                            GeometryReader { row in
+                                Button {
+                                    CubbyTheme.triggerLightImpactHaptic()
+                                    environment.openAssetQuickAction(asset)
+                                } label: {
+                                    FileThumbnail(
+                                        environment: environment, path: path,
+                                        symbol: CubbyTheme.symbolName(for: asset.kind),
+                                        size: row.size, alwaysFit: true
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Preview \(asset.title)")
+                            }
+                            .frame(height: previewHeight)
                         }
-                        .frame(height: previewHeight)
+
+                        if isPrintableAsset(asset) {
+                            Button {
+                                CubbyTheme.triggerLightImpactHaptic()
+                                environment.presentPrintBatch(for: .asset(assetId: detail.asset.id))
+                            } label: {
+                                Label("Print", systemImage: "printer")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(CubbyTheme.emerald)
+                            .accessibilityIdentifier("cubby.assetDetail.print")
+                        }
                     }
 
-                    if isPrintableAsset(asset) {
-                        Button {
-                            CubbyTheme.triggerLightImpactHaptic()
-                            environment.presentPrintBatch(for: .asset(assetId: detail.asset.id))
-                        } label: {
-                            Label("Print", systemImage: "printer")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                    replaceFileActionControl
+
+                    if replacementController.isBusy {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(replacementController.isPreparingReplacement ? "Checking replacement file…" : "Replacing file…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.bordered)
-                        .tint(CubbyTheme.emerald)
-                        .accessibilityIdentifier("cubby.assetDetail.print")
+                    }
+
+                    if let feedback = store.replaceFeedbackMessage {
+                        Label(feedback, systemImage: "checkmark.circle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(CubbyTheme.emerald)
+                            .accessibilityIdentifier("cubby.assetDetail.replaceFeedback")
+                    }
+
+                    if let replacementErrorMessage = replacementController.errorMessage {
+                        Label(replacementErrorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("cubby.assetDetail.replaceError")
                     }
                 }
             }
@@ -908,11 +989,12 @@ public struct AssetDetailView: View {
             }
 
             Section("Title & Notes") {
-                TextField("Asset Title", text: $store.draftTitle)
+                @Bindable var editableStore = store
+                TextField("Asset Title", text: $editableStore.draftTitle)
                     .font(.headline)
                     .frame(minHeight: 44)
 
-                TextEditor(text: $store.draftNotesMarkdown)
+                TextEditor(text: $editableStore.draftNotesMarkdown)
                     .font(.body)
                     .frame(minHeight: 140)
 
@@ -939,6 +1021,36 @@ public struct AssetDetailView: View {
             }
         }
         .thumbnailViewport()
+    }
+
+    private var replaceFileActionControl: some View {
+        Menu {
+            Button {
+                replacementController.clearError()
+                isFileImporterPresented = true
+            } label: {
+                Label("Choose from Files…", systemImage: "folder")
+            }
+            .accessibilityIdentifier("cubby.assetDetail.replaceFromFiles")
+
+            #if canImport(PhotosUI)
+            Button {
+                replacementController.clearError()
+                isPhotosPickerPresented = true
+            } label: {
+                Label("Choose from Photos…", systemImage: "photo.on.rectangle")
+            }
+            .accessibilityIdentifier("cubby.assetDetail.replaceFromPhotos")
+            #endif
+        } label: {
+            Label("Replace File", systemImage: "arrow.triangle.2.circlepath")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .tint(CubbyTheme.emerald)
+        .disabled(replacementController.isBusy)
+        .accessibilityIdentifier("cubby.assetDetail.replaceFile")
     }
 
     private func isPrintableAsset(_ asset: MobileAssetSummary) -> Bool {

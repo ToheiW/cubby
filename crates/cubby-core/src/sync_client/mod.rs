@@ -79,6 +79,7 @@ impl From<BlobInstallError> for PeerSyncError {
             | BlobInstallError::SizeMismatch { .. }
             | BlobInstallError::Sha256Mismatch { .. } => Self::Integrity(err.to_string()),
             BlobInstallError::Io(e) => Self::Io(format!("Blob I/O error: {e}")),
+            BlobInstallError::Trash(e) => Self::Vault(VaultError::Trash(e)),
             BlobInstallError::Hydration(e) => Self::Vault(*e),
         }
     }

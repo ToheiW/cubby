@@ -7,7 +7,8 @@ use crate::face_analysis::{
 use crate::vault::{
     ActivityRosterEntry, AddFaceDismissalInput, AddFaceRejectionInput, AddTimetableSlotItemInput,
     AddTimetableUnscheduledItemInput, AddToInboxInput, Asset, AssetGroup,
-    BulkUpdateAssetMetadataInput, BundleExportResult, CalendarEvent, CalendarRangeFilter,
+    AssetReplacementPreflight, BulkUpdateAssetMetadataInput, BundleExportResult, CalendarEvent,
+    CalendarRangeFilter,
     CalendarTodo, Class, ClassPulse, ClassReportCycles, ClassroomStorageSummary, ClassroomWorkspace,
     ClassroomWorkspaceInput, ClearLocalFaceCacheResult, CollationGroup, CommandPaletteSearchInput,
     CommandPaletteSearchResult, CopyPhotosIntoFolderInput, CopyPhotosIntoFolderResult,
@@ -23,7 +24,7 @@ use crate::vault::{
     ExportSemesterPhotoReportsResult, FaceCachePurgeResult, FaceDismissal, FaceRejection,
     FileInboxItemsInput, FileInboxItemsResult, ForgetFaceDataResult, HideTimetableWeekRowInput,
     ImportAssetsResult, ImportClassroomPhotosResult, ImportFileAssetsInput, InboxIntakeResult,
-    IncomingDuplicateCheckItem,
+    IncomingDuplicateCheckItem, InspectAssetReplacementInput,
     LearningDomain, LegacyImportInput, LegacyImportPreview, LegacyImportResult, LessonDetail,
     LessonRecentReflections, LessonRecentReflectionsInput, LessonReflection,
     LessonSummary, ListAssetsInput, ListCalendarTodosFilter, ListLessonReflectionsFilter,
@@ -34,7 +35,8 @@ use crate::vault::{
     PhotoActivityDetail, PhotoTag, PlanningInsights, PlanningInsightsInput, PrintProfile, PropItem,
     PruneSemesterPhotosResult,
     PruneSemesterPreview, PruneSemesterScope, QuickCaptureAnalysis, QuickCaptureAnalyzeInput,
-    ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReportSection, ResolvePrintBatchInput,
+    ReorderCalendarTodosInput, ReorderTimetableWeekRowsInput, ReplaceAssetFileInput,
+    ReplaceAssetFileResult, ReportSection, ResolvePrintBatchInput,
     ResolvedVaultPrintBatch, RestoreTimetableWeekRowInput, ReuseExistingAssetInput,
     ReuseExistingAssetResult, SaveScheduleTemplateInput,
     ScheduleTemplate, SelectPhotoForReportInput, SelectPhotoForReportOutcome, Semester,
@@ -154,6 +156,10 @@ pub enum VaultQuery {
     #[serde(rename_all = "camelCase")]
     CheckFileDuplicates {
         source_paths: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    InspectAssetReplacement {
+        input: InspectAssetReplacementInput,
     },
     #[serde(rename_all = "camelCase")]
     ListAssetGroups {
@@ -334,6 +340,10 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     CheckFileDuplicates {
         data: Vec<IncomingDuplicateCheckItem>,
+    },
+    #[serde(rename_all = "camelCase")]
+    InspectAssetReplacement {
+        data: AssetReplacementPreflight,
     },
     #[serde(rename_all = "camelCase")]
     ListAssetGroups {
@@ -703,6 +713,10 @@ pub enum VaultMutation {
     #[serde(rename_all = "camelCase")]
     ReuseExistingAsset {
         input: ReuseExistingAssetInput,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReplaceAssetFile {
+        input: ReplaceAssetFileInput,
     },
 
     // Timetable (16)
@@ -1390,6 +1404,10 @@ pub enum VaultMutationReply {
     #[serde(rename_all = "camelCase")]
     ReuseExistingAsset {
         data: ReuseExistingAssetResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReplaceAssetFile {
+        data: ReplaceAssetFileResult,
     },
 
     // Timetable (16)

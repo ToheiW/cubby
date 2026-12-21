@@ -8,6 +8,7 @@
     useVaultStore,
   } from '$lib/context/appContext';
   import { tryUseShellModals } from '$lib/context/shellModals';
+  import { appendCacheBustVersion } from '$lib/office/officeThumbnailCache.svelte';
   import type {
     Asset,
     LessonSummary,
@@ -121,7 +122,10 @@
       announce('Audio file path is unavailable.');
       return;
     }
-    const url = vaultStore.resolveAssetUrl(asset.relativePath);
+    const rawUrl = vaultStore.resolveAssetUrl(asset.relativePath);
+    const url = rawUrl
+      ? appendCacheBustVersion(rawUrl, vaultStore.getAssetFileRevision(asset.id))
+      : '';
     if (!url) {
       announce('Unable to load audio file.');
       return;

@@ -39,6 +39,7 @@
   import NewTextAssetModal from './NewTextAssetModal.svelte';
   import PrintBatchModal from './PrintBatchModal.svelte';
   import QuickCaptureModal from './QuickCaptureModal.svelte';
+  import ReplaceAssetFileModal from './ReplaceAssetFileModal.svelte';
   import SettingsModal, { type SettingsTab } from './SettingsModal.svelte';
   import ThemeModal from './ThemeModal.svelte';
   import TimetableWorkspace from './TimetableWorkspace.svelte';
@@ -463,4 +464,5 @@
 {/if}
 
 <DuplicateImportModal />
+<ReplaceAssetFileModal />
 <ImportFeedbackToasts />

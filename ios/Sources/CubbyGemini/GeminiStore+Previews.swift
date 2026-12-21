@@ -46,6 +46,7 @@ extension GeminiStore {
             suggestedTags: draft.suggestedTags,
             notesMarkdown: draft.notesMarkdown,
             savedAssetId: draft.savedAssetId,
+            suggestedTargetAssetId: draft.suggestedTargetAssetId,
             attachedLessonIds: draft.attachedLessonId.map { [$0] } ?? []
         )
         let material = TemporaryPreviewMaterial(
@@ -326,6 +327,136 @@ extension GeminiStore {
 
     public func listLessonsForPicker() async throws -> [MobileLessonSummary] {
         try await client.library().lessons
+    }
+
+    // MARK: - Update Existing Asset From Temporary Preview
+
+    /// Resolves the suggested target file-backed Asset for a Temporary Preview material,
+    /// returning `nil` if no target is suggested, the Asset was deleted, or it is text-only.
+    public func resolveSuggestedTargetAsset(
+        for materialId: String,
+        explicitSuggestedId: String? = nil
+    ) async -> MobileAssetSummary? {
+        let candidateId: String?
+        if let explicit = explicitSuggestedId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty
+        {
+            candidateId = explicit
+        } else if let material = await loadMaterialForMutation(id: materialId) {
+            candidateId = material.effectiveSuggestedTargetAssetId
+        } else {
+            candidateId = nil
+        }
+        guard let candidateId else { return nil }
+        guard let detail = try? await client.assetDetail(assetId: candidateId),
+              detail.asset.kind != .text
+        else {
+            return nil
+        }
+        return detail.asset
+    }
+
+    /// Loads candidate file-backed Assets for `ReplaceTargetAssetPickerSheet`:
+    /// pins the suggested Asset (if any) + active Lesson's file-backed Assets at the top,
+    /// followed by all file-backed Assets in the Vault.
+    public func listFileBackedAssetsForReplacementPicker(
+        lessonId: String?,
+        suggestedTargetAssetId: String?
+    ) async throws -> ReplaceTargetAssetPickerData {
+        let allAssets = try await client.library().assets
+            .filter { $0.kind != .text }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        let assetsById = Dictionary(uniqueKeysWithValues: allAssets.map { ($0.id, $0) })
+
+        var suggestedAsset: MobileAssetSummary?
+        if let suggestedId = suggestedTargetAssetId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !suggestedId.isEmpty
+        {
+            suggestedAsset = assetsById[suggestedId]
+        }
+
+        var lessonAssets: [MobileAssetSummary] = []
+        var seenLessonIds = Set<String>()
+        if let suggestedAsset {
+            seenLessonIds.insert(suggestedAsset.id)
+        }
+        if let lessonId = lessonId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !lessonId.isEmpty,
+           let lessonDetail = try? await client.lessonDetail(lessonId: lessonId)
+        {
+            let candidates = lessonDetail.assets + lessonDetail.assetGroups.flatMap(\.assets)
+            for asset in candidates where asset.kind != .text {
+                if seenLessonIds.insert(asset.id).inserted {
+                    lessonAssets.append(assetsById[asset.id] ?? asset)
+                }
+            }
+        }
+
+        return ReplaceTargetAssetPickerData(
+            suggestedAsset: suggestedAsset,
+            lessonAssets: lessonAssets,
+            allFileBackedAssets: allAssets
+        )
+    }
+
+    /// Inspects replacing `targetAssetId`'s file with the currently displayed version of
+    /// Temporary Preview `materialId`.
+    public func inspectPreviewReplacement(
+        materialId: String,
+        targetAssetId: String
+    ) async throws -> AssetReplacementPreflight {
+        guard let material = await loadMaterialForMutation(id: materialId) else {
+            throw GeminiPreviewError.materialNotFound
+        }
+        guard let index = displayedVersionIndex(in: material) else {
+            throw GeminiPreviewError.versionNotFound
+        }
+        let version = material.versions[index]
+        let pdfData = try await previewStorage.readPreviewPDF(relativePath: version.relativeFilePath)
+        return try await client.inspectAssetReplacement(
+            assetId: targetAssetId,
+            source: .bytes(filename: version.filename, bytes: pdfData)
+        )
+    }
+
+    /// Replaces `targetAssetId`'s backing file with the currently displayed version of
+    /// Temporary Preview `materialId`, records `savedAssetId` on that preview version, and
+    /// notifies Vault stores to refresh.
+    @discardableResult
+    public func replaceExistingAssetWithPreview(
+        materialId: String,
+        targetAssetId: String,
+        resetPrepProgress: Bool = true
+    ) async throws -> ReplaceAssetFileResult {
+        guard var material = await loadMaterialForMutation(id: materialId) else {
+            throw GeminiPreviewError.materialNotFound
+        }
+        guard let index = displayedVersionIndex(in: material) else {
+            throw GeminiPreviewError.versionNotFound
+        }
+        let version = material.versions[index]
+        let pdfData = try await previewStorage.readPreviewPDF(relativePath: version.relativeFilePath)
+
+        let result: ReplaceAssetFileResult
+        do {
+            result = try await client.replaceAssetFile(
+                assetId: targetAssetId,
+                source: .bytes(filename: version.filename, bytes: pdfData),
+                resetPrepProgress: resetPrepProgress
+            )
+        } catch {
+            throw GeminiPreviewError.saveFailed(error.localizedDescription)
+        }
+
+        material.versions[index].savedAssetId = result.asset.id
+        if previewsByMaterialId[materialId] != nil || activeThreadId == material.threadId {
+            previewsByMaterialId[materialId] = material
+        }
+        try? await chatDatabase.upsertPreviewMaterial(material)
+        await refreshRecentMaterials()
+        onAssetFileReplaced?(result.previousRelativePath, result.asset.localFilePath)
+        onVaultDidMutate?()
+        return result
     }
 
     private func loadMaterialForMutation(id materialId: String) async -> TemporaryPreviewMaterial? {

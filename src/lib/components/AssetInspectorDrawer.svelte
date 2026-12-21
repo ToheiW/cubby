@@ -16,12 +16,14 @@
     FolderOpen,
     Image,
     Printer,
+    RefreshCw,
     StickyNote,
     Trash2,
     X,
   } from 'lucide-svelte';
   import {
     useAssetInspector,
+    useAssetReplacement,
     useImageThumbnailCache,
     useOfficeThumbnailCache,
     usePdfRenderer,
@@ -30,6 +32,7 @@
   } from '$lib/context/appContext';
   import { tryUseShellModals } from '$lib/context/shellModals';
   import { createImageAssetThumbnailLoader } from '$lib/images/imageThumbnailLoader.svelte';
+  import { appendCacheBustVersion } from '$lib/office/officeThumbnailCache.svelte';
   import { createOfficeThumbnailLoader } from '$lib/office/officeThumbnailLoader.svelte';
   import { shouldTriggerInspectorQuickLookSpace } from '$lib/office/quickLookGuards';
   import type { Asset } from '$lib/types';
@@ -38,6 +41,7 @@
     getOfficeFormatMeta,
     isVisualAssetKind,
   } from '$lib/utils/assetDisplay';
+  import { buildAssetFileCacheKey } from '$lib/utils/assetReplacementDisplay';
   import { formatBytes } from '$lib/utils/format';
   import { focusTrap } from '$lib/utils/focusTrap';
   import { isPrintableAssetKind } from '$lib/utils/printSettingsFormat';
@@ -59,13 +63,22 @@
   let { asset }: Props = $props();
 
   const inspector = useAssetInspector();
+  const replacement = useAssetReplacement();
   const vaultStore = useVaultStore();
   const lessonEditor = useLessonEditor();
   const pdfRenderer = usePdfRenderer();
   const officeThumbnails = useOfficeThumbnailCache();
   const imageThumbnails = useImageThumbnailCache();
   const shellModals = tryUseShellModals();
-  const officePreview = createOfficeThumbnailLoader(officeThumbnails, 'inspector', () => asset);
+  const fileRevision = $derived(vaultStore.getAssetFileRevision(asset.id));
+  const fileCacheKey = $derived(buildAssetFileCacheKey(asset, fileRevision));
+  const officePreview = createOfficeThumbnailLoader(
+    officeThumbnails,
+    'inspector',
+    () => asset,
+    () => true,
+    () => fileRevision
+  );
 
   let lastAssetId = $state<string | null>(null);
   let deleteDialogOpen = $state(false);
@@ -112,13 +125,17 @@
   const assetKind = $derived(asset.kind);
   const assetIsMissing = $derived(asset.isMissing);
   const assetUrl = $derived(
-    asset.isMissing || !asset.relativePath ? '' : vaultStore.resolveAssetUrl(asset.relativePath)
+    asset.isMissing || !asset.relativePath
+      ? ''
+      : appendCacheBustVersion(vaultStore.resolveAssetUrl(asset.relativePath), fileRevision)
   );
   const imagePreview = createImageAssetThumbnailLoader(
     imageThumbnails,
     'inspector',
     () => asset,
-    () => assetUrl
+    () => assetUrl,
+    () => true,
+    () => fileRevision
   );
 
   // Reset transient drawer UI state when switching inspected Assets
@@ -208,6 +225,7 @@
   // Load PDF page count when inspecting a PDF
   $effect(() => {
     const url = assetUrl;
+    const cacheKey = fileCacheKey;
     const kind = assetKind;
     const isMissing = assetIsMissing;
 
@@ -223,8 +241,10 @@
     let cancelled = false;
     isLoadingPdf = true;
 
-    void pdfRenderer
-      .getPageCount(url)
+    const revision = fileRevision;
+    const pageCountPromise =
+      revision > 0 ? pdfRenderer.getPageCount(url, { cacheKey }) : pdfRenderer.getPageCount(url);
+    void pageCountPromise
       .then((count) => {
         if (!cancelled) {
           totalPages = Math.max(1, count);
@@ -246,6 +266,7 @@
   // Render active PDF page to canvas
   $effect(() => {
     const url = assetUrl;
+    const cacheKey = fileCacheKey;
     const canvas = pdfCanvas;
     const page = currentPage;
     const pages = totalPages;
@@ -257,8 +278,12 @@
     let cancelled = false;
     pdfError = null;
 
-    void pdfRenderer
-      .renderPageToCanvas(url, page, canvas)
+    const revision = fileRevision;
+    const renderPromise =
+      revision > 0
+        ? pdfRenderer.renderPageToCanvas(url, page, canvas, undefined, { cacheKey })
+        : pdfRenderer.renderPageToCanvas(url, page, canvas);
+    void renderPromise
       .catch((err) => {
         if (!cancelled) {
           pdfError = err instanceof Error ? err.message : 'Unable to render PDF page.';
@@ -342,8 +367,22 @@
     }
   }
 
+  async function handleReplaceFile() {
+    if (asset.kind === 'text') {
+      return;
+    }
+    titleInputRef?.flush();
+    notesEditorRef?.flush();
+    if (printSettingsRef?.hasPendingChanges()) {
+      await printSettingsRef.flush();
+    }
+    await replacement.pickAndInspectForAsset(asset.id, {
+      contextLessonId: activeLesson?.id ?? null,
+    });
+  }
+
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (deleteDialogOpen) {
+    if (deleteDialogOpen || replacement.pending !== null) {
       return;
     }
     const hasOtherOpenModal = Array.from(
@@ -398,7 +437,7 @@
 >
   <div
     bind:this={drawerEl}
-    use:focusTrap={{ trap: !deleteDialogOpen }}
+    use:focusTrap={{ trap: !deleteDialogOpen && replacement.pending === null }}
     role="dialog"
     aria-modal="true"
     aria-label={displayName}
@@ -536,7 +575,16 @@
                   This Asset could not be found in your Vault folder. It may have been moved or
                   deleted in Finder.
                 </p>
-                <div class="mt-3.5 flex justify-center">
+                <div class="mt-3.5 flex flex-wrap justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={replacement.isInspecting || replacement.isReplacing}
+                    onclick={() => void handleReplaceFile()}
+                    class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <RefreshCw class="h-3.5 w-3.5" />
+                    <span>Replace File…</span>
+                  </button>
                   <button
                     type="button"
                     onclick={() => (deleteDialogOpen = true)}
@@ -740,6 +788,16 @@
               >
                 <ExternalLink class="h-3.5 w-3.5" />
                 <span>Open in Default App</span>
+              </button>
+              <button
+                type="button"
+                data-testid="replace-asset-file-btn"
+                disabled={replacement.isInspecting || replacement.isReplacing}
+                onclick={() => void handleReplaceFile()}
+                class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Replace File…</span>
               </button>
               <button
                 type="button"

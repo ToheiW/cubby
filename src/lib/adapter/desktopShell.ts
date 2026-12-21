@@ -43,6 +43,7 @@ export interface PickFolderOptions {
 
 export interface PickFilesOptions {
   title?: string;
+  multiple?: boolean;
 }
 
 export interface PickImageFileOptions {

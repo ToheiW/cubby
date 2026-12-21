@@ -24,15 +24,6 @@ When an item is ready to be scoped and built, expand it into a full spec under `
   - Visible keyboard focus cursor with `h`/`j`/`k`/`l` and `Enter` across **Asset** grids/lists, **Lesson** grids/lists, **Timetable** **Slots**, and **Calendar** month cells.
   - Quick item actions from the keyboard cursor (e.g., `Space` Quick Look, open inspector, add to **Bundle**, print) without touching the mouse.
 
-### 3. Replace an Asset’s File
-- **Status:** Planned (`needs-triage`)
-- **Goal:** Let a teacher replace a file with a revised copy, including a Gemini-generated version, without relinking the **Asset** everywhere it is used.
-- **Scope:**
-  - Default to **Save as new Asset**. Offer **Update existing Asset** to replace the file while preserving the **Asset** ID, **Lesson** and **Timetable** links, **Asset Group** membership, **Themes**, **Tags**, notes and print settings.
-  - Warn before replacing a file used by multiple **Lessons** and show which **Lessons** will be affected.
-  - Add replacement support in the Rust **Vault** and verify that the revised file syncs between devices under the same **Asset** ID.
-- **Open question:** How should replacement affect **Already Made** and completed **Prep Steps** when physical copies may be out of date?
-
 ---
 
 ## iPhone classroom priorities
@@ -41,7 +32,7 @@ Use the MacBook for most planning and the iPhone for teaching, last-minute prepa
 
 ### High priority
 
-1. **Extend Ask Gemini beyond Lessons** — Extend the shipped **Lesson** **Ask Gemini** and **Planning Context** flow to **Slots**, **Assets** and **Timetable Weeks**. File replacement remains [a separate feature](#3-replace-an-assets-file).
+1. **Extend Ask Gemini beyond Lessons** — Extend the shipped **Lesson** **Ask Gemini** and **Planning Context** flow to **Slots**, **Assets** and **Timetable Weeks**.
 
 ### Medium priority
 
@@ -65,6 +56,7 @@ Completed roadmap items are retained here for traceability with links to their r
 - **iPhone Classroom Companion Enhancements (Todo Editing & Deletion, Quick File Sharing, Recently Generated Materials, and Tomorrow Preview)** — Completed iPhone **Calendar** Todo editor (title, notes, due date, linked **Calendar Event**, and confirmed delete), native iOS share sheet support (single-file and multi-select) across **Asset** details, **Lesson** attachments, **Asset Groups**, and **Timetable** resources, the searchable **Recent Materials** sheet in the Gemini tab for previewing, printing, sharing, or saving generated creations across chats, and the 1-tap **Tomorrow** preview showing tomorrow's **Slots**, required **Props**, and checkable outstanding **Prep Steps** across week boundaries.
 - **Duplicate File Detection on Intake & Import** — [Spec](.scratch/duplicate-file-detection/spec.md) (`resolved`), adding SHA-256 duplicate pre-checks during Desktop Direct Import (with review modal, reuse/link/merge, Asset Group conflict guard, and opt-in Trash cleanup) and size-prefiltered duplicate badges/inline resolution banners across single and batch **Inbox** triage.
 - **macOS Timetable Day View (Default Launch & Morning Desk Mode)** — [Spec](.scratch/timetable-day-view/spec.md) (`resolved`), reframing the former "Today" Focus View into the default `Week | Day` macOS **Timetable** view with a pinned weekday readiness strip, chronological **Slots** with full planning parity, expanded **Lesson** cards (aims, latest **Lesson Reflection**, inline **Props**, and all linked **Assets** / **Asset Groups**), inline audio playback and native Quick Look, and a sticky context rail (**Prep Steps**, read-only **Calendar Events**, **Props**, conditional **Todos**, and **Unscheduled Tray**).
+- **Replace an Asset’s File** — [Spec](.scratch/replace-asset-file/spec.md) (`resolved`), adding in-place file replacement under the same **Asset** ID across Desktop (**Asset** Inspector and **Inbox** triage), iPhone (preview-first Gemini **Temporary Previews** & **Recent Materials** with `replace_asset_id` suggestions, plus **Asset** Detail Files/Photos picker), and Desktop MCP (`replace_asset_file`), preserving metadata/links/print settings, warning on multi-**Lesson** usage (direct + **Asset Group**), resetting **Already Made** and current/future **Prep Steps** by default (with opt-out and past-week preservation), routing replaced/remotely overwritten Mac files to macOS Trash, cleaning up superseded synced files, and busting Desktop/iOS preview caches.
 
 ---
 

@@ -1,7 +1,10 @@
 //! UniFFI value-type DTOs (`Record` and `Enum`) for the mobile companion (`ADR-0005`, `ADR-0016`).
 
 use cubby_core::sync_client::{PeerSyncPhase, PeerSyncProgress, PeerSyncSummary};
-use cubby_core::vault::{AssetKind, OversizedInboxWarning, TimetableItemKind};
+use cubby_core::vault::{
+    AffectedLessonSummary, AssetKind, AssetReplacementSource, DuplicateAssetMatch,
+    OversizedInboxWarning, ReplacementProposedFile, TimetableItemKind,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum MobileAssetKind {
@@ -782,4 +785,129 @@ impl From<PeerSyncSummary> for SyncSummary {
             offloaded_bytes: value.offloaded_bytes,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Asset File Replacement DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum MobileAssetReplacementSource {
+    FilePath { path: String },
+    Bytes { filename: String, bytes: Vec<u8> },
+}
+
+impl From<MobileAssetReplacementSource> for AssetReplacementSource {
+    fn from(source: MobileAssetReplacementSource) -> Self {
+        match source {
+            MobileAssetReplacementSource::FilePath { path } => Self::ExternalPath {
+                path: std::path::PathBuf::from(path),
+                filename_override: None,
+            },
+            MobileAssetReplacementSource::Bytes { filename, bytes } => {
+                Self::Bytes { filename, bytes }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobileAffectedLessonSummary {
+    pub lesson_id: String,
+    pub title: String,
+    pub linked_directly: bool,
+    pub linked_via_group: bool,
+}
+
+impl From<AffectedLessonSummary> for MobileAffectedLessonSummary {
+    fn from(value: AffectedLessonSummary) -> Self {
+        Self {
+            lesson_id: value.lesson_id,
+            title: value.title,
+            linked_directly: value.linked_directly,
+            linked_via_group: value.linked_via_group,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobileReplacementProposedFile {
+    pub filename: String,
+    pub mime_type: String,
+    pub kind: MobileAssetKind,
+    pub size_bytes: i64,
+    pub content_sha256: String,
+}
+
+impl From<ReplacementProposedFile> for MobileReplacementProposedFile {
+    fn from(value: ReplacementProposedFile) -> Self {
+        Self {
+            filename: value.filename,
+            mime_type: value.mime_type,
+            kind: value.kind.into(),
+            size_bytes: value.size_bytes,
+            content_sha256: value.content_sha256,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobileDuplicateAssetMatch {
+    pub asset_id: String,
+    pub title: String,
+    pub filename: String,
+    pub kind: MobileAssetKind,
+    pub already_made: bool,
+    pub group_id: Option<String>,
+    pub group_title: Option<String>,
+    pub lesson_ids: Vec<String>,
+    pub lesson_titles: Vec<String>,
+}
+
+impl From<DuplicateAssetMatch> for MobileDuplicateAssetMatch {
+    fn from(value: DuplicateAssetMatch) -> Self {
+        Self {
+            asset_id: value.asset_id,
+            title: value.title,
+            filename: value.filename,
+            kind: value.kind.into(),
+            already_made: value.already_made,
+            group_id: value.group_id,
+            group_title: value.group_title,
+            lesson_ids: value.lesson_ids,
+            lesson_titles: value.lesson_titles,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobileAssetReplacementPreflight {
+    pub asset_id: String,
+    pub title: String,
+    pub current_filename: Option<String>,
+    pub current_mime_type: String,
+    pub current_kind: MobileAssetKind,
+    pub current_size_bytes: i64,
+    pub current_content_sha256: Option<String>,
+    pub current_is_missing: bool,
+    pub already_made: bool,
+    pub group_id: Option<String>,
+    pub group_title: Option<String>,
+    pub proposed: MobileReplacementProposedFile,
+    pub is_identical_to_current: bool,
+    pub affected_lessons: Vec<MobileAffectedLessonSummary>,
+    pub active_timetable_week_starts: Vec<String>,
+    pub completed_prep_week_starts: Vec<String>,
+    pub matching_other_assets: Vec<MobileDuplicateAssetMatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobileReplaceAssetFileResult {
+    pub asset: MobileAssetSummary,
+    pub unchanged: bool,
+    pub previous_filename: Option<String>,
+    pub previous_relative_path: Option<String>,
+    pub cleared_already_made: bool,
+    pub reset_prep_week_starts: Vec<String>,
+    pub affected_lessons: Vec<MobileAffectedLessonSummary>,
 }

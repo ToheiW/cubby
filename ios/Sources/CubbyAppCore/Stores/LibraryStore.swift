@@ -173,6 +173,10 @@ public final class LibraryStore {
         }
     }
 
+    public func bumpPreviewRevision() {
+        previewRevision &+= 1
+    }
+
     /// Updates `searchQuery` and runs a real Rust `CubbyClient.searchVault` query (supporting mixed
     /// English + CJK queries) guarded by a monotonic generation counter so stale responses never
     /// clobber newer keystrokes.

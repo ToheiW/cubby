@@ -184,6 +184,7 @@ public final class GeminiStore {
         return isLoaded && !isBusy
     }
     public var onVaultDidMutate: (@MainActor () -> Void)?
+    public var onAssetFileReplaced: (@MainActor (_ previousRelativePath: String?, _ newLocalFilePath: String?) -> Void)?
     public var onNavigate: (@MainActor (GeminiResultDestination) -> Void)?
     public var onEditClassPulse: (@MainActor () -> Void)?
 

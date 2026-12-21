@@ -602,10 +602,13 @@ public nonisolated struct GeminiChatDatabase: Sendable {
             try Self.withDatabase(at: dbURL) { db in
                 try Self.migrateSchema(db)
                 let sql = """
-                    INSERT INTO gemini_preview_materials (id, thread_id, message_id, material_json, updated_at)
-                    VALUES (?1, ?2, ?3, ?4, ?5)
+                    INSERT INTO gemini_preview_materials (
+                        id, thread_id, message_id, material_json, suggested_target_asset_id, updated_at
+                    )
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                     ON CONFLICT(id) DO UPDATE SET
                         material_json = excluded.material_json,
+                        suggested_target_asset_id = excluded.suggested_target_asset_id,
                         updated_at = excluded.updated_at;
                     """
                 var statement: OpaquePointer?
@@ -618,7 +621,12 @@ public nonisolated struct GeminiChatDatabase: Sendable {
                 Self.bindText(statement, index: 2, value: material.threadId)
                 Self.bindText(statement, index: 3, value: material.messageId)
                 Self.bindText(statement, index: 4, value: materialJSON)
-                sqlite3_bind_double(statement, 5, Date().timeIntervalSince1970)
+                if let suggestedTargetAssetId = material.effectiveSuggestedTargetAssetId {
+                    Self.bindText(statement, index: 5, value: suggestedTargetAssetId)
+                } else {
+                    sqlite3_bind_null(statement, 5)
+                }
+                sqlite3_bind_double(statement, 6, Date().timeIntervalSince1970)
 
                 guard sqlite3_step(statement) == SQLITE_DONE else {
                     throw GeminiChatDatabaseError.executionFailed(Self.lastErrorMessage(db))
@@ -821,6 +829,7 @@ public nonisolated struct GeminiChatDatabase: Sendable {
                     versionNumber: version.versionNumber,
                     versionCount: material.versions.count,
                     savedAssetId: version.savedAssetId,
+                    suggestedTargetAssetId: material.effectiveSuggestedTargetAssetId,
                     attachedLessonIds: version.attachedLessonIds,
                     createdAt: version.createdAt,
                     updatedAt: row.updatedAt,
@@ -914,6 +923,7 @@ public nonisolated struct GeminiChatDatabase: Sendable {
         try exec(db, sql: schemaSQL)
         try ensureColumnExists(db, table: "gemini_messages", column: "sent_context_json", definition: "TEXT")
         try ensureColumnExists(db, table: "gemini_messages", column: "preview_material_ids_json", definition: "TEXT")
+        try ensureColumnExists(db, table: "gemini_preview_materials", column: "suggested_target_asset_id", definition: "TEXT")
     }
 
     private static func ensureColumnExists(

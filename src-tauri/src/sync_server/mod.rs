@@ -41,7 +41,9 @@ use auth::{
 use discovery::{BonjourDiscoveryAdapter, LanDiscoveryAdapter, ServiceAdvertisement};
 use network::{detect_local_hosts, local_device_name, DetectedHosts};
 use printing::{MacSyncPrintProvider, SyncPrintProvider};
-use routes::{build_sync_router, SyncServerState, DEFAULT_MAX_BLOB_UPLOAD_BYTES};
+use routes::{
+    build_sync_router, AssetBlobInstalledCallback, SyncServerState, DEFAULT_MAX_BLOB_UPLOAD_BYTES,
+};
 use tls::{build_server_config, load_or_create_vault_tls_identity};
 
 const TLS_HANDSHAKE_TIMEOUT: StdDuration = StdDuration::from_secs(10);
@@ -86,6 +88,7 @@ pub struct SyncServerManager {
     trash: Arc<dyn TrashAdapter>,
     discovery: Arc<dyn LanDiscoveryAdapter>,
     print_provider: Arc<dyn SyncPrintProvider>,
+    on_asset_blob_installed: Option<AssetBlobInstalledCallback>,
     bind_ip: IpAddr,
     pairing_ttl: Duration,
     max_blob_upload_bytes: u64,
@@ -105,6 +108,7 @@ impl SyncServerManager {
             trash,
             discovery: Arc::new(BonjourDiscoveryAdapter::new()),
             print_provider: Arc::new(MacSyncPrintProvider::default_macos()),
+            on_asset_blob_installed: None,
             bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             pairing_ttl: Duration::seconds(DEFAULT_PAIRING_CODE_TTL_SECONDS),
             max_blob_upload_bytes: DEFAULT_MAX_BLOB_UPLOAD_BYTES,
@@ -129,6 +133,7 @@ impl SyncServerManager {
             trash,
             discovery,
             print_provider: Arc::new(MacSyncPrintProvider::default_macos()),
+            on_asset_blob_installed: None,
             bind_ip,
             pairing_ttl,
             max_blob_upload_bytes: DEFAULT_MAX_BLOB_UPLOAD_BYTES,
@@ -153,6 +158,14 @@ impl SyncServerManager {
 
     pub fn with_print_provider(mut self, provider: Arc<dyn SyncPrintProvider>) -> Self {
         self.print_provider = provider;
+        self
+    }
+
+    /// Registers a callback invoked with the affected `asset_id` immediately after an uploaded
+    /// `BlobKind::Asset` blob is committed to disk (used by Desktop to evict `ThumbnailCache` and
+    /// emit `vault-changed` after `POST /sync/ops` -> `PUT /sync/blobs`).
+    pub fn with_on_asset_blob_installed(mut self, callback: AssetBlobInstalledCallback) -> Self {
+        self.on_asset_blob_installed = Some(callback);
         self
     }
 
@@ -634,6 +647,7 @@ impl SyncServerManager {
             trash: Arc::clone(&self.trash),
             print_provider: Arc::clone(&self.print_provider),
             max_blob_upload_bytes: self.max_blob_upload_bytes,
+            on_asset_blob_installed: self.on_asset_blob_installed.clone(),
         };
         let router = build_sync_router(state);
 

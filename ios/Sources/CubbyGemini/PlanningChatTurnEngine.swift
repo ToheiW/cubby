@@ -1693,6 +1693,7 @@ final class PlanningChatTurnEngine {
                     suggestedTags: baseVersion.suggestedTags,
                     notesMarkdown: baseVersion.notesMarkdown,
                     savedAssetId: nil,
+                    suggestedTargetAssetId: baseVersion.savedAssetId ?? baseVersion.suggestedTargetAssetId,
                     attachedLessonIds: []
                 )
 

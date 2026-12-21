@@ -41,7 +41,7 @@ fn rollback_relocated_files(relocated: &[RelocatedInboxFile]) {
     }
 }
 
-fn prune_empty_inbox_ancestors(inbox_dir: &Path, start_dir: &Path) {
+pub(in crate::vault) fn prune_empty_inbox_ancestors(inbox_dir: &Path, start_dir: &Path) {
     let Ok(canonical_inbox) = fs::canonicalize(inbox_dir) else {
         return;
     };
