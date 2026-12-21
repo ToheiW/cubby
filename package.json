@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "lint:changed": "bash .githooks/pre-commit --changed",
     "test": "vitest run",
     "test:watch": "vitest",
     "tauri": "tauri",

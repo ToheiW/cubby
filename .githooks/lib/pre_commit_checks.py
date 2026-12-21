@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Path-scoped, index-only pre-commit checks for Cubby.
+"""Path-scoped pre-commit and working-tree checks for Cubby.
 
-Checks staged index blobs (never unrelated dirty working-tree files) unless
-invoked with --audit-head to verify zero false positives across the whole repo.
+Modes:
+- default (staged): checks staged index blobs (never unrelated dirty WIP files).
+- --changed: checks all uncommitted working-tree & staged changes (including untracked files).
+- --audit-head: audits all tracked files in HEAD to verify zero false positives.
+
 Zero external dependencies (Python 3 stdlib only).
 """
 
@@ -155,19 +158,33 @@ def run_git(args: list[str], *, check: bool = True, text: bool = False) -> subpr
     )
 
 
-def git_read_blob(path: str, *, audit_head: bool) -> bytes | None:
-    ref = f"HEAD:{path}" if audit_head else f":{path}"
+def git_read_blob(path: str, *, mode: str) -> bytes | None:
+    if mode == "changed":
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+    ref = f"HEAD:{path}" if mode == "audit_head" else f":{path}"
     res = run_git(["show", ref], check=False)
     if res.returncode != 0:
         return None
     return res.stdout
 
 
-def git_blob_sizes(paths: list[str], *, audit_head: bool) -> dict[str, int]:
-    """Batch-fetch blob sizes via a single git cat-file --batch-check invocation."""
+def git_blob_sizes(paths: list[str], *, mode: str) -> dict[str, int]:
+    """Batch-fetch blob sizes via git cat-file (or os.path.getsize in changed mode)."""
     if not paths:
         return {}
-    prefix = "HEAD:" if audit_head else ":"
+    if mode == "changed":
+        sizes: dict[str, int] = {}
+        for p in paths:
+            try:
+                sizes[p] = os.path.getsize(p)
+            except OSError:
+                pass
+        return sizes
+    prefix = "HEAD:" if mode == "audit_head" else ":"
     payload = ("\n".join(f"{prefix}{p}" for p in paths) + "\n").encode("utf-8", errors="surrogateescape")
     proc = subprocess.run(
         ["git", "cat-file", "--batch-check=%(objecttype) %(objectsize)"],
@@ -190,7 +207,11 @@ def git_blob_sizes(paths: list[str], *, audit_head: bool) -> dict[str, int]:
     return sizes
 
 
-def git_index_mode(path: str) -> str | None:
+def git_file_mode(path: str, *, mode: str) -> str | None:
+    if mode == "changed":
+        if not os.path.isfile(path):
+            return None
+        return "100755" if os.access(path, os.X_OK) else "100644"
     res = run_git(["ls-files", "-s", "-z", "--", path], check=False)
     if res.returncode != 0 or not res.stdout:
         return None
@@ -218,15 +239,8 @@ def line_text_at(text: str, line_no: int) -> str:
     return ""
 
 
-def collect_files(audit_head: bool) -> tuple[list[tuple[str, str]], list[str]]:
-    """Return (active_entries[(status, path)], deleted_paths)."""
-    if audit_head:
-        res = run_git(["ls-files", "-z"])
-        paths = [p.decode("utf-8", errors="surrogateescape") for p in res.stdout.split(b"\x00") if p]
-        return ([("M", p) for p in paths], [])
-
-    res = run_git(["diff", "--cached", "--name-status", "-z"])
-    tokens = [t.decode("utf-8", errors="surrogateescape") for t in res.stdout.split(b"\x00")]
+def _parse_name_status_z(stdout: bytes) -> tuple[list[tuple[str, str]], list[str]]:
+    tokens = [t.decode("utf-8", errors="surrogateescape") for t in stdout.split(b"\x00")]
     active: list[tuple[str, str]] = []
     deleted: list[str] = []
     i = 0
@@ -256,30 +270,73 @@ def collect_files(audit_head: bool) -> tuple[list[tuple[str, str]], list[str]]:
     return active, deleted
 
 
-def collect_staged_added_lines() -> dict[str, list[tuple[int, str]]]:
-    """Parse git diff --cached --unified=0 into {path: [(line_no, line_text), ...]}."""
-    res = run_git(["diff", "--cached", "--unified=0", "--no-color", "--diff-filter=ACM"], check=False)
-    if res.returncode != 0:
-        return {}
-    diff_text = res.stdout.decode("utf-8", errors="replace")
-    added: dict[str, list[tuple[int, str]]] = {}
-    current_file: str | None = None
-    current_line = 0
-    hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+def collect_files(mode: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """Return (active_entries[(status, path)], deleted_paths)."""
+    if mode == "audit_head":
+        res = run_git(["ls-files", "-z"])
+        paths = [p.decode("utf-8", errors="surrogateescape") for p in res.stdout.split(b"\x00") if p]
+        return ([("M", p) for p in paths], [])
 
-    for raw_line in diff_text.splitlines():
-        if raw_line.startswith("+++ b/"):
-            current_file = raw_line[6:]
-            added.setdefault(current_file, [])
-        elif raw_line.startswith("+++ /dev/null"):
-            current_file = None
-        elif raw_line.startswith("@@ "):
-            m = hunk_re.match(raw_line)
-            if m:
-                current_line = int(m.group(1))
-        elif current_file is not None and raw_line.startswith("+") and not raw_line.startswith("+++"):
-            added[current_file].append((current_line, raw_line[1:]))
-            current_line += 1
+    if mode == "changed":
+        res = run_git(["diff", "HEAD", "--name-status", "-z"], check=False)
+        active, deleted = _parse_name_status_z(res.stdout) if res.returncode == 0 else ([], [])
+        seen = {p for _, p in active}
+        untracked = run_git(["ls-files", "--others", "--exclude-standard", "-z"], check=False)
+        if untracked.returncode == 0:
+            for raw_p in untracked.stdout.split(b"\x00"):
+                if not raw_p:
+                    continue
+                p = raw_p.decode("utf-8", errors="surrogateescape")
+                if p not in seen and os.path.isfile(p):
+                    active.append(("A", p))
+                    seen.add(p)
+        return active, deleted
+
+    res = run_git(["diff", "--cached", "--name-status", "-z"])
+    return _parse_name_status_z(res.stdout)
+
+
+def collect_added_lines(
+    mode: str,
+    active: list[tuple[str, str]],
+    blob_cache: dict[str, bytes | None],
+) -> dict[str, list[tuple[int, str]]]:
+    """Parse added lines into {path: [(line_no, line_text), ...]}."""
+    diff_args = (
+        ["diff", "HEAD", "--unified=0", "--no-color", "--diff-filter=ACM"]
+        if mode == "changed"
+        else ["diff", "--cached", "--unified=0", "--no-color", "--diff-filter=ACM"]
+    )
+    res = run_git(diff_args, check=False)
+    added: dict[str, list[tuple[int, str]]] = {}
+    if res.returncode == 0:
+        diff_text = res.stdout.decode("utf-8", errors="replace")
+        current_file: str | None = None
+        current_line = 0
+        hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+        for raw_line in diff_text.splitlines():
+            if raw_line.startswith("+++ b/"):
+                current_file = raw_line[6:]
+                added.setdefault(current_file, [])
+            elif raw_line.startswith("+++ /dev/null"):
+                current_file = None
+            elif raw_line.startswith("@@ "):
+                m = hunk_re.match(raw_line)
+                if m:
+                    current_line = int(m.group(1))
+            elif current_file is not None and raw_line.startswith("+") and not raw_line.startswith("+++"):
+                added[current_file].append((current_line, raw_line[1:]))
+                current_line += 1
+
+    if mode == "changed":
+        for status, path in active:
+            if status == "A" and path not in added:
+                data = _get_blob(path, mode=mode, cache=blob_cache)
+                if data is not None and not is_binary_bytes(data):
+                    added[path] = [
+                        (ln, line) for ln, line in enumerate(decode_text(data).splitlines(), 1)
+                    ]
     return added
 
 
@@ -618,7 +675,7 @@ def strip_rust_for_lint(src: str) -> tuple[str, str]:
 def check_hygiene(
     active: list[tuple[str, str]],
     *,
-    audit_head: bool,
+    mode: str,
     blob_cache: dict[str, bytes | None],
 ) -> CheckResult:
     t0 = time.perf_counter()
@@ -630,7 +687,7 @@ def check_hygiene(
         for _status, path in active
         if not any(fnmatch.fnmatch(path, pat) for pat in LARGE_FILE_ALLOWLIST)
     ]
-    sizes = git_blob_sizes(size_targets, audit_head=audit_head)
+    sizes = git_blob_sizes(size_targets, mode=mode)
 
     for _status, path in active:
         base = os.path.basename(path)
@@ -652,7 +709,7 @@ def check_hygiene(
         if size is not None and size > MAX_FILE_BYTES:
             mb = size / (1024 * 1024)
             res.errors.append(
-                f"{path}: staged file is {mb:.2f} MB (limit 5.00 MB; move large binaries out of git or allowlist)"
+                f"{path}: file is {mb:.2f} MB (limit 5.00 MB; move large binaries out of git or allowlist)"
             )
 
     # 2. Shell script executable bit & bash -n syntax
@@ -662,10 +719,10 @@ def check_hygiene(
         if (p.startswith("scripts/") and p.endswith(".sh")) or p in SHELL_HOOK_PATHS
     ]
     for path in shell_paths:
-        mode = git_index_mode(path)
-        if mode is not None and mode != "100755":
-            res.errors.append(f"{path}: shell script must be executable (mode {mode}; run chmod +x {path})")
-        data = _get_blob(path, audit_head=audit_head, cache=blob_cache)
+        fmode = git_file_mode(path, mode=mode)
+        if fmode is not None and fmode != "100755":
+            res.errors.append(f"{path}: shell script must be executable (mode {fmode}; run chmod +x {path})")
+        data = _get_blob(path, mode=mode, cache=blob_cache)
         if data is not None:
             proc = subprocess.run(
                 ["bash", "-n"],
@@ -679,19 +736,19 @@ def check_hygiene(
                 res.errors.append(f"{path}: bash -n failed: {first}")
 
     # 3. Conflict markers & secrets
-    if audit_head:
+    if mode == "audit_head":
         for _status, path in active:
             if path.startswith(".githooks/"):
                 continue
-            data = _get_blob(path, audit_head=True, cache=blob_cache)
+            data = _get_blob(path, mode="audit_head", cache=blob_cache)
             if data is None or is_binary_bytes(data):
                 continue
             text = decode_text(data)
             _scan_conflicts_and_secrets_full(path, text, res)
     else:
-        added_map = collect_staged_added_lines()
+        added_map = collect_added_lines(mode, active, blob_cache)
         for path, added_lines in added_map.items():
-            data = _get_blob(path, audit_head=False, cache=blob_cache)
+            data = _get_blob(path, mode=mode, cache=blob_cache)
             if data is None or is_binary_bytes(data):
                 continue
             is_hook_self = path == ".githooks/lib/pre_commit_checks.py"
@@ -739,7 +796,7 @@ def _scan_conflicts_and_secrets_full(path: str, text: str, res: CheckResult) -> 
 def check_desktop(
     active: list[tuple[str, str]],
     *,
-    audit_head: bool,
+    mode: str,
     blob_cache: dict[str, bytes | None],
 ) -> CheckResult | None:
     src_files = [
@@ -754,7 +811,7 @@ def check_desktop(
     res = CheckResult(f"Desktop Svelte 5 lint ({len(src_files)} file{'s' if len(src_files) != 1 else ''})")
 
     for path in src_files:
-        data = _get_blob(path, audit_head=audit_head, cache=blob_cache)
+        data = _get_blob(path, mode=mode, cache=blob_cache)
         if data is None or is_binary_bytes(data):
             continue
         raw = decode_text(data)
@@ -824,19 +881,19 @@ def _parse_major_minor(ver: str) -> tuple[int, int] | None:
 def check_tauri_version_parity(
     active: list[tuple[str, str]],
     *,
-    audit_head: bool,
+    mode: str,
     blob_cache: dict[str, bytes | None],
 ) -> CheckResult | None:
     triggers = {"Cargo.lock", "package.json", "package-lock.json", "src-tauri/Cargo.toml"}
-    if not audit_head and not any(p in triggers for _s, p in active):
+    if mode != "audit_head" and not any(p in triggers for _s, p in active):
         return None
 
     t0 = time.perf_counter()
     res = CheckResult("Tauri major.minor parity (Cargo.lock vs @tauri-apps/api)")
 
-    cargo_lock = _get_blob("Cargo.lock", audit_head=audit_head, cache=blob_cache)
-    pkg_lock = _get_blob("package-lock.json", audit_head=audit_head, cache=blob_cache)
-    pkg_json = _get_blob("package.json", audit_head=audit_head, cache=blob_cache)
+    cargo_lock = _get_blob("Cargo.lock", mode=mode, cache=blob_cache)
+    pkg_lock = _get_blob("package-lock.json", mode=mode, cache=blob_cache)
+    pkg_json = _get_blob("package.json", mode=mode, cache=blob_cache)
 
     tauri_ver: str | None = None
     if cargo_lock:
@@ -887,9 +944,10 @@ def check_rust(
     active: list[tuple[str, str]],
     deleted: list[str],
     *,
-    audit_head: bool,
+    mode: str,
     blob_cache: dict[str, bytes | None],
 ) -> CheckResult | None:
+    audit_head = mode == "audit_head"
     rust_touched = [
         (s, p)
         for s, p in active
@@ -907,7 +965,7 @@ def check_rust(
     for _status, path in rs_files:
         if _is_rust_non_lib_exempt(path):
             continue
-        data = _get_blob(path, audit_head=audit_head, cache=blob_cache)
+        data = _get_blob(path, mode=mode, cache=blob_cache)
         if data is None or is_binary_bytes(data):
             continue
         code_no_str, code_with_str = strip_rust_for_lint(decode_text(data))
@@ -930,13 +988,19 @@ def check_rust(
     if audit_head or any(p.startswith(session_prefix) for _, p in rust_touched) or any(
         p.startswith(session_prefix) for p in rust_deleted
     ):
-        ls_res = run_git(["ls-files", "-z", "--", session_prefix], check=False)
-        session_entries = [
-            e.decode("utf-8", errors="replace")
-            for e in ls_res.stdout.split(b"\x00")
-            if e
-        ]
-        # In staged mode, git ls-files reflects the index directly
+        if mode == "changed" and os.path.isdir(session_prefix):
+            session_entries = [
+                f"{session_prefix}{name}"
+                for name in sorted(os.listdir(session_prefix))
+                if name not in FORBIDDEN_BASENAMES
+            ]
+        else:
+            ls_res = run_git(["ls-files", "-z", "--", session_prefix], check=False)
+            session_entries = [
+                e.decode("utf-8", errors="replace")
+                for e in ls_res.stdout.split(b"\x00")
+                if e
+            ]
         for entry in session_entries:
             rel = entry[len(session_prefix) :]
             if rel not in ALLOWED_SESSION_FILES:
@@ -953,13 +1017,16 @@ def check_rust(
         or any(p.startswith(mig_dir) or p == mig_rs for p in rust_deleted)
     )
     if mig_touched:
-        ls_mig = run_git(["ls-files", "-z", "--", mig_dir], check=False)
-        sql_files = sorted(
-            os.path.basename(e.decode("utf-8", errors="replace"))
-            for e in ls_mig.stdout.split(b"\x00")
-            if e and e.decode("utf-8", errors="replace").endswith(".sql")
-        )
-        mig_rs_data = _get_blob(mig_rs, audit_head=audit_head, cache=blob_cache)
+        if mode == "changed" and os.path.isdir(mig_dir):
+            sql_files = sorted(name for name in os.listdir(mig_dir) if name.endswith(".sql"))
+        else:
+            ls_mig = run_git(["ls-files", "-z", "--", mig_dir], check=False)
+            sql_files = sorted(
+                os.path.basename(e.decode("utf-8", errors="replace"))
+                for e in ls_mig.stdout.split(b"\x00")
+                if e and e.decode("utf-8", errors="replace").endswith(".sql")
+            )
+        mig_rs_data = _get_blob(mig_rs, mode=mode, cache=blob_cache)
         if mig_rs_data is None:
             res.errors.append(f"{mig_rs}: missing migration registry file")
         else:
@@ -1013,9 +1080,10 @@ def check_rust(
 def check_ios(
     active: list[tuple[str, str]],
     *,
-    audit_head: bool,
+    mode: str,
     blob_cache: dict[str, bytes | None],
 ) -> CheckResult | None:
+    audit_head = mode == "audit_head"
     ios_files = [p for _s, p in active if p.startswith("ios/")]
     if not ios_files:
         return None
@@ -1024,7 +1092,7 @@ def check_ios(
     res = CheckResult(f"iOS Swift standards ({len(ios_files)} file{'s' if len(ios_files) != 1 else ''})")
 
     for path in ios_files:
-        data = _get_blob(path, audit_head=audit_head, cache=blob_cache)
+        data = _get_blob(path, mode=mode, cache=blob_cache)
         if data is None or is_binary_bytes(data):
             continue
         raw = decode_text(data)
@@ -1095,22 +1163,29 @@ def check_ios(
     return res
 
 
-def _get_blob(path: str, *, audit_head: bool, cache: dict[str, bytes | None]) -> bytes | None:
+def _get_blob(path: str, *, mode: str, cache: dict[str, bytes | None]) -> bytes | None:
     if path not in cache:
-        cache[path] = git_read_blob(path, audit_head=audit_head)
+        cache[path] = git_read_blob(path, mode=mode)
     return cache[path]
 
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Cubby pre-commit checks")
-    parser.add_argument(
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
         "--audit-head",
         action="store_true",
         help="Audit all tracked files in HEAD to verify zero false positives",
     )
+    group.add_argument(
+        "--changed",
+        action="store_true",
+        help="Check all uncommitted working-tree, staged, and untracked changes against HEAD",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
+    mode = "audit_head" if args.audit_head else ("changed" if args.changed else "staged")
 
-    active, deleted = collect_files(args.audit_head)
+    active, deleted = collect_files(mode)
     if not active and not deleted:
         return 0
 
@@ -1118,11 +1193,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     results: list[CheckResult] = []
 
     for maybe in (
-        check_hygiene(active, audit_head=args.audit_head, blob_cache=blob_cache),
-        check_desktop(active, audit_head=args.audit_head, blob_cache=blob_cache),
-        check_tauri_version_parity(active, audit_head=args.audit_head, blob_cache=blob_cache),
-        check_rust(active, deleted, audit_head=args.audit_head, blob_cache=blob_cache),
-        check_ios(active, audit_head=args.audit_head, blob_cache=blob_cache),
+        check_hygiene(active, mode=mode, blob_cache=blob_cache),
+        check_desktop(active, mode=mode, blob_cache=blob_cache),
+        check_tauri_version_parity(active, mode=mode, blob_cache=blob_cache),
+        check_rust(active, deleted, mode=mode, blob_cache=blob_cache),
+        check_ios(active, mode=mode, blob_cache=blob_cache),
     ):
         if maybe is not None:
             results.append(maybe)
