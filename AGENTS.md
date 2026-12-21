@@ -11,8 +11,10 @@
 ## Verification Commands
 
 - **Desktop (Svelte 5)**: `npm run check` and `npm test`.
+- **macOS App Install**: `scripts/install-macos.sh` supports `--build-only` (sandbox-safe release build) and `--install-only` (installs built bundles into `/Applications` and `~/.local/bin` without rebuilding).
 - **Rust (`crates/`, `src-tauri/`)**: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer cargo test` (set `DEVELOPER_DIR` in macOS sandboxes so Xcode/git shims resolve without `/var/db/xcode_select_link`).
 - **iOS (`ios/`)**: `scripts/verify-ios.sh` (sets `DEVELOPER_DIR` and `/tmp` Clang/SwiftPM caches, reuses or builds `CubbyCore.xcframework`, runs mechanical Swift checks, and executes `swift test`). Pass `--ios-sim` or `--all` to also compile iOS Simulator targets and typecheck `CubbyAppMain.swift` / `CubbyAppSmokeUITests.swift`; pass `--rebuild-xcframework` when `crates/cubby-ffi` changes.
+- **Git hooks**: Versioned in `.githooks/` (`pre-commit`, `pre-push`); enable via `scripts/setup-hooks.sh` (bypass with `CUBBY_SKIP_HOOKS=1`).
 
 ## Coding & Testing Standards
 

@@ -21,6 +21,8 @@ Options:
   --wifi                    Allow installing over Wi-Fi if no USB-connected iPhone is found
   --with-share-extension    Include CubbyShareExtension & App Groups (requires a paid Apple Developer account)
   --no-share-extension      Build CubbyApp without Share Extension / App Groups (default, for free Apple IDs)
+  --refresh-profile         Clear cached provisioning profile for this app before building to mint a fresh 7-day profile (default in free Personal Team mode)
+  --no-refresh-profile      Reuse the cached provisioning profile (useful when offline)
   --debug                   Build Debug configuration (default)
   --release                 Build Release configuration
   --rebuild-rust            Force rebuilding ios/Frameworks/CubbyCore.xcframework before Xcode build
@@ -37,6 +39,7 @@ BUNDLE_ID_EXPLICIT=0
 DEVICE_FILTER=""
 ALLOW_WIFI=0
 WITH_SHARE_EXTENSION=0
+REFRESH_PROFILE="auto"
 CONFIGURATION="Debug"
 RUST_MODE="auto"
 LAUNCH_AFTER_INSTALL=1
@@ -82,6 +85,14 @@ while [[ $# -gt 0 ]]; do
       WITH_SHARE_EXTENSION=0
       shift
       ;;
+    --refresh-profile)
+      REFRESH_PROFILE=1
+      shift
+      ;;
+    --no-refresh-profile)
+      REFRESH_PROFILE=0
+      shift
+      ;;
     --debug)
       CONFIGURATION="Debug"
       shift
@@ -118,6 +129,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$REFRESH_PROFILE" == "auto" ]]; then
+  if [[ "$WITH_SHARE_EXTENSION" -eq 0 ]]; then
+    REFRESH_PROFILE=1
+  else
+    REFRESH_PROFILE=0
+  fi
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 IOS_DIR="${REPO_ROOT}/ios"
@@ -150,7 +169,41 @@ if [[ ! -d "$SOURCE_PROJECT" ]]; then
 fi
 
 TMP_DIR="$(mktemp -d "/tmp/cubby-ios-install.XXXXXX")"
+STASH_MANIFEST="${TMP_DIR}/stashed-profiles/manifest.json"
+STASH_RESTORE_NEEDED=0
+
+restore_stashed_profiles() {
+  if [[ ! -f "$STASH_MANIFEST" ]]; then
+    return 0
+  fi
+  python3 - "$STASH_MANIFEST" <<'PY' || true
+import json
+import os
+import shutil
+import sys
+
+manifest_path = sys.argv[1]
+with open(manifest_path, "r", encoding="utf-8") as f:
+    entries = json.load(f)
+
+restored = 0
+for entry in entries:
+    orig = entry.get("orig", "")
+    stash = entry.get("stash", "")
+    if orig and stash and os.path.exists(stash) and not os.path.exists(orig):
+        os.makedirs(os.path.dirname(orig), exist_ok=True)
+        shutil.move(stash, orig)
+        restored += 1
+
+if restored:
+    sys.stderr.write(f"==> Restored {restored} stashed provisioning profile(s) after build failure.\n")
+PY
+}
+
 cleanup() {
+  if [[ "${STASH_RESTORE_NEEDED:-0}" -eq 1 ]]; then
+    restore_stashed_profiles
+  fi
   rm -rf "$TMP_DIR"
   if [[ -d "$TEMP_PROJECT" ]]; then
     rm -rf "$TEMP_PROJECT"
@@ -492,13 +545,106 @@ elif [[ "$BUNDLE_ID_EXPLICIT" -eq 1 ]]; then
   exit 1
 fi
 
+if [[ "$REFRESH_PROFILE" -eq 1 ]]; then
+  echo "==> Clearing cached provisioning profile(s) for ${TEAM_ID}.${BUNDLE_ID} so Xcode fetches a fresh profile..."
+  mkdir -p "${TMP_DIR}/stashed-profiles"
+  python3 - "$TEAM_ID" "$BUNDLE_ID" "${TMP_DIR}/stashed-profiles" "$STASH_MANIFEST" <<'PY'
+import glob
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+
+team_id, bundle_id, stash_dir, manifest_path = sys.argv[1:5]
+target_app_id = f"{team_id}.{bundle_id}"
+profile_dirs = [
+    os.path.expanduser("~/Library/Developer/Xcode/UserData/Provisioning Profiles"),
+    os.path.expanduser("~/Library/MobileDevice/Provisioning Profiles"),
+]
+
+stashed = []
+seen = set()
+idx = 0
+for pdir in profile_dirs:
+    for path in sorted(glob.glob(os.path.join(pdir, "*.mobileprovision"))):
+        real_path = os.path.realpath(path)
+        if real_path in seen:
+            continue
+        try:
+            xml_bytes = subprocess.check_output(
+                ["security", "cms", "-D", "-i", path],
+                stderr=subprocess.DEVNULL,
+            )
+            plist = plistlib.loads(xml_bytes)
+            teams = [str(t).strip() for t in (plist.get("TeamIdentifier") or [])]
+            app_id = str((plist.get("Entitlements") or {}).get("application-identifier", ""))
+            if team_id in teams and app_id == target_app_id:
+                idx += 1
+                stash_path = os.path.join(stash_dir, f"{idx}.mobileprovision")
+                shutil.move(path, stash_path)
+                stashed.append({"orig": path, "stash": stash_path})
+                seen.add(real_path)
+        except Exception:
+            continue
+
+if stashed:
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(stashed, f)
+    print(f"    Cleared {len(stashed)} cached profile(s) (will auto-restore if build fails).")
+else:
+    print("    No cached profile found; Xcode will generate a fresh one.")
+PY
+  STASH_RESTORE_NEEDED=1
+fi
+
 echo "==> Building CubbyApp (${CONFIGURATION}) for ${DESTINATION}..."
 "$XCODEBUILD" "${XCODEBUILD_ARGS[@]}" build
+STASH_RESTORE_NEEDED=0
 
 APP_BUNDLE_PATH="${DERIVED_DATA_DIR}/Build/Products/${CONFIGURATION}-iphoneos/CubbyApp.app"
 if [[ ! -d "$APP_BUNDLE_PATH" ]]; then
   echo "error: expected built app not found at ${APP_BUNDLE_PATH}" >&2
   exit 1
+fi
+
+PROFILE_EXPIRY=""
+EMBEDDED_PROFILE="${APP_BUNDLE_PATH}/embedded.mobileprovision"
+if [[ -f "$EMBEDDED_PROFILE" ]]; then
+  PROFILE_EXPIRY="$(
+    python3 - "$EMBEDDED_PROFILE" <<'PY' || true
+import datetime
+import plistlib
+import subprocess
+import sys
+
+path = sys.argv[1]
+xml_bytes = subprocess.check_output(
+    ["security", "cms", "-D", "-i", path],
+    stderr=subprocess.DEVNULL,
+)
+plist = plistlib.loads(xml_bytes)
+exp = plist.get("ExpirationDate")
+if isinstance(exp, datetime.datetime):
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=datetime.timezone.utc)
+    local_exp = exp.astimezone()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    total_seconds = (exp - now).total_seconds()
+    if total_seconds < 0:
+        rel = "EXPIRED"
+    else:
+        total_hours = int(total_seconds // 3600)
+        if total_hours >= 24:
+            days, rem_hours = divmod(total_hours, 24)
+            rel = f"{days}d {rem_hours}h remaining"
+        else:
+            rem_mins = int((total_seconds % 3600) // 60)
+            rel = f"{total_hours}h {rem_mins}m remaining"
+    print(f"{local_exp.strftime('%Y-%m-%d %H:%M %Z')} ({rel})")
+PY
+  )"
 fi
 
 if [[ "$BUILD_ONLY" -eq 1 ]]; then
@@ -532,6 +678,9 @@ echo "Done!"
 echo "  Device:     ${DEVICE_NAME} (${DEVICE_MODEL}, iOS ${DEVICE_OS})"
 echo "  Bundle ID:  ${BUNDLE_ID}"
 echo "  Team ID:    ${TEAM_ID}"
+if [[ -n "$PROFILE_EXPIRY" ]]; then
+  echo "  Expires:    ${PROFILE_EXPIRY}"
+fi
 if [[ "$WITH_SHARE_EXTENSION" -eq 0 ]]; then
   echo "  Mode:       Personal Apple ID (without Share Extension; refresh every 7 days)"
 else

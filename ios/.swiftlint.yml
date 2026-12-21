@@ -1,0 +1,127 @@
+# Tight, high-signal SwiftLint configuration aligned with docs/standards/ios.md.
+# Uses `only_rules` so SwiftLint upgrades never introduce surprise stylistic churn.
+# Verified at 0 violations across ios/{Sources,Apps,Tests}.
+
+included:
+  - Sources
+  - Apps
+  - Tests
+
+excluded:
+  - Packages
+  - Frameworks
+  - .build
+  - .swiftpm
+
+only_rules:
+  # Safety, correctness & crash prevention
+  - force_cast
+  - force_try
+  - unowned_variable_capture
+  - weak_delegate
+  - class_delegate_protocol
+  - duplicate_conditions
+  - duplicate_enum_cases
+  - duplicated_key_in_dictionary_literal
+  - duplicate_imports
+  - identical_operands
+  - notification_center_detachment
+  - nsobject_prefer_isequal
+  - overridden_super_call
+  - prohibited_super_call
+  - self_in_property_initialization
+  - invalid_swiftlint_command
+  - superfluous_disable_command
+  - compiler_protocol_init
+  - dynamic_inline
+  - fatal_error_message
+  - no_fallthrough_only
+  - discouraged_assert
+  - unavailable_condition
+
+  # Dead code & redundant syntax
+  - unused_control_flow_label
+  - unused_setter_value
+  - unused_optional_binding
+  - unused_closure_parameter
+  - unused_enumerated
+  - redundant_discardable_let
+  - redundant_objc_attribute
+  - redundant_set_access_control
+  - redundant_string_enum_value
+  - unneeded_break_in_switch
+  - unneeded_override
+  - unneeded_synthesized_initializer
+  - unneeded_parentheses_in_closure_argument
+  - void_return
+  - private_over_fileprivate
+  - orphaned_doc_comment
+
+  # Modern Swift performance & API idioms
+  - legacy_cggeometry_functions
+  - legacy_constant
+  - legacy_constructor
+  - legacy_hashing
+  - legacy_nsgeometry_functions
+  - empty_count
+  - empty_string
+  - non_optional_string_data_conversion
+  - contains_over_first_not_nil
+  - first_where
+  - last_where
+  - sorted_first_last
+  - flatmap_over_map_reduce
+  - reduce_boolean
+  - reduce_into
+  - toggle_bool
+  - shorthand_operator
+  - yoda_condition
+
+  # Cubby-specific standards (docs/standards/ios.md)
+  - custom_rules
+
+custom_rules:
+  cubby_no_observable_object:
+    name: "Use @Observable instead of ObservableObject/@Published"
+    included: "(?:^|/)(?:Sources|Apps)/.*\\.swift$"
+    regex: "\\bObservableObject\\b|@Published\\b"
+    match_kinds:
+      - identifier
+      - typeidentifier
+      - attribute.builtin
+    message: "Use @Observable instead of ObservableObject/@Published (docs/standards/ios.md)."
+    severity: error
+
+  cubby_no_unchecked_sendable:
+    name: "Avoid ad-hoc @unchecked Sendable"
+    included: "(?:^|/)(?:Sources|Apps)/.*\\.swift$"
+    regex: "@unchecked\\s+Sendable\\b"
+    message: "Avoid ad-hoc @unchecked Sendable in ios/Sources or ios/Apps (docs/standards/ios.md)."
+    severity: error
+
+  cubby_no_print:
+    name: "Use os.Logger instead of print()"
+    included: "(?:^|/)(?:Sources|Apps)/.*\\.swift$"
+    regex: "\\bprint\\s*\\("
+    match_kinds:
+      - identifier
+    message: "Use os.Logger with privacy annotations instead of print() (docs/standards/ios.md)."
+    severity: error
+
+  cubby_no_adapter_downcast:
+    name: "Never downcast a port protocol to a concrete adapter"
+    included: "(?:^|/)(?:Sources|Apps)/.*\\.swift$"
+    regex: "\\b(?:is|as\\?|as!)\\s+(?:URLSessionGeminiTransport|WebKitA4PdfRenderer|SecurityKeychainStore|RustDirectPrinterTransport|AVAudioPlaybackAdapter|NWPeerDiscoveryAdapter)\\b"
+    message: "Extend the port protocol instead of downcasting to a concrete production adapter (docs/standards/ios.md)."
+    severity: error
+
+  cubby_no_xctest_in_swift_tests:
+    name: "Use Swift Testing in ios/Tests/"
+    included: "(?:^|/)Tests/.*\\.swift$"
+    regex: "\\bimport\\s+XCTest\\b|\\bXCTestCase\\b"
+    match_kinds:
+      - keyword
+      - identifier
+      - typeidentifier
+    message: "Use Swift Testing (@Test/#expect) in ios/Tests/; reserve XCTest for UI tests."
+    severity: error

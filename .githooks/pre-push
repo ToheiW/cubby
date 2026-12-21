@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# Cubby pre-push hook: path-scoped verification for heavier checks before pushing.
+# Skip in emergencies with: CUBBY_SKIP_HOOKS=1 git push ... (or git push --no-verify)
+# Dry-run on a commit range: .githooks/pre-push --range HEAD~1..HEAD
+set -euo pipefail
+
+if [[ "${CUBBY_SKIP_HOOKS:-0}" == "1" ]]; then
+  exit 0
+fi
+
+if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+fi
+if [[ "${DEVELOPER_DIR:-}" == /Applications/Xcode* && "${SDKROOT:-}" == /Library/Developer/CommandLineTools* ]]; then
+  unset SDKROOT
+fi
+
+# Ensure Homebrew & Cargo bins are on PATH (GUI git clients often have minimal PATH)
+for _bin_dir in /usr/local/homebrew/bin /opt/homebrew/bin "$HOME/.cargo/bin"; do
+  if [[ -d "$_bin_dir" && ":$PATH:" != *":$_bin_dir:"* ]]; then
+    export PATH="$_bin_dir:$PATH"
+  fi
+done
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+RANGE_ARG=""
+
+if [[ "${1:-}" == "--range" ]]; then
+  RANGE_ARG="${2:?missing value for --range}"
+fi
+
+CHANGED_FILES=""
+
+append_files() {
+  local new_files="$1"
+  if [[ -n "$new_files" ]]; then
+    if [[ -n "$CHANGED_FILES" ]]; then
+      CHANGED_FILES="${CHANGED_FILES}"$'\n'"${new_files}"
+    else
+      CHANGED_FILES="$new_files"
+    fi
+  fi
+}
+
+if [[ -n "$RANGE_ARG" ]]; then
+  append_files "$(git diff --name-only "$RANGE_ARG")"
+else
+  # Standard git pre-push stdin: <local_ref> <local_sha> <remote_ref> <remote_sha>
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    [[ -z "${local_ref:-}" ]] && continue
+    # Skip branch deletions
+    if [[ "$local_sha" == "$ZERO_SHA" ]]; then
+      continue
+    fi
+    if [[ "$remote_sha" == "$ZERO_SHA" ]]; then
+      # New remote branch: diff against commits already reachable from any remote ref
+      new_commits="$(git rev-list "$local_sha" --not --remotes 2>/dev/null || true)"
+      if [[ -z "$new_commits" ]]; then
+        continue
+      fi
+      # List files touched across those new commits
+      append_files "$(git diff-tree --no-commit-id --name-only -r --root $new_commits 2>/dev/null || true)"
+    else
+      append_files "$(git diff --name-only "${remote_sha}..${local_sha}")"
+    fi
+  done
+fi
+
+# Deduplicate changed file paths
+CHANGED_FILES="$(printf '%s\n' "$CHANGED_FILES" | sed '/^$/d' | sort -u)"
+
+if [[ -z "$CHANGED_FILES" ]]; then
+  exit 0
+fi
+
+TOUCHED_DESKTOP=0
+TOUCHED_RUST=0
+TOUCHED_CORE=0
+TOUCHED_BINDINGS=0
+TOUCHED_IOS=0
+
+while IFS= read -r f; do
+  case "$f" in
+    src/lib/bindings.ts)
+      TOUCHED_DESKTOP=1
+      TOUCHED_BINDINGS=1
+      ;;
+    src/*|package.json|package-lock.json|tsconfig.json|vite.config.*|svelte.config.*)
+      TOUCHED_DESKTOP=1
+      ;;
+    crates/cubby-core/src/session/*)
+      TOUCHED_RUST=1
+      TOUCHED_CORE=1
+      TOUCHED_BINDINGS=1
+      ;;
+    crates/cubby-core/*)
+      TOUCHED_RUST=1
+      TOUCHED_CORE=1
+      ;;
+    src-tauri/*)
+      TOUCHED_RUST=1
+      TOUCHED_BINDINGS=1
+      ;;
+    crates/*|Cargo.toml|Cargo.lock)
+      TOUCHED_RUST=1
+      ;;
+    ios/*)
+      TOUCHED_IOS=1
+      ;;
+  esac
+done <<< "$CHANGED_FILES"
+
+if [[ "$TOUCHED_DESKTOP" -eq 0 && "$TOUCHED_RUST" -eq 0 && "$TOUCHED_IOS" -eq 0 ]]; then
+  exit 0
+fi
+
+START_S="$(python3 -c 'import time; print(f"{time.time():.2f}")')"
+echo "cubby pre-push:"
+
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "  [NOTE] Working tree has uncommitted changes; pre-push checks run against the working tree."
+fi
+
+run_step() {
+  local label="$1"
+  shift
+  local t0 t1 dt
+  t0="$(python3 -c 'import time; print(time.time())')"
+  if "$@"; then
+    t1="$(python3 -c 'import time; print(time.time())')"
+    dt="$(python3 -c "print(f'{$t1 - $t0:.1f}s')")"
+    echo "  [PASS] $label ($dt)"
+  else
+    t1="$(python3 -c 'import time; print(time.time())')"
+    dt="$(python3 -c "print(f'{$t1 - $t0:.1f}s')")"
+    echo "  [FAIL] $label ($dt)" >&2
+    return 1
+  fi
+}
+
+FAILED=0
+
+if [[ "$TOUCHED_DESKTOP" -eq 1 ]]; then
+  if command -v npm >/dev/null 2>&1; then
+    run_step "Desktop typecheck (npm run check)" npm run --silent check || FAILED=1
+  else
+    echo "  [SKIP] npm not found; skipping npm run check"
+  fi
+fi
+
+if [[ "$TOUCHED_CORE" -eq 1 ]]; then
+  run_step "Vault sync schema invariants (cubby-core)" \
+    cargo test -p cubby-core --lib --quiet -- \
+      every_vault_table_has_exactly_one_sync_classification \
+      sync_schema_matches_migrated_vault \
+      sync_triggers_cover_every_domain_table \
+      is_virgin_empty_covers_every_domain_table || FAILED=1
+fi
+
+if [[ "$TOUCHED_BINDINGS" -eq 1 ]]; then
+  run_step "Specta TS bindings parity (typescript_bindings_are_up_to_date)" \
+    cargo test --manifest-path src-tauri/Cargo.toml --lib typescript_bindings_are_up_to_date --quiet || FAILED=1
+fi
+
+if [[ "$TOUCHED_RUST" -eq 1 ]]; then
+  run_step "Rust workspace compile check (cargo check --workspace --tests)" \
+    cargo check --workspace --tests --quiet || FAILED=1
+fi
+
+if [[ "$TOUCHED_IOS" -eq 1 ]]; then
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    run_step "iOS mechanical Swift lint (scripts/verify-ios.sh --lint-only)" \
+      "$REPO_ROOT/scripts/verify-ios.sh" --lint-only || FAILED=1
+
+    # Only run swift build if CubbyCore.xcframework already exists in this checkout,
+    # avoiding an unexpected multi-minute 3-slice Rust cross-compile during git push.
+    if [[ -d "$REPO_ROOT/ios/Frameworks/CubbyCore.xcframework" \
+      && -f "$REPO_ROOT/ios/Packages/CubbyCoreFFI/Sources/CubbyCoreFFI/CubbyCoreFFI.swift" ]]; then
+      CACHE_ROOT="/tmp/cubby-ios-cache"
+      mkdir -p "$CACHE_ROOT/clang" "$CACHE_ROOT/swift" "$CACHE_ROOT/swiftpm" "$CACHE_ROOT/pkg-cache" "$CACHE_ROOT/pkg-config" "$CACHE_ROOT/pkg-security"
+      run_ios_build() {
+        local log_file
+        log_file="$(mktemp "${TMPDIR:-/tmp}/cubby-prepush-ios-build.XXXXXX")"
+        if TMPDIR="/tmp" \
+          CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$CACHE_ROOT/clang}" \
+          SWIFT_MODULECACHE_PATH="${SWIFT_MODULECACHE_PATH:-$CACHE_ROOT/swift}" \
+          SWIFTPM_MODULECACHE_OVERRIDE="${SWIFTPM_MODULECACHE_OVERRIDE:-$CACHE_ROOT/swiftpm}" \
+          swift build --package-path ios --build-tests --disable-sandbox \
+            --cache-path "$CACHE_ROOT/pkg-cache" \
+            --config-path "$CACHE_ROOT/pkg-config" \
+            --security-path "$CACHE_ROOT/pkg-security" \
+            --scratch-path "$CACHE_ROOT/build-host" >"$log_file" 2>&1; then
+          rm -f "$log_file"
+          return 0
+        else
+          local status=$?
+          cat "$log_file" >&2
+          rm -f "$log_file"
+          return "$status"
+        fi
+      }
+      run_step "iOS Swift 6 compile check (swift build --build-tests)" run_ios_build || FAILED=1
+    else
+      echo "  [SKIP] iOS Swift compile check (CubbyCore.xcframework not built; run scripts/verify-ios.sh manually)"
+    fi
+  else
+    echo "  [SKIP] iOS verification requires macOS"
+  fi
+fi
+
+END_S="$(python3 -c 'import time; print(f"{time.time():.2f}")')"
+TOTAL_S="$(python3 -c "print(f'{$END_S - $START_S:.1f}s')")"
+
+if [[ "$FAILED" -ne 0 ]]; then
+  echo "cubby pre-push FAILED (${TOTAL_S}). Bypass only when intentional: CUBBY_SKIP_HOOKS=1 git push" >&2
+  exit 1
+fi
+
+echo "cubby pre-push passed (${TOTAL_S})"

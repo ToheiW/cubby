@@ -7,6 +7,15 @@ cd "$REPO_ROOT"
 if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer" ]]; then
   export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 fi
+if [[ "${DEVELOPER_DIR:-}" == /Applications/Xcode* && "${SDKROOT:-}" == /Library/Developer/CommandLineTools* ]]; then
+  unset SDKROOT
+fi
+
+for _bin_dir in /usr/local/homebrew/bin /opt/homebrew/bin; do
+  if [[ -d "$_bin_dir" && ":$PATH:" != *":$_bin_dir:"* ]]; then
+    export PATH="$_bin_dir:$PATH"
+  fi
+done
 
 FILTER=""
 RUN_TESTS=true
@@ -138,9 +147,29 @@ run_lint() {
     failed=1
   fi
 
-  if rg -n 'import\s+(CubbyCoreFFI|CubbyCoreFFIInternal|CubbyClient|CubbySync|CubbyGemini|CubbyAppCore|CubbyFaceCoreML|CoreML)' \
-    ios/Sources/CubbyShareExtensionCore ios/Apps/CubbyShareExtension; then
-    echo "ERROR: CubbyShareExtension must stay pure Swift with zero CubbyCore or CoreML linkage." >&2
+  if rg -n 'import\s+(CubbyCoreFFI|CubbyCoreFFIInternal|CubbyClient|CubbySync|CubbyGemini|CubbyAppCore|CubbyFaceCoreML|CoreML|Security)\b' \
+    ios/Sources/CubbyShareExtensionCore ios/Sources/CubbyShareStaging ios/Apps/CubbyShareExtension; then
+    echo "ERROR: CubbyShareExtension/CubbyShareStaging must stay pure Swift with zero CubbyCore, CoreML, or Security linkage." >&2
+    failed=1
+  fi
+
+  if rg -n '\bData\(\s*contentsOf:' ios/Sources/CubbyShareExtensionCore ios/Apps/CubbyShareExtension; then
+    echo "ERROR: Avoid Data(contentsOf:) in CubbyShareExtension (120 MB memory cap)." >&2
+    failed=1
+  fi
+
+  if rg -n '\bimport\s+XCTest\b|\bXCTestCase\b' ios/Tests; then
+    echo "ERROR: Use Swift Testing (@Test/#expect) in ios/Tests/; reserve XCTest for UI tests." >&2
+    failed=1
+  fi
+
+  if rg -n 'NSAllowsArbitraryLoads' ios -g '*.plist'; then
+    echo "ERROR: NSAllowsArbitraryLoads is forbidden in iOS plists." >&2
+    failed=1
+  fi
+
+  if rg -n '\bkSecAttrAccessGroup\b' ios/Sources | rg -v ':[0-9]+:[[:space:]]*//'; then
+    echo "ERROR: Omit kSecAttrAccessGroup in ios/Sources so Keychain secrets stay unshared with CubbyShareExtension." >&2
     failed=1
   fi
 
@@ -148,6 +177,32 @@ run_lint() {
     ios/Sources ios/Apps; then
     echo "ERROR: Never downcast a port protocol to a concrete production adapter in ios/Sources or ios/Apps; extend the port seam instead." >&2
     failed=1
+  fi
+
+  if rg -n 'SWIFT_VERSION\s*=\s*[^;]+;' ios/Cubby.xcodeproj/project.pbxproj | rg -v 'SWIFT_VERSION\s*=\s*6\.0;'; then
+    echo "ERROR: All targets in ios/Cubby.xcodeproj/project.pbxproj must stay on SWIFT_VERSION = 6.0." >&2
+    failed=1
+  fi
+
+  if rg -n 'SWIFT_DEFAULT_ACTOR_ISOLATION\s*=\s*[^;]+;' ios/Cubby.xcodeproj/project.pbxproj | rg -v 'SWIFT_DEFAULT_ACTOR_ISOLATION\s*=\s*MainActor;'; then
+    echo "ERROR: All targets in ios/Cubby.xcodeproj/project.pbxproj must stay on SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor." >&2
+    failed=1
+  fi
+
+  if rg -n 'SWIFT_APPROACHABLE_CONCURRENCY\s*=\s*[^;]+;' ios/Cubby.xcodeproj/project.pbxproj | rg -v 'SWIFT_APPROACHABLE_CONCURRENCY\s*=\s*YES;'; then
+    echo "ERROR: All targets in ios/Cubby.xcodeproj/project.pbxproj must stay on SWIFT_APPROACHABLE_CONCURRENCY = YES." >&2
+    failed=1
+  fi
+
+  if [[ -f "$REPO_ROOT/ios/.swiftlint.yml" ]]; then
+    if command -v swiftlint >/dev/null 2>&1; then
+      if ! (cd "$REPO_ROOT/ios" && swiftlint lint --config "$REPO_ROOT/ios/.swiftlint.yml" --strict --quiet --no-cache); then
+        echo "ERROR: SwiftLint failed (config: ios/.swiftlint.yml)." >&2
+        failed=1
+      fi
+    else
+      echo "    (swiftlint not found on PATH; skipping SwiftLint)"
+    fi
   fi
 
   if [[ "$failed" -ne 0 ]]; then

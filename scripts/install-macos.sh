@@ -17,6 +17,8 @@ Options:
   --cubby-only                Build and install only Cubby.app + lesson-vault-mcp
   --print-app-only            Build and install only Cubby Print.app + cubby-print symlink
   --mcp-only                  Rebuild and update only lesson-vault-mcp inside an existing Cubby.app
+  --build-only                Build and verify release bundles/binaries without installing
+  --install-only              Install previously built release bundles/binaries without rebuilding
   --applications-dir <dir>    Install .app bundles into <dir> (default: /Applications)
   --bin-dir <dir>             Create CLI symlinks in <dir> (default: ~/.local/bin)
   --offline                   Pass --offline to Cargo/Tauri builds (use cached crates only)
@@ -33,6 +35,8 @@ RAW_APPLICATIONS_DIR="/Applications"
 RAW_BIN_DIR="${HOME}/.local/bin"
 OFFLINE=0
 SKIP_SIGN=0
+BUILD_ONLY=0
+INSTALL_ONLY=0
 
 set_mode() {
   local next_mode="$1"
@@ -108,6 +112,14 @@ while [[ $# -gt 0 ]]; do
       LAUNCH_AFTER_INSTALL=0
       shift
       ;;
+    --build-only)
+      BUILD_ONLY=1
+      shift
+      ;;
+    --install-only)
+      INSTALL_ONLY=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -119,6 +131,12 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$BUILD_ONLY" -eq 1 && "$INSTALL_ONLY" -eq 1 ]]; then
+  echo "error: cannot combine --build-only with --install-only." >&2
+  usage >&2
+  exit 1
+fi
 
 INSTALL_CUBBY=1
 INSTALL_MCP=1
@@ -213,7 +231,7 @@ LOCAL_MCP_LINK="${LOCAL_BIN_DIR}/${MCP_BIN_NAME}"
 LOCAL_PRINT_LINK="${LOCAL_BIN_DIR}/${PRINT_CLI_NAME}"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-if [[ "$MODE" == "mcp-only" && ! -d "$DEST_MACOS_DIR" ]]; then
+if [[ "$MODE" == "mcp-only" && "$BUILD_ONLY" -eq 0 && ! -d "$DEST_MACOS_DIR" ]]; then
   echo "error: ${DEST} is not installed (missing ${DEST_MACOS_DIR}). Run scripts/install-macos.sh (or --cubby-only) first." >&2
   exit 1
 fi
@@ -407,53 +425,63 @@ sign_and_register_app() {
 cd "$REPO_ROOT"
 
 if [[ "$INSTALL_CUBBY" -eq 1 ]]; then
-  echo "==> Building ${APP_NAME}.app (release bundle, skipping DMG)..."
-  if [[ "$OFFLINE" -eq 1 ]]; then
-    npx tauri build --bundles app --ignore-version-mismatches --skip-stapling -- --offline
-  else
-    npx tauri build --bundles app --ignore-version-mismatches
+  if [[ "$INSTALL_ONLY" -eq 0 ]]; then
+    echo "==> Building ${APP_NAME}.app (release bundle, skipping DMG)..."
+    if [[ "$OFFLINE" -eq 1 ]]; then
+      npx tauri build --bundles app --ignore-version-mismatches --skip-stapling -- --offline
+    else
+      npx tauri build --bundles app --ignore-version-mismatches
+    fi
   fi
 
   if [[ ! -d "$BUNDLE_SRC" ]]; then
-    echo "error: expected app bundle not found at $BUNDLE_SRC" >&2
+    echo "error: expected app bundle not found at $BUNDLE_SRC (run with --build-only or without --install-only first)" >&2
     exit 1
   fi
 
   echo "==> Verifying ${APP_NAME}.app Info.plist (local network & Bonjour metadata)..."
   validate_cubby_plist "${BUNDLE_SRC}/Contents/Info.plist"
 
-  echo "==> Building ${FACE_WORKER_BIN_NAME} (release Swift CoreML worker)..."
-  FACE_WORKER_SRC="$("${REPO_ROOT}/scripts/build-face-worker.sh" --release)"
+  if [[ "$INSTALL_ONLY" -eq 0 ]]; then
+    echo "==> Building ${FACE_WORKER_BIN_NAME} (release Swift CoreML worker)..."
+    FACE_WORKER_SRC="$("${REPO_ROOT}/scripts/build-face-worker.sh" --release)"
+  else
+    FACE_WORKER_SRC="${REPO_ROOT}/ios/.build/release/${FACE_WORKER_BIN_NAME}"
+  fi
   if [[ ! -x "$FACE_WORKER_SRC" ]]; then
-    echo "error: expected face worker binary not found at ${FACE_WORKER_SRC}" >&2
+    echo "error: expected face worker binary not found at ${FACE_WORKER_SRC} (run with --build-only or without --install-only first)" >&2
     exit 1
   fi
 fi
 
 if [[ "$INSTALL_MCP" -eq 1 ]]; then
-  echo "==> Building ${MCP_BIN_NAME} (release binary)..."
-  if [[ "$OFFLINE" -eq 1 ]]; then
-    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release --offline -p lesson-vault --bin "$MCP_BIN_NAME"
-  else
-    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release -p lesson-vault --bin "$MCP_BIN_NAME"
+  if [[ "$INSTALL_ONLY" -eq 0 ]]; then
+    echo "==> Building ${MCP_BIN_NAME} (release binary)..."
+    if [[ "$OFFLINE" -eq 1 ]]; then
+      cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release --offline -p lesson-vault --bin "$MCP_BIN_NAME"
+    else
+      cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release -p lesson-vault --bin "$MCP_BIN_NAME"
+    fi
   fi
 
   if [[ ! -x "$MCP_SRC" ]]; then
-    echo "error: expected MCP binary not found at $MCP_SRC" >&2
+    echo "error: expected MCP binary not found at $MCP_SRC (run with --build-only or without --install-only first)" >&2
     exit 1
   fi
 fi
 
 if [[ "$INSTALL_PRINT_APP" -eq 1 ]]; then
-  echo "==> Building ${PRINT_APP_NAME} (${PRINT_BIN_NAME} release binary)..."
-  if [[ "$OFFLINE" -eq 1 ]]; then
-    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release --offline -p cubby-print-app --bin "$PRINT_BIN_NAME"
-  else
-    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release -p cubby-print-app --bin "$PRINT_BIN_NAME"
+  if [[ "$INSTALL_ONLY" -eq 0 ]]; then
+    echo "==> Building ${PRINT_APP_NAME} (${PRINT_BIN_NAME} release binary)..."
+    if [[ "$OFFLINE" -eq 1 ]]; then
+      cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release --offline -p cubby-print-app --bin "$PRINT_BIN_NAME"
+    else
+      cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release -p cubby-print-app --bin "$PRINT_BIN_NAME"
+    fi
   fi
 
   if [[ ! -x "$PRINT_BIN_SRC" ]]; then
-    echo "error: expected print app binary not found at $PRINT_BIN_SRC" >&2
+    echo "error: expected print app binary not found at $PRINT_BIN_SRC (run with --build-only or without --install-only first)" >&2
     exit 1
   fi
 
@@ -523,6 +551,22 @@ EOF
 
   echo "==> Verifying ${PRINT_APP_NAME}.app Info.plist..."
   plutil -lint "${PRINT_STAGE_APP}/Contents/Info.plist" >/dev/null
+fi
+
+if [[ "$BUILD_ONLY" -eq 1 ]]; then
+  echo ""
+  echo "Build complete (--build-only; skipped installation)."
+  if [[ "$INSTALL_CUBBY" -eq 1 ]]; then
+    echo "  Cubby bundle:   ${BUNDLE_SRC}"
+    echo "  Face worker:    ${FACE_WORKER_SRC}"
+  fi
+  if [[ "$INSTALL_MCP" -eq 1 ]]; then
+    echo "  MCP binary:     ${MCP_SRC}"
+  fi
+  if [[ "$INSTALL_PRINT_APP" -eq 1 ]]; then
+    echo "  Print binary:   ${PRINT_BIN_SRC}"
+  fi
+  exit 0
 fi
 
 ensure_dir "$APPLICATIONS_DIR"

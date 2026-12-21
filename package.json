@@ -13,12 +13,13 @@
     "tauri": "tauri",
     "install:mac": "bash scripts/install-macos.sh",
     "install:ios": "bash scripts/install-ios.sh",
+    "refresh:ios": "bash scripts/refresh-ios-key.sh",
     "install:cubby": "bash scripts/install-macos.sh --cubby-only",
     "install:print": "bash scripts/install-macos.sh --print-app-only",
     "install:mcp": "bash scripts/install-macos.sh --mcp-only"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/api": "~2.12.0",
     "@tauri-apps/plugin-dialog": "^2.2.1",
     "@tauri-apps/plugin-opener": "^2.2.6",
     "@tiptap/core": "^3.35.1",

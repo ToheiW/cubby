@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Cubby pre-commit hook: fast, path-scoped, index-only checks.
+# Skip in emergencies with: CUBBY_SKIP_HOOKS=1 git commit ... (or git commit --no-verify)
+set -euo pipefail
+
+if [[ "${CUBBY_SKIP_HOOKS:-0}" == "1" ]]; then
+  exit 0
+fi
+
+if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+fi
+
+# Ensure Homebrew & Cargo bins are on PATH (GUI git clients often have minimal PATH)
+for _bin_dir in /usr/local/homebrew/bin /opt/homebrew/bin "$HOME/.cargo/bin"; do
+  if [[ -d "$_bin_dir" && ":$PATH:" != *":$_bin_dir:"* ]]; then
+    export PATH="$_bin_dir:$PATH"
+  fi
+done
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+# Fast exit if nothing is staged
+if git diff --cached --quiet --ignore-submodules --; then
+  exit 0
+fi
+
+START_NS="$(python3 -c 'import time; print(int(time.time()*1000))' 2>/dev/null || echo 0)"
+echo "cubby pre-commit:"
+
+FAILED=0
+
+# 1. Unified fast staged-index checks (hygiene, Desktop, Tauri parity, Rust, iOS)
+if ! python3 "$REPO_ROOT/.githooks/lib/pre_commit_checks.py"; then
+  FAILED=1
+fi
+
+# 2. Gather staged .rs and iOS .swift paths once (handles spaces/Unicode via -z)
+STAGED_RS=()
+STAGED_SWIFT=()
+while IFS= read -r -d '' status && IFS= read -r -d '' path; do
+  case "$status" in
+    R*|C*)
+      IFS= read -r -d '' new_path || true
+      path="$new_path"
+      ;;
+    D*)
+      continue
+      ;;
+  esac
+  if [[ "$path" == *.rs && ( "$path" == crates/* || "$path" == src-tauri/* ) ]]; then
+    STAGED_RS+=("$status:$path")
+  elif [[ "$path" == ios/*.swift && "$path" != ios/Packages/* && "$path" != ios/Frameworks/* ]]; then
+    STAGED_SWIFT+=("$path")
+  fi
+done < <(git diff --cached --name-status -z)
+
+# 2a. rustfmt --check on staged .rs files (strict on newly added or previously-clean files;
+#     non-blocking note on files with pre-existing formatting drift in HEAD).
+#     Writes staged blobs to a temp file because `rustfmt --check` requires a file path.
+if [[ "${#STAGED_RS[@]}" -gt 0 ]]; then
+  if command -v rustfmt >/dev/null 2>&1; then
+    FMT_T0="$(python3 -c 'import time; print(int(time.time()*1000))')"
+    FMT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/cubby-rustfmt.XXXXXX")"
+    FMT_FAIL=0
+    for entry in "${STAGED_RS[@]}"; do
+      status="${entry%%:*}"
+      path="${entry#*:}"
+      staged_tmp="$FMT_TMP/staged.rs"
+      head_tmp="$FMT_TMP/head.rs"
+      git show ":$path" > "$staged_tmp"
+      if ! rustfmt --edition 2021 --check "$staged_tmp" >/dev/null 2>&1; then
+        # Check if HEAD was already clean (or file is newly added)
+        if [[ "$status" == A* ]] || ! git cat-file -e "HEAD:$path" 2>/dev/null; then
+          echo "         ERROR: $path: rustfmt formatting required (run: rustfmt --edition 2021 $path)" >&2
+          FMT_FAIL=1
+        else
+          git show "HEAD:$path" > "$head_tmp"
+          if rustfmt --edition 2021 --check "$head_tmp" >/dev/null 2>&1; then
+            echo "         ERROR: $path: rustfmt drift introduced in previously clean file (run: rustfmt --edition 2021 $path)" >&2
+            FMT_FAIL=1
+          else
+            echo "         NOTE:  $path: pre-existing rustfmt drift (skipped; consider formatting separately)"
+          fi
+        fi
+      fi
+    done
+    rm -rf "$FMT_TMP"
+    FMT_T1="$(python3 -c 'import time; print(int(time.time()*1000))')"
+    FMT_MS=$((FMT_T1 - FMT_T0))
+    if [[ "$FMT_FAIL" -ne 0 ]]; then
+      echo "  [FAIL] rustfmt (${#STAGED_RS[@]} staged .rs, ${FMT_MS}ms)"
+      FAILED=1
+    else
+      echo "  [PASS] rustfmt (${#STAGED_RS[@]} staged .rs, ${FMT_MS}ms)"
+    fi
+  else
+    echo "  [SKIP] rustfmt not installed"
+  fi
+fi
+
+# 2b. SwiftLint on staged ios/**/*.swift blobs (materialized into an isolated temp ios/ dir
+#     together with .swiftlint.yml so `included:` resolves ONLY against staged blobs, never dirty WIP)
+if [[ "${#STAGED_SWIFT[@]}" -gt 0 && ( -f "$REPO_ROOT/ios/.swiftlint.yml" || "$(git cat-file -t :ios/.swiftlint.yml 2>/dev/null || true)" == "blob" ) ]]; then
+  if command -v swiftlint >/dev/null 2>&1; then
+    SL_T0="$(python3 -c 'import time; print(int(time.time()*1000))')"
+    SL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/cubby-swiftlint.XXXXXX")"
+    mkdir -p "$SL_TMP/ios/Sources" "$SL_TMP/ios/Apps" "$SL_TMP/ios/Tests"
+    if git cat-file -e ":ios/.swiftlint.yml" 2>/dev/null; then
+      git show ":ios/.swiftlint.yml" > "$SL_TMP/ios/.swiftlint.yml"
+    else
+      cp "$REPO_ROOT/ios/.swiftlint.yml" "$SL_TMP/ios/.swiftlint.yml"
+    fi
+    for path in "${STAGED_SWIFT[@]}"; do
+      mkdir -p "$SL_TMP/$(dirname "$path")"
+      git show ":$path" > "$SL_TMP/$path"
+    done
+    SL_OUT=""
+    if SL_OUT="$(cd "$SL_TMP/ios" && swiftlint lint --config "$SL_TMP/ios/.swiftlint.yml" --strict --quiet --no-cache 2>&1)"; then
+      SL_T1="$(python3 -c 'import time; print(int(time.time()*1000))')"
+      SL_MS=$((SL_T1 - SL_T0))
+      echo "  [PASS] SwiftLint (${#STAGED_SWIFT[@]} staged .swift, ${SL_MS}ms)"
+    else
+      SL_T1="$(python3 -c 'import time; print(int(time.time()*1000))')"
+      SL_MS=$((SL_T1 - SL_T0))
+      echo "  [FAIL] SwiftLint (${#STAGED_SWIFT[@]} staged .swift, ${SL_MS}ms)"
+      printf '%s\n' "$SL_OUT" | sed "s|$SL_TMP/||g; s|/private$SL_TMP/||g; s|^|         |" >&2
+      FAILED=1
+    fi
+    rm -rf "$SL_TMP"
+  else
+    echo "  [WARN] swiftlint not found on PATH; skipping SwiftLint (install via: brew install swiftlint)"
+  fi
+fi
+
+if [[ "$START_NS" -ne 0 ]]; then
+  END_NS="$(python3 -c 'import time; print(int(time.time()*1000))')"
+  TOTAL_MS=$((END_NS - START_NS))
+  if [[ "$FAILED" -ne 0 ]]; then
+    echo "cubby pre-commit FAILED (${TOTAL_MS}ms). Bypass only when intentional: CUBBY_SKIP_HOOKS=1 git commit" >&2
+    exit 1
+  fi
+  echo "cubby pre-commit passed (${TOTAL_MS}ms)"
+else
+  [[ "$FAILED" -eq 0 ]]
+fi

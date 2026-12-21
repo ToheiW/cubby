@@ -213,7 +213,9 @@ describe('Classroom Storage Panel, Semester Archiving, Export & Prune Modal & Pr
     const storagePanel = await within(settingsModal).findByTestId('classroom-storage-panel');
 
     // Breakdown bar & categories render real Rust bytes
-    expect(within(storagePanel).getByTestId('classroom-storage-breakdown-bar')).toBeInTheDocument();
+    expect(
+      await within(storagePanel).findByTestId('classroom-storage-breakdown-bar')
+    ).toBeInTheDocument();
     expect(within(storagePanel).getByTestId('storage-category-unassigned')).toHaveTextContent(
       '1 photo'
     );
