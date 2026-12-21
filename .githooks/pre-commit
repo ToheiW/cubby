@@ -112,6 +112,7 @@ if [[ "${#TARGET_RS[@]}" -gt 0 ]]; then
     FMT_T0="$(python3 -c 'import time; print(int(time.time()*1000))')"
     FMT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/cubby-rustfmt.XXXXXX")"
     FMT_FAIL=0
+    FMT_DRIFT_COUNT=0
     for entry in "${TARGET_RS[@]}"; do
       status="${entry%%:*}"
       path="${entry#*:}"
@@ -133,12 +134,15 @@ if [[ "${#TARGET_RS[@]}" -gt 0 ]]; then
             echo "         ERROR: $path: rustfmt drift introduced in previously clean file (run: rustfmt --edition 2021 $path)" >&2
             FMT_FAIL=1
           else
-            echo "         NOTE:  $path: pre-existing rustfmt drift (skipped; consider formatting separately)"
+            FMT_DRIFT_COUNT=$((FMT_DRIFT_COUNT + 1))
           fi
         fi
       fi
     done
     rm -rf "$FMT_TMP"
+    if [[ "$FMT_DRIFT_COUNT" -gt 0 ]]; then
+      echo "         NOTE:  ${FMT_DRIFT_COUNT} modified .rs file(s) have pre-existing rustfmt drift (skipped; run cargo fmt separately)"
+    fi
     FMT_T1="$(python3 -c 'import time; print(int(time.time()*1000))')"
     FMT_MS=$((FMT_T1 - FMT_T0))
     if [[ "$FMT_FAIL" -ne 0 ]]; then

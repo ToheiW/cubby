@@ -80,6 +80,7 @@ TOUCHED_DESKTOP=0
 TOUCHED_RUST=0
 TOUCHED_CORE=0
 TOUCHED_BINDINGS=0
+TOUCHED_MCP=0
 TOUCHED_IOS=0
 
 while IFS= read -r f; do
@@ -96,9 +97,18 @@ while IFS= read -r f; do
       TOUCHED_CORE=1
       TOUCHED_BINDINGS=1
       ;;
+    crates/cubby-core/src/mcp/*)
+      TOUCHED_RUST=1
+      TOUCHED_CORE=1
+      TOUCHED_MCP=1
+      ;;
     crates/cubby-core/*)
       TOUCHED_RUST=1
       TOUCHED_CORE=1
+      ;;
+    src-tauri/tests/mcp_e2e.rs)
+      TOUCHED_RUST=1
+      TOUCHED_MCP=1
       ;;
     src-tauri/*)
       TOUCHED_RUST=1
@@ -163,6 +173,11 @@ fi
 if [[ "$TOUCHED_BINDINGS" -eq 1 ]]; then
   run_step "Specta TS bindings parity (typescript_bindings_are_up_to_date)" \
     cargo test --manifest-path src-tauri/Cargo.toml --lib typescript_bindings_are_up_to_date --quiet || FAILED=1
+fi
+
+if [[ "$TOUCHED_MCP" -eq 1 ]]; then
+  run_step "MCP tool safety audit (mcp_tool_surface_safety_audit)" \
+    cargo test --manifest-path src-tauri/Cargo.toml --test mcp_e2e mcp_tool_surface_safety_audit --quiet || FAILED=1
 fi
 
 if [[ "$TOUCHED_RUST" -eq 1 ]]; then

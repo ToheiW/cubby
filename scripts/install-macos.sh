@@ -6,6 +6,13 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
+if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+fi
+if [[ "${DEVELOPER_DIR:-}" == /Applications/Xcode* && "${SDKROOT:-}" == /Library/Developer/CommandLineTools* ]]; then
+  unset SDKROOT
+fi
+
 usage() {
   cat <<'EOF'
 Usage: scripts/install-macos.sh [OPTIONS]
@@ -24,6 +31,7 @@ Options:
   --offline                   Pass --offline to Cargo/Tauri builds (use cached crates only)
   --skip-sign                 Skip ad-hoc codesign and signature verification
   --no-launch                 Do not launch any installed app after installation
+  --verbose                   Stream full vite/tauri/cargo build output instead of compact summaries
   -h, --help                  Show this help message
 EOF
 }
@@ -37,6 +45,7 @@ OFFLINE=0
 SKIP_SIGN=0
 BUILD_ONLY=0
 INSTALL_ONLY=0
+VERBOSE=0
 
 set_mode() {
   local next_mode="$1"
@@ -118,6 +127,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --install-only)
       INSTALL_ONLY=1
+      shift
+      ;;
+    --verbose)
+      VERBOSE=1
       shift
       ;;
     -h|--help)
@@ -424,13 +437,37 @@ sign_and_register_app() {
 
 cd "$REPO_ROOT"
 
+# Match Tauri's default macOS deployment target so `tauri build` and
+# `cargo build -p lesson-vault --bin lesson-vault-mcp` share one Cargo fingerprint.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-10.13}"
+
+run_build_cmd() {
+  local label="$1"
+  shift
+  if [[ "$VERBOSE" -eq 1 ]]; then
+    "$@"
+    return $?
+  fi
+  local log_file
+  log_file="$(mktemp "${TMPDIR:-/tmp}/cubby-macos-build.XXXXXX")"
+  if "$@" >"$log_file" 2>&1; then
+    rm -f "$log_file"
+    return 0
+  else
+    local status=$?
+    echo "error: ${label} failed (last 60 lines; full log at ${log_file}):" >&2
+    tail -n 60 "$log_file" >&2
+    return "$status"
+  fi
+}
+
 if [[ "$INSTALL_CUBBY" -eq 1 ]]; then
   if [[ "$INSTALL_ONLY" -eq 0 ]]; then
     echo "==> Building ${APP_NAME}.app (release bundle, skipping DMG)..."
     if [[ "$OFFLINE" -eq 1 ]]; then
-      npx tauri build --bundles app --ignore-version-mismatches --skip-stapling -- --offline
+      run_build_cmd "Cubby.app release build" npx tauri build --bundles app --ignore-version-mismatches --skip-stapling -- --offline
     else
-      npx tauri build --bundles app --ignore-version-mismatches
+      run_build_cmd "Cubby.app release build" npx tauri build --bundles app --ignore-version-mismatches
     fi
   fi
 
@@ -458,9 +495,9 @@ if [[ "$INSTALL_MCP" -eq 1 ]]; then
   if [[ "$INSTALL_ONLY" -eq 0 ]]; then
     echo "==> Building ${MCP_BIN_NAME} (release binary)..."
     if [[ "$OFFLINE" -eq 1 ]]; then
-      cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release --offline -p lesson-vault --bin "$MCP_BIN_NAME"
+      run_build_cmd "${MCP_BIN_NAME} release build" cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release --offline -p lesson-vault --bin "$MCP_BIN_NAME"
     else
-      cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release -p lesson-vault --bin "$MCP_BIN_NAME"
+      run_build_cmd "${MCP_BIN_NAME} release build" cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release -p lesson-vault --bin "$MCP_BIN_NAME"
     fi
   fi
 
@@ -474,9 +511,9 @@ if [[ "$INSTALL_PRINT_APP" -eq 1 ]]; then
   if [[ "$INSTALL_ONLY" -eq 0 ]]; then
     echo "==> Building ${PRINT_APP_NAME} (${PRINT_BIN_NAME} release binary)..."
     if [[ "$OFFLINE" -eq 1 ]]; then
-      cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release --offline -p cubby-print-app --bin "$PRINT_BIN_NAME"
+      run_build_cmd "${PRINT_BIN_NAME} release build" cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release --offline -p cubby-print-app --bin "$PRINT_BIN_NAME"
     else
-      cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release -p cubby-print-app --bin "$PRINT_BIN_NAME"
+      run_build_cmd "${PRINT_BIN_NAME} release build" cargo build --manifest-path "$REPO_ROOT/Cargo.toml" --release -p cubby-print-app --bin "$PRINT_BIN_NAME"
     fi
   fi
 

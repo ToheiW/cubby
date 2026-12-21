@@ -140,6 +140,8 @@ fn mcp_tool_surface_safety_audit() {
         ("get_monthly_report", (true, false)),
         ("list_photo_activities", (true, false)),
         ("get_semester_photo_report_summary", (true, false)),
+        ("list_lesson_reflections", (true, false)),
+        ("get_planning_insights", (true, false)),
         // Non-destructive write tools
         ("create_theme", (false, false)),
         ("update_theme", (false, false)),
@@ -172,12 +174,16 @@ fn mcp_tool_surface_safety_audit() {
         ("triage_unsorted_note", (false, false)),
         ("upsert_collation_group", (false, false)),
         ("save_monthly_report_draft", (false, false)),
-        // Destructive tools (macOS Trash on vault/inbox/, Calendar Event/Todo, Observation, and Unsorted Note deletion)
+        ("add_lesson_reflection", (false, false)),
+        ("update_lesson_reflection", (false, false)),
+        ("update_class_teaching_pulse", (false, false)),
+        // Destructive tools (macOS Trash on vault/inbox/, Calendar Event/Todo, Observation, Unsorted Note, and Lesson Reflection deletion)
         ("trash_inbox_items", (false, true)),
         ("delete_calendar_event", (false, true)),
         ("delete_calendar_todo", (false, true)),
         ("delete_observation", (false, true)),
         ("dismiss_unsorted_note", (false, true)),
+        ("delete_lesson_reflection", (false, true)),
     ]);
 
     let mut seen = HashSet::new();
@@ -239,8 +245,9 @@ fn mcp_tool_surface_safety_audit() {
             "delete_calendar_todo",
             "delete_observation",
             "dismiss_unsorted_note",
+            "delete_lesson_reflection",
         ]),
-        "only trash_inbox_items, delete_calendar_event, delete_calendar_todo, delete_observation, and dismiss_unsorted_note may carry destructiveHint: true"
+        "only audited deletion tools may carry destructiveHint: true"
     );
 
     // Explicitly verify Phase 3 Photo Coverage MCP tools are strictly read-only and non-biometric

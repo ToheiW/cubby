@@ -29,6 +29,7 @@ Options:
   --skip-rust               Never rebuild ios/Frameworks/CubbyCore.xcframework (fail only if missing)
   --no-launch               Install onto the iPhone without launching the app
   --build-only              Build and sign for iPhone without installing (useful to verify build)
+  --verbose                 Stream full xcodebuild output instead of compact summaries
   -h, --help                Show this help message
 EOF
 }
@@ -44,6 +45,7 @@ CONFIGURATION="Debug"
 RUST_MODE="auto"
 LAUNCH_AFTER_INSTALL=1
 BUILD_ONLY=0
+VERBOSE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -115,6 +117,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --build-only)
       BUILD_ONLY=1
+      shift
+      ;;
+    --verbose)
+      VERBOSE=1
       shift
       ;;
     -h|--help)
@@ -600,7 +606,20 @@ PY
 fi
 
 echo "==> Building CubbyApp (${CONFIGURATION}) for ${DESTINATION}..."
-"$XCODEBUILD" "${XCODEBUILD_ARGS[@]}" build
+if [[ "$VERBOSE" -eq 1 ]]; then
+  "$XCODEBUILD" "${XCODEBUILD_ARGS[@]}" build
+else
+  XCODEBUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/cubby-ios-xcodebuild.XXXXXX")"
+  if "$XCODEBUILD" "${XCODEBUILD_ARGS[@]}" build >"$XCODEBUILD_LOG" 2>&1; then
+    rm -f "$XCODEBUILD_LOG"
+    echo "    Build succeeded."
+  else
+    status=$?
+    echo "error: xcodebuild failed (last 60 lines; full log at ${XCODEBUILD_LOG}):" >&2
+    tail -n 60 "$XCODEBUILD_LOG" >&2
+    exit "$status"
+  fi
+fi
 STASH_RESTORE_NEEDED=0
 
 APP_BUNDLE_PATH="${DERIVED_DATA_DIR}/Build/Products/${CONFIGURATION}-iphoneos/CubbyApp.app"
