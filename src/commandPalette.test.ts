@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
-import { createTestVault } from './test/testVaultHarness';
+import { createTestVault, openLibraryAll } from './test/testVaultHarness';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -405,6 +405,7 @@ describe('Global Command Palette & Tier 2 Vim Shortcuts', () => {
 
   it('does not render or activate stale search results during debounce and restores focus on Escape', async () => {
     await mountSeededApp('CommandPaletteDebounceFocusVault');
+    await openLibraryAll();
 
     // Focus the top-bar search input, open palette via ⌘K, and verify Escape restores focus to it
     const searchInputs = screen.getAllByRole('searchbox');

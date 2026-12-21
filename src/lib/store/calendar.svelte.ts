@@ -485,10 +485,20 @@ export class CalendarStore {
     this.todoComposerFocusToken += 1;
   }
 
-  async openTimetableForDate(isoDate: string): Promise<void> {
+  openTimetableForDate = async (isoDate: string): Promise<void> => {
     this.quickAddPopover = null;
     this.dayOverflowPopover = null;
     await this.deps.openTimetableForDate(isoDate);
+  };
+
+  getEventsForDate(isoDate: string): CalendarEvent[] {
+    return this.events.filter(
+      (event) => event.startDate <= isoDate && event.endDate >= isoDate
+    );
+  }
+
+  getTodosDueOnDate(isoDate: string): CalendarTodo[] {
+    return this.todos.filter((todo) => todo.dueDate === isoDate);
   }
 
   private async runMutation<T>(action: () => Promise<T>): Promise<T | null> {

@@ -278,11 +278,11 @@ describe('Calendar — Month grid, header controls, keyboard shortcuts, and inli
     expect(within(overflowPopover).getByText('Print choir lyrics')).toBeInTheDocument();
     expect(within(overflowPopover).getByText('Set out sign-in sheet')).toBeInTheDocument();
 
-    // One-click "Open week in Timetable" jumps to Timetable on Dec 7 – 11, 2026
+    // One-click "Open week in Timetable" jumps to Timetable Day View on Dec 10, 2026
     await user.click(within(overflowPopover).getByRole('button', { name: /open week in timetable/i }));
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /^timetable$/i })).toBeInTheDocument();
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Dec 7 – 11, 2026');
+      expect(screen.getByTestId('timetable-day-date')).toHaveTextContent('Thursday, Dec 10, 2026');
     });
   });
 
@@ -355,14 +355,14 @@ describe('Calendar — Month grid, header controls, keyboard shortcuts, and inli
     expect(within(upcoming).queryByText('Christmas Performance')).not.toBeInTheDocument();
     await user.keyboard('{Escape}');
 
-    // One-click "Open week in Timetable" jumps to that event's week (Jan 4 – 8, 2027)
+    // One-click "Open week in Timetable" jumps to that event's date (Jan 5, 2027)
     const janCard = within(upcoming)
       .getAllByTestId('calendar-upcoming-event')
       .find((el) => el.textContent?.includes('New Term Welcome')) as HTMLElement;
     await user.click(within(janCard).getByRole('button', { name: /open week in timetable/i }));
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /^timetable$/i })).toBeInTheDocument();
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Jan 4 – 8, 2027');
+      expect(screen.getByTestId('timetable-day-date')).toHaveTextContent('Tuesday, Jan 5, 2027');
     });
   });
 
@@ -555,7 +555,7 @@ describe('Calendar — Month grid, header controls, keyboard shortcuts, and inli
     await user.click(within(drawer).getByRole('button', { name: /open week in timetable/i }));
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /^timetable$/i })).toBeInTheDocument();
-      expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Dec 14 – 18, 2026');
+      expect(screen.getByTestId('timetable-day-date')).toHaveTextContent('Wednesday, Dec 16, 2026');
     });
 
     // Return to Calendar and delete Field Trip WITH "Also delete 1 linked Todo" checked

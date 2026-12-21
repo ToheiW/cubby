@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ThumbnailBucket } from '$lib/adapter/desktopShell';
 import App from './App.svelte';
-import { renderApp } from './test/testVaultHarness';
+import { renderApp, renderLibraryApp } from './test/testVaultHarness';
 
 describe('Office Thumbnail External-Edit Refresh & Focus Lifecycle', () => {
   afterEach(() => {
@@ -18,7 +18,7 @@ describe('Office Thumbnail External-Edit Refresh & Focus Lifecycle', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
 
     const diskPathsByAssetId = new Map<string, string>();
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'OfficeFocusRefreshVault',
       seed: {
         fileAssets: [
@@ -162,7 +162,7 @@ describe('Office Thumbnail External-Edit Refresh & Focus Lifecycle', () => {
     let resolveDeferredInspector: ((value: string | null) => void) | null = null;
     let deferNext = false;
 
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'OfficeNoFlickerVault',
       seed: {
         fileAssets: [

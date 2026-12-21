@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { ThumbnailBucket } from '$lib/adapter/desktopShell';
 import App from './App.svelte';
-import { renderApp } from './test/testVaultHarness';
+import { openLibraryAll, renderLibraryApp as renderApp } from './test/testVaultHarness';
 
 describe('Office Quick Look Thumbnails — All Views, Inspector Preview, Missing State & Vault Switch', () => {
   it('renders Office thumbnails across all 9 surfaces, shares the thumbnail bucket via in-memory deduplication, and falls back cleanly on null or error', async () => {
@@ -275,6 +275,7 @@ describe('Office Quick Look Thumbnails — All Views, Inspector Preview, Missing
       'inspector'
     );
 
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     const grid = await screen.findByTestId('asset-grid');
 
@@ -386,6 +387,7 @@ describe('Office Quick Look Thumbnails — All Views, Inspector Preview, Missing
     });
 
     // Render Alpha Worksheet in Assets Grid -> 1 shell call
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     const alphaCard = await screen.findByTestId(`asset-card-${ctx.assets.doc.id}`);
     await waitFor(() => {
@@ -417,6 +419,7 @@ describe('Office Quick Look Thumbnails — All Views, Inspector Preview, Missing
       ).toBeInTheDocument();
     });
 
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     const reopenedAlphaCard = await screen.findByTestId(`asset-card-${ctx.assets.doc.id}`);
     await waitFor(() => {

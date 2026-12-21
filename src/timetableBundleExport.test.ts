@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { VaultClient } from '$lib/adapter/vaultClient';
-import { createTestVault, renderApp } from './test/testVaultHarness';
+import { createTestVault, openLibraryAll, openTimetableWeek, renderApp } from './test/testVaultHarness';
 import { readZipEntryNames, readZipTextEntry } from './test/zipUtils';
 import App from './App.svelte';
 
@@ -90,8 +90,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Amber tier initially (110 MB)
@@ -402,8 +401,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Click Export Week as Bundle
@@ -484,6 +482,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
     await seedStandardTemplate(ctx);
 
     // Queue Rainstorm Song into the manual Bundle drawer from All Lessons
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     const addBundleBtn = await screen.findByRole('button', {
       name: /add rainstorm song to bundle/i,
@@ -496,7 +495,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
 
     // Switch to Timetable -> manual Bundle drawer hides cleanly
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
     expect(screen.queryByTestId('bundle-drawer')).not.toBeInTheDocument();
 
@@ -539,8 +538,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     expect(screen.getByRole('button', { name: /export week as bundle/i })).toBeEnabled();
@@ -656,8 +654,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
 
     render(App, { props: { vault: gatedVault, shell: ctx.shell, pdf: ctx.pdf } });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // 1. Start export on Mar 9 – 15, navigate to Mar 16 – 22 before export resolves
@@ -845,8 +842,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Active teaching Slots: Circle Time row only (IB hidden, Snack noPlanNeeded), 4 non-Day-Off weekdays (Mon, Wed, Thu, Fri).
@@ -929,8 +925,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Missing Asset warning links directly to the owning Lesson

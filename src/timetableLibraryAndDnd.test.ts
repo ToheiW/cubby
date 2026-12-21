@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { VaultClient } from '$lib/adapter/vaultClient';
 import { createVaultStore } from '$lib/store/vaultStore.svelte';
-import { createTestVault, renderApp } from './test/testVaultHarness';
+import { createTestVault, openLibraryAll, openTimetableWeek, renderApp } from './test/testVaultHarness';
 import App from './App.svelte';
 
 afterEach(() => {
@@ -113,11 +113,12 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     await seedTwoRowTemplate(ctx);
 
     // Apply a global library search filter before switching to Timetable to verify isolation
+    await openLibraryAll();
     const globalSearch = await screen.findByPlaceholderText(/search assets, filenames, notes/i);
     await user.type(globalSearch, 'Rainstorm');
 
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Unscheduled Tray is visible and explains Bundle export inclusion in plain language
@@ -270,8 +271,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const grid = await screen.findByTestId('timetable-grid');
     const getSlot = (rowIdx: number, dayIdx: number) =>
       within(within(grid).getAllByTestId('timetable-row')[rowIdx]).getAllByTestId(
@@ -547,8 +547,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const grid = await screen.findByTestId('timetable-grid');
 
     // Open Vault drawer and verify both items render
@@ -621,8 +620,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const setup = await screen.findByTestId('timetable-empty-setup');
 
     // During first-run setup, Vault toggle button and drawer are hidden
@@ -670,8 +668,7 @@ describe('Timetable — Collapsible Library drawer, Unscheduled Tray & drag-and-
     });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     await user.click(screen.getByRole('button', { name: /^vault$/i }));

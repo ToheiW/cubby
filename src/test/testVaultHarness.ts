@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { render, type RenderResult } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within, type RenderResult } from '@testing-library/svelte';
 import type { Component } from 'svelte';
 import type { Asset, LessonDetail, Theme, VaultInfo } from '$lib/bindings';
 import type { DesktopShellAdapter } from '$lib/adapter/desktopShell';
@@ -392,4 +392,51 @@ export async function renderApp(
     },
   });
   return { ...ctx, view };
+}
+
+/**
+ * Navigates from Cubby's default Timetable launch view to the Library "All" view.
+ */
+export async function openLibraryAll(): Promise<void> {
+  const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+  await fireEvent.click(within(nav).getByRole('button', { name: /^all$/i }));
+  await screen.findByRole('tablist', { name: /vault view/i });
+}
+
+/**
+ * Mounts `<App />` via `renderApp` and navigates to the Library "All" view for Library/Asset/Lesson tests.
+ */
+export async function renderLibraryApp(
+  component: Component<AppSeamProps>,
+  options: CreateTestVaultOptions = {}
+): Promise<RenderedTestApp> {
+  const ctx = await renderApp(component, options);
+  await openLibraryAll();
+  return ctx;
+}
+
+/**
+ * Navigates to Timetable (refreshing snapshot for any post-mount seed writes) and switches to Week View.
+ */
+export async function openTimetableWeek(): Promise<void> {
+  const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
+  const revBefore =
+    screen.queryByTestId('timetable-workspace')?.getAttribute('data-snapshot-revision') ?? '0';
+  const timetableBtn = within(nav).getByRole('button', { name: /^timetable$/i });
+  await fireEvent.click(timetableBtn);
+  const weekTab = await screen.findByRole('tab', { name: /^week$/i });
+  if (weekTab.getAttribute('aria-selected') !== 'true') {
+    await fireEvent.click(weekTab);
+  }
+  await waitFor(() => {
+    const workspace = screen.queryByTestId('timetable-workspace');
+    const revAfter = workspace?.getAttribute('data-snapshot-revision') ?? '0';
+    if (
+      screen.queryByTestId('timetable-skeleton') !== null ||
+      revAfter === '0' ||
+      revAfter === revBefore
+    ) {
+      throw new Error('Waiting for fresh Timetable Week snapshot');
+    }
+  });
 }

@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import { createTestVault } from './test/testVaultHarness';
+import { createTestVault, openLibraryAll, openTimetableWeek } from './test/testVaultHarness';
 
 describe('Lesson Reflections, Class Pulse & Learning Domain planning toggles (real Rust stdio bridge)', () => {
   it('supports Lesson Reflection CRUD, validation, count badges, and Escape cancel in Lesson Detail', async () => {
@@ -20,6 +20,7 @@ describe('Lesson Reflections, Class Pulse & Learning Domain planning toggles (re
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     await user.click(await screen.findByText('Garden Bug Hunt'));
     const section = await screen.findByTestId('lesson-reflections-section');
@@ -159,9 +160,8 @@ describe('Lesson Reflections, Class Pulse & Learning Domain planning toggles (re
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
-    // Navigate to Timetable
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /timetable/i }));
+    // Navigate to Timetable Week View
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
     const chip = await screen.findByTestId('timetable-item-chip');
 

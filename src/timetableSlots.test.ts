@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderApp } from './test/testVaultHarness';
+import { openLibraryAll, openTimetableWeek, renderApp } from './test/testVaultHarness';
 import App from './App.svelte';
 
 afterEach(() => {
@@ -96,8 +96,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     const grid = await screen.findByTestId('timetable-grid');
     const getMondayCircleSlot = () =>
@@ -313,8 +312,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Navigate to Next Week (Mar 16 – 22, 2026)
@@ -419,8 +417,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
       });
     }
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const grid = await screen.findByTestId('timetable-grid');
     const getMondaySlot = () =>
       within(within(grid).getAllByTestId('timetable-row')[0]).getAllByTestId('timetable-slot')[0];
@@ -479,11 +476,12 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     });
 
     // Open manual Bundle drawer on library view first to confirm it stays hidden on Timetable LessonDetail
+    await openLibraryAll();
     await user.click(await screen.findByRole('button', { name: /toggle bundle drawer/i }));
     expect(screen.getByRole('heading', { name: /^weekly bundle$/i })).toBeInTheDocument();
 
     const nav = screen.getByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     await user.click(screen.getByRole('button', { name: /next week/i }));
@@ -540,8 +538,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     const setup = await screen.findByTestId('timetable-empty-setup');
     await user.click(
@@ -626,8 +623,7 @@ describe('Timetable — Slot scheduling, freeform notes, in-place inspection & c
     });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const grid = await screen.findByTestId('timetable-grid');
 
     const getMondaySlot = () =>

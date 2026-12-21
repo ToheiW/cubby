@@ -1545,3 +1545,163 @@ fn supports_office_assets_for_covers_filtering_and_lesson_creation() {
         Some(ppt.id.as_str())
     );
 }
+
+#[test]
+fn get_lesson_details_dedupes_preserves_order_skips_missing_and_returns_all_asset_kinds_and_groups() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_root = dir.path().join("BatchLessonDetailsVault");
+    let source_dir = dir.path().join("imports");
+    fs::create_dir_all(&source_dir).expect("source dir");
+
+    let pdf_src = source_dir.join("worksheet.pdf");
+    let office_src = source_dir.join("slides.docx");
+    let img_src = source_dir.join("poster.png");
+    let audio_src = source_dir.join("chant.mp3");
+    let group_pdf_src = source_dir.join("template.pdf");
+    let group_audio_src = source_dir.join("rhythm.mp3");
+
+    fs::write(&pdf_src, b"%PDF-1.4 worksheet").expect("write pdf");
+    fs::write(&office_src, b"PK\x03\x04docx").expect("write docx");
+    fs::write(&img_src, b"\x89PNG\r\n\x1a\nposter").expect("write png");
+    fs::write(&audio_src, b"ID3 chant").expect("write mp3");
+    fs::write(&group_pdf_src, b"%PDF-1.4 template").expect("write group pdf");
+    fs::write(&group_audio_src, b"ID3 rhythm").expect("write group mp3");
+
+    let mut vault = Vault::create(&vault_root).expect("create vault");
+
+    // Empty and all-missing queries return empty Vec without error
+    assert!(vault.get_lesson_details(&[]).expect("empty batch").is_empty());
+    assert!(vault
+        .get_lesson_details(&["missing-1".to_string(), "missing-2".to_string()])
+        .expect("missing-only batch")
+        .is_empty());
+
+    let theme = vault
+        .create_theme(CreateThemeInput {
+            name: "Weather".to_string(),
+            icon: "cloud".to_string(),
+            color: "sky".to_string(),
+        })
+        .expect("create theme");
+
+    let lesson_one = vault
+        .create_lesson(CreateLessonInput {
+            title: "Rainy Day Circle".to_string(),
+            theme_ids: vec![theme.id.clone()],
+        })
+        .expect("create lesson one");
+    let lesson_two = vault
+        .create_lesson(CreateLessonInput {
+            title: "Sunny Art Station".to_string(),
+            theme_ids: vec![],
+        })
+        .expect("create lesson two");
+
+    // Lesson 1: all 5 Asset kinds (PDF, Office, Image, Audio, Text) + Prop + Tag
+    vault
+        .import_file_assets(ImportFileAssetsInput {
+            source_paths: vec![
+                pdf_src.to_string_lossy().into_owned(),
+                office_src.to_string_lossy().into_owned(),
+                img_src.to_string_lossy().into_owned(),
+                audio_src.to_string_lossy().into_owned(),
+            ],
+            lesson_id: Some(lesson_one.summary.id.clone()),
+            ..Default::default()
+        })
+        .expect("import 4 file asset kinds");
+    vault
+        .create_text_asset(crate::vault::CreateTextAssetInput {
+            title: "Fingerplay Lyrics".to_string(),
+            notes_markdown: "Raindrops falling down".to_string(),
+            lesson_id: Some(lesson_one.summary.id.clone()),
+            ..Default::default()
+        })
+        .expect("create text asset");
+    vault
+        .add_prop(&lesson_one.summary.id, "Rainstick")
+        .expect("add prop");
+    vault
+        .attach_tag_to_lesson(&lesson_one.summary.id, "Songs")
+        .expect("attach tag");
+
+    // Lesson 2: linked AssetGroup containing both a PDF and an Audio member + a Text member
+    let group = vault
+        .create_asset_group(crate::vault::CreateAssetGroupInput {
+            title: Some("Rain Craft Kit".to_string()),
+            ..Default::default()
+        })
+        .expect("create group");
+    vault
+        .import_file_assets(ImportFileAssetsInput {
+            source_paths: vec![
+                group_pdf_src.to_string_lossy().into_owned(),
+                group_audio_src.to_string_lossy().into_owned(),
+            ],
+            group_id: Some(group.id.clone()),
+            ..Default::default()
+        })
+        .expect("import group files");
+    vault
+        .create_text_asset(crate::vault::CreateTextAssetInput {
+            title: "Teacher Prep Tip".to_string(),
+            notes_markdown: "Pre-cut clouds".to_string(),
+            group_id: Some(group.id.clone()),
+            ..Default::default()
+        })
+        .expect("create group text asset");
+    vault
+        .link_asset_groups_to_lesson(&lesson_two.summary.id, &[group.id.clone()])
+        .expect("link group to lesson two");
+
+    // Query with reverse order, duplicates, and missing IDs interleaved
+    let result = vault
+        .get_lesson_details(&[
+            "nonexistent-a".to_string(),
+            lesson_two.summary.id.clone(),
+            lesson_one.summary.id.clone(),
+            lesson_two.summary.id.clone(),
+            "nonexistent-b".to_string(),
+            lesson_one.summary.id.clone(),
+        ])
+        .expect("batch get_lesson_details");
+
+    assert_eq!(result.len(), 2);
+
+    // First entry is lesson_two (first-seen order preserved)
+    let got_two = &result[0];
+    assert_eq!(got_two.summary.id, lesson_two.summary.id);
+    assert!(got_two.assets.is_empty());
+    assert_eq!(got_two.asset_groups.len(), 1);
+    assert_eq!(got_two.asset_groups[0].id, group.id);
+    let group_kinds: Vec<AssetKind> = got_two.asset_groups[0]
+        .assets
+        .iter()
+        .map(|a| a.kind)
+        .collect();
+    assert_eq!(
+        group_kinds,
+        vec![AssetKind::Pdf, AssetKind::Audio, AssetKind::Text]
+    );
+
+    // Second entry is lesson_one with all 5 Asset kinds, Prop, Theme, Tag, and cover
+    let got_one = &result[1];
+    assert_eq!(got_one.summary.id, lesson_one.summary.id);
+    assert_eq!(got_one.summary.theme_ids, vec![theme.id]);
+    assert_eq!(got_one.summary.tags.len(), 1);
+    assert_eq!(got_one.summary.tags[0].name, "Songs");
+    assert_eq!(got_one.props.len(), 1);
+    assert_eq!(got_one.props[0].label, "Rainstick");
+    assert!(got_one.summary.cover_asset.is_some());
+    let direct_kinds: Vec<AssetKind> = got_one.assets.iter().map(|a| a.kind).collect();
+    assert_eq!(
+        direct_kinds,
+        vec![
+            AssetKind::Pdf,
+            AssetKind::Office,
+            AssetKind::Image,
+            AssetKind::Audio,
+            AssetKind::Text,
+        ]
+    );
+}

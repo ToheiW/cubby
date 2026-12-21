@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderApp } from './test/testVaultHarness';
+import { openLibraryAll, openTimetableWeek, renderApp } from './test/testVaultHarness';
 import App from './App.svelte';
 
 afterEach(() => {
@@ -24,6 +24,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     });
 
     // Open manual Bundle drawer on library view first to prove Timetable hides it cleanly
+    await openLibraryAll();
     await user.click(await screen.findByRole('button', { name: /toggle bundle drawer/i }));
     expect(screen.getByRole('heading', { name: /^weekly bundle$/i })).toBeInTheDocument();
 
@@ -40,8 +41,8 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     expect(timetableIdx).toBeLessThan(allIdx);
     expect(allIdx).toBeLessThan(unassignedIdx);
 
-    // Click Timetable
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    // Click Timetable and switch to Week View
+    await openTimetableWeek();
 
     // Library Lessons|Assets tab switcher and manual Bundle drawer/toggle are hidden
     await waitFor(() => {
@@ -131,8 +132,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     const user = userEvent.setup();
     await renderApp(App, { vaultName: 'TemplateEvolutionVault' });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-empty-setup');
 
     // Open Edit Schedule modal and configure two rows from scratch
@@ -262,8 +262,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
       },
     });
 
-    const navA = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(navA).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await waitFor(() => {
       expect(screen.getAllByText('Vault A Morning').length).toBeGreaterThan(0);
     });
@@ -286,9 +285,8 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
       expect(screen.getByRole('button', { name: /switch vault/i })).toHaveTextContent('VaultB');
     });
 
-    // Open Timetable in Vault B -> starts fresh on current week (Mar 9 – 15) with empty setup (zero state leak from Vault A)
-    const navB = screen.getByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(navB).getByRole('button', { name: /^timetable$/i }));
+    // Open Timetable Week View in Vault B -> starts fresh on current week (Mar 9 – 15) with empty setup (zero state leak from Vault A)
+    await openTimetableWeek();
 
     await waitFor(() => {
       expect(screen.getByTestId('timetable-empty-setup')).toBeInTheDocument();
@@ -306,8 +304,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
       expect(screen.getByRole('button', { name: /switch vault/i })).toHaveTextContent('VaultA');
     });
 
-    const navA2 = screen.getByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(navA2).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     await waitFor(() => {
       expect(screen.getByTestId('timetable-grid')).toBeInTheDocument();
@@ -345,7 +342,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     });
 
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     await user.click(screen.getByRole('button', { name: /edit schedule/i }));
@@ -382,8 +379,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     const user = userEvent.setup();
     const ctx = await renderApp(App, { vaultName: 'ModalSaveErrorVault' });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-empty-setup');
 
     await user.click(screen.getAllByRole('button', { name: /edit schedule/i })[0]);
@@ -420,8 +416,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
     const user = userEvent.setup();
     await renderApp(App, { vaultName: 'TemplateDistillVault' });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const setup = await screen.findByTestId('timetable-empty-setup');
 
     // Load Kindergarten Starter Schedule and open Edit Schedule Template
@@ -528,8 +523,7 @@ describe('Timetable — shell, Schedule Template editor, week navigation & Vault
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     expect(screen.getByTestId('timetable-week-range')).toHaveTextContent('Mar 9 – 13, 2026');

@@ -8,7 +8,7 @@ import {
   type PdfThumbnailOptions,
 } from '$lib/pdf/pdfRenderer';
 import { reconcileListByKey } from '$lib/store/storeUtils';
-import { createTestVault } from './test/testVaultHarness';
+import { createTestVault, openLibraryAll } from './test/testVaultHarness';
 
 class ControllableViewportObserver {
   static instances: ControllableViewportObserver[] = [];
@@ -154,6 +154,7 @@ describe('Asset Grid scale & responsiveness regressions', () => {
         pdf,
       },
     });
+    await openLibraryAll();
 
     const assetsTab = await screen.findByRole('tab', { name: /Assets/i });
     await fireEvent.click(assetsTab);
@@ -225,6 +226,7 @@ describe('Asset Grid scale & responsiveness regressions', () => {
         pdf: ctx.pdf,
       },
     });
+    await openLibraryAll();
 
     await fireEvent.click(await screen.findByRole('tab', { name: /Assets/i }));
     await screen.findByTestId('asset-grid');

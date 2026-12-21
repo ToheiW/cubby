@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import { renderApp } from './test/testVaultHarness';
+import { renderLibraryApp as renderApp } from './test/testVaultHarness';
 
 describe('Office Assets — Classification, Filtering, Format Badges & Cover Eligibility', () => {
   it('renders Office filter pill after PDF, filters with Themes/Tags/Unused/search, and displays format-specific badges and icons across Grid, List, Picker, and Inspector', async () => {

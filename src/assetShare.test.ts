@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import { createTestVault } from './test/testVaultHarness';
+import { createTestVault, openLibraryAll } from './test/testVaultHarness';
 
 describe('Asset & Asset Group Copy / Share', () => {
   it('copies and shares Assets and Asset Groups from Grid cards and List rows without opening the Inspector', async () => {
@@ -38,6 +38,7 @@ describe('Asset & Asset Group Copy / Share', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+    await openLibraryAll();
 
     const sheetId = ctx.assets.sheet.id;
     const chantId = ctx.assets.chant.id;
@@ -118,6 +119,7 @@ describe('Asset & Asset Group Copy / Share', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+    await openLibraryAll();
 
     const pdfId = ctx.assets.pdf.id;
     const ideaId = ctx.assets.idea.id;
@@ -204,6 +206,7 @@ describe('Asset & Asset Group Copy / Share', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+    await openLibraryAll();
 
     const cardId = ctx.assets.card.id;
     const kitId = weatherKit.id;

@@ -327,7 +327,7 @@ describe('VaultStore', () => {
       assetCount: 1,
       inboxCount: 0,
     });
-    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.navSelection).toEqual({ kind: 'timetable' });
 
     // Stateless resolveAssetUrl now passes VaultB's explicit root path with zero stale VaultA state
     const urlB = store.resolveAssetUrl(vaultBAssetRelPath);
@@ -920,6 +920,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
     expect(store.lessons).toHaveLength(3);
 
     // Search by title
@@ -971,6 +972,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     const lesson = await store.lessonEditor.create();
     expect(lesson).not.toBeNull();
@@ -1171,6 +1173,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
     await store.bundle.toggleLesson(store.lessons[0]);
 
     ctx.shell.setRevealPathError('Finder process is not responding');
@@ -1223,6 +1226,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
     await store.bundle.toggleLesson(store.lessons[0]);
     expect(store.bundle.items[0].coverAsset?.id).toBe(ctx.assets.leaf1.id);
 
@@ -1276,6 +1280,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
     await store.bundle.toggleLesson(store.lessons[0]);
 
     expect(store.bundle.sizeTier).toBe('amber');
@@ -1507,6 +1512,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     // Expanded Lesson search matches linked Asset display title and notes
     await store.setSearchQuery('Origami Paper Tree');
@@ -1608,6 +1614,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     // Add lesson to Bundle and open it
     await store.bundle.toggleLesson(store.lessons[0]);
@@ -1680,6 +1687,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     const emptyLesson = store.lessons.find((l) => l.id === ctx.lessons.empty.id)!;
     const withTextLesson = store.lessons.find((l) => l.id === ctx.lessons.withText.id)!;
@@ -1722,6 +1730,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     // 1. Create a standalone text Asset under Christmas with tags
     const standalone = await store.createTextAsset({
@@ -1917,6 +1926,7 @@ describe('VaultStore', () => {
     const control = wrapVaultSnapshotControl(ctx.vault);
     const store = createVaultStore({ vault: control.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     const sheetId = ctx.assets.sheet.id;
     const gameId = ctx.assets.game.id;
@@ -2109,6 +2119,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     await store.bundle.toggleLesson(store.lessons[0]);
     expect(store.bundle.items[0].themeIds).toEqual([ctx.themes.autumn.id]);
@@ -2157,6 +2168,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     // Queue Lesson in Bundle WITHOUT opening it as activeLesson
     await store.bundle.toggleLesson(store.lessons[0]);
@@ -2244,6 +2256,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     // Open Trail Notes in Inspector, then switch to Music Theme so Trail Notes is filtered out of store.assets
     await store.setActiveTab('assets');
@@ -2367,7 +2380,7 @@ describe('VaultStore', () => {
     const genAfterSwitch = store.vaultGeneration;
     expect(genAfterSwitch).toBeGreaterThan(genAfterInit);
     expect(store.activeVault?.name).toBe('ResetVaultB');
-    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.navSelection).toEqual({ kind: 'timetable' });
     expect(store.activeTab).toBe('assets');
     expect(store.searchQuery).toBe('');
     expect(store.assetFilterKind).toBeNull();
@@ -2386,7 +2399,7 @@ describe('VaultStore', () => {
     expect(store.missingVaultPath).toBe(missingPath);
     expect(store.activeVault).toBeNull();
     expect(store.activeTab).toBe('assets');
-    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.navSelection).toEqual({ kind: 'timetable' });
     expect(store.searchQuery).toBe('');
     expect(store.assets).toEqual([]);
   });
@@ -2401,7 +2414,7 @@ describe('VaultStore', () => {
     const store = createVaultStore({ vault: ctx.vault, shell: ctx.shell });
     await store.initialize();
 
-    expect(store.navSelection).toEqual({ kind: 'all' });
+    expect(store.navSelection).toEqual({ kind: 'timetable' });
     expect(store.activeTab).toBe('assets');
 
     // Switch to Lessons, then click a Theme -> defaults back to Assets
@@ -2518,6 +2531,7 @@ describe('VaultStore', () => {
     ctx.shell.queueFolderResponse(vaultB.path);
     await store.openExistingVault();
     expect(store.activeVault?.name).toBe('RaceVaultB');
+    await store.selectNav({ kind: 'all' });
     expect(store.lessons.map((l) => l.title)).toEqual(['Volcano Lab']);
 
     expect(gates).toHaveLength(1);
@@ -2561,6 +2575,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: gatedVault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     const l1Summary = store.lessons.find((l) => l.id === ctx.lessons.l1.id)!;
     const l2Summary = store.lessons.find((l) => l.id === ctx.lessons.l2.id)!;
@@ -2684,6 +2699,7 @@ describe('VaultStore', () => {
     const ctrl = wrapVaultSnapshotControl(ctx.vault);
     const store = createVaultStore({ vault: ctrl.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
     ctrl.queryOps.length = 0;
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -2848,6 +2864,7 @@ describe('VaultStore', () => {
     const faultVault = withVaultFaults(ctx.vault);
     const store = createVaultStore({ vault: faultVault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     const note = store.assets.find((a) => a.id === ctx.assets.note.id)!;
     await store.inspector.open(note);
@@ -2895,6 +2912,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctrl.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     const cachedPoster = store.assets.find((a) => a.id === ctx.assets.poster.id)!;
     const cachedSheet = store.assets.find((a) => a.id === ctx.assets.worksheet.id)!;
@@ -3011,6 +3029,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: gatedVault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
 
     const l1 = store.lessons.find((l) => l.id === ctx.lessons.l1.id)!;
     const l2 = store.lessons.find((l) => l.id === ctx.lessons.l2.id)!;
@@ -3056,6 +3075,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctrl.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
     ctrl.queryOps.length = 0;
 
     // 1. openLesson issues getVaultSnapshot exclusively (zero getLesson calls)
@@ -3120,6 +3140,7 @@ describe('VaultStore', () => {
 
     const store = createVaultStore({ vault: ctrl.vault, shell: ctx.shell });
     await store.initialize();
+    await store.selectNav({ kind: 'all' });
     expect('refreshEstimate' in store.bundle).toBe(false);
 
     const l1 = store.lessons.find((l) => l.id === ctx.lessons.l1.id)!;

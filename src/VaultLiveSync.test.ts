@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import { StdioVaultClient } from './test/stdioVaultClient';
-import { renderApp } from './test/testVaultHarness';
+import { openLibraryAll, openTimetableWeek, renderApp } from './test/testVaultHarness';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -15,6 +15,7 @@ describe('Live background Vault refresh via onVaultChanged', () => {
     const user = userEvent.setup();
     const ctx = await renderApp(App, { vaultName: 'LiveVaultSync' });
     const vaultRoot = ctx.vaultInfo!.path;
+    await openLibraryAll();
 
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
     expect(within(nav).queryByRole('button', { name: /^weather & seasons$/i })).not.toBeInTheDocument();
@@ -104,7 +105,6 @@ describe('Live background Vault refresh via onVaultChanged', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-03-11T10:00:00'));
 
-    const user = userEvent.setup();
     const ctx = await renderApp(App, {
       vaultName: 'LiveTimetableSync',
       seed: {
@@ -140,8 +140,7 @@ describe('Live background Vault refresh via onVaultChanged', () => {
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Verify initial untouched Timetable Week state

@@ -3,6 +3,7 @@
     Calendar,
     CalendarCog,
     CalendarDays,
+    CalendarOff,
     Check,
     ChevronDown,
     ChevronLeft,
@@ -10,9 +11,11 @@
     ClipboardCheck,
     Copy,
     Library,
+    Printer,
     X,
   } from 'lucide-svelte';
   import { useCalendarStore, useTimetableStore } from '$lib/context/appContext';
+  import { tryUseShellModals } from '$lib/context/shellModals';
   import type { CalendarEvent } from '$lib/types';
   import { getThemeColorOption } from '$lib/types/themeCatalog';
   import { formatCalendarEventAriaLabel, formatCalendarEventTooltip } from '$lib/utils/calendarDate';
@@ -22,11 +25,14 @@
   import {
     getCurrentWeekStartDate,
     getTodayIsoDate,
+    getWeekdayMeta,
     isoDateForWeekday,
     isWeekendIsoDate,
+    shiftIsoDate,
     shiftWeekStartDate,
   } from '$lib/utils/timetableDate';
   import type { TimetablePopovers } from '$lib/utils/timetablePopovers.svelte';
+  import TimetableDayOffPopover from './TimetableDayOffPopover.svelte';
   import TimetableWeekNote from './TimetableWeekNote.svelte';
 
   interface Props {
@@ -46,6 +52,15 @@
   const timetable = useTimetableStore();
   const week = $derived(timetable.week);
   const calendar = useCalendarStore();
+  const shellModals = tryUseShellModals();
+  const isDayMode = $derived(timetable.viewMode === 'day');
+  const selectedDay = $derived(timetable.selectedDay);
+  const selectedDayPrep = $derived(
+    selectedDay ? (timetable.prepDayByWeekday.get(selectedDay.weekday) ?? null) : null
+  );
+  const openDayOffWeekday = $derived(
+    popovers.active?.kind === 'day-off' ? popovers.active.weekday : null
+  );
   interface InactiveWeekendCalendarEvent {
     event: CalendarEvent;
     dayLabel: string;
@@ -96,7 +111,8 @@
   const todayIso = $derived(getTodayIsoDate());
   const currentWeekStartIso = $derived(getCurrentWeekStartDate());
   const showWeekendNextWeekCue = $derived(
-    week !== null &&
+    !isDayMode &&
+      week !== null &&
       timetable.isCurrentWeek &&
       isWeekendIsoDate(todayIso) &&
       !week.days.some((d) => d.date === todayIso)
@@ -107,6 +123,27 @@
     { label: '+2 Weeks', weekStart: shiftWeekStartDate(currentWeekStartIso, 2) },
     { label: '+4 Weeks', weekStart: shiftWeekStartDate(currentWeekStartIso, 4) },
   ]);
+  const dayJumpPresets = $derived([
+    { label: 'Today', isoDate: todayIso },
+    { label: 'Tomorrow', isoDate: shiftIsoDate(todayIso, 1) },
+    { label: 'Next Week', isoDate: shiftWeekStartDate(currentWeekStartIso, 1) },
+    { label: '+2 Weeks', isoDate: shiftWeekStartDate(currentWeekStartIso, 2) },
+  ]);
+
+  async function handleSetDayOff(
+    weekday: number,
+    isDayOff: boolean,
+    reason: string | null
+  ): Promise<boolean> {
+    const saved = await timetable.setDayOff(weekday, isDayOff, reason);
+    if (saved) {
+      const meta = getWeekdayMeta(weekday);
+      announce(
+        isDayOff ? `Marked ${meta.longLabel} as Day Off` : `Cleared Day Off for ${meta.longLabel}`
+      );
+    }
+    return saved;
+  }
 
   const activeWeekHasContent = $derived.by(() => {
     if (!week) {
@@ -147,15 +184,54 @@
     </h1>
 
     <div
+      role="tablist"
+      aria-label="Timetable view mode"
+      data-testid="timetable-view-mode-switch"
+      class="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={timetable.viewMode === 'week'}
+        title="Week View (W)"
+        onclick={() => {
+          popovers.close();
+          timetable.setViewMode('week');
+        }}
+        class="rounded-md px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {timetable.viewMode === 'week'
+          ? 'bg-white text-slate-900 shadow-2xs'
+          : 'text-slate-600 hover:text-slate-900'}"
+      >
+        Week
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={timetable.viewMode === 'day'}
+        title="Day View (D)"
+        onclick={() => {
+          popovers.close();
+          timetable.setViewMode('day');
+        }}
+        class="rounded-md px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {timetable.viewMode === 'day'
+          ? 'bg-white text-emerald-700 shadow-2xs'
+          : 'text-slate-600 hover:text-slate-900'}"
+      >
+        Day
+      </button>
+    </div>
+
+    <div
       role="group"
-      aria-label="Week navigation"
+      aria-label={isDayMode ? 'Day navigation' : 'Week navigation'}
       class="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5"
     >
       <button
         type="button"
-        aria-label="Previous Week"
-        title="Previous Week ([)"
-        onclick={() => void timetable.goToPreviousWeek()}
+        aria-label={isDayMode ? 'Previous Day' : 'Previous Week'}
+        title={isDayMode ? 'Previous Day ([)' : 'Previous Week ([)'}
+        onclick={() =>
+          void (isDayMode ? timetable.goToPreviousDay() : timetable.goToPreviousWeek())}
         class="rounded-md p-1.5 text-slate-600 transition-colors hover:bg-white hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
       >
         <ChevronLeft class="h-4 w-4" />
@@ -164,7 +240,9 @@
         type="button"
         title="Today (T)"
         onclick={() => void timetable.goToToday()}
-        class="rounded-md px-2 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 @[1080px]/timetable:px-2.5 {timetable.isCurrentWeek
+        class="rounded-md px-2 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 @[1080px]/timetable:px-2.5 {(isDayMode
+          ? timetable.isSelectedDateToday
+          : timetable.isCurrentWeek)
           ? 'bg-white text-emerald-700 shadow-2xs'
           : 'text-slate-700 hover:bg-white hover:text-slate-900'}"
       >
@@ -172,9 +250,9 @@
       </button>
       <button
         type="button"
-        aria-label="Next Week"
-        title="Next Week (])"
-        onclick={() => void timetable.goToNextWeek()}
+        aria-label={isDayMode ? 'Next Day' : 'Next Week'}
+        title={isDayMode ? 'Next Day (])' : 'Next Week (])'}
+        onclick={() => void (isDayMode ? timetable.goToNextDay() : timetable.goToNextWeek())}
         class="rounded-md p-1.5 text-slate-600 transition-colors hover:bg-white hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
       >
         <ChevronRight class="h-4 w-4" />
@@ -184,11 +262,11 @@
     <div class="relative min-w-0">
       <button
         type="button"
-        data-testid="timetable-week-range"
+        data-testid={isDayMode ? 'timetable-day-date' : 'timetable-week-range'}
         aria-haspopup="dialog"
         aria-expanded={popovers.active?.kind === 'week-jump'}
         data-popover-trigger="week-jump"
-        title="Jump to any week"
+        title={isDayMode ? 'Jump to any date' : 'Jump to any week'}
         onclick={() => {
           popovers.toggle('week-jump');
         }}
@@ -196,7 +274,9 @@
           ? 'bg-slate-100 text-slate-900'
           : ''}"
       >
-        <span class="truncate">{timetable.weekDateRangeLabel}</span>
+        <span class="truncate">
+          {isDayMode ? timetable.selectedDateLabel : timetable.weekDateRangeLabel}
+        </span>
         <ChevronDown
           class="h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none {popovers.active?.kind === 'week-jump'
             ? 'rotate-180'
@@ -216,15 +296,17 @@
           }}
           use:focusTrap={{ trap: false }}
           role="dialog"
-          aria-label="Jump to week"
-          data-testid="week-jump-popover"
+          aria-label={isDayMode ? 'Jump to date' : 'Jump to week'}
+          data-testid={isDayMode ? 'day-jump-popover' : 'week-jump-popover'}
           class="lv-popover-enter origin-top-left fixed z-50 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-xl ring-1 ring-slate-900/5"
         >
           <div class="flex items-center justify-between gap-2 pb-2">
-            <span class="text-xs font-semibold text-slate-900">Jump to week</span>
+            <span class="text-xs font-semibold text-slate-900">
+              {isDayMode ? 'Jump to date' : 'Jump to week'}
+            </span>
             <button
               type="button"
-              aria-label="Close week picker"
+              aria-label={isDayMode ? 'Close date picker' : 'Close week picker'}
               onclick={() => popovers.close('week-jump')}
               class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
             >
@@ -238,35 +320,55 @@
               type="date"
               data-autofocus
               aria-label="Jump to date"
-              value={timetable.displayedWeekStart}
+              value={isDayMode ? timetable.selectedDate : timetable.displayedWeekStart}
               onchange={(event) => {
                 const picked = (event.currentTarget as HTMLInputElement).value;
                 if (picked) {
                   popovers.close('week-jump');
-                  void timetable.goToWeek(picked);
+                  void (isDayMode ? timetable.selectDate(picked) : timetable.goToWeek(picked));
                 }
               }}
               class="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
             />
           </label>
 
-          <div class="mt-2.5 grid grid-cols-2 gap-1.5 border-t border-slate-100 pt-2.5">
-            {#each weekJumpPresets as preset (preset.label)}
-              {@const isActivePreset = timetable.displayedWeekStart === preset.weekStart}
-              <button
-                type="button"
-                onclick={() => {
-                  popovers.close('week-jump');
-                  void timetable.goToWeek(preset.weekStart);
-                }}
-                class="rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {isActivePreset
-                  ? 'border-emerald-200 bg-emerald-50 font-semibold text-emerald-800'
-                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'}"
-              >
-                {preset.label}
-              </button>
-            {/each}
-          </div>
+          {#if isDayMode}
+            <div class="mt-2.5 grid grid-cols-2 gap-1.5 border-t border-slate-100 pt-2.5">
+              {#each dayJumpPresets as preset (preset.label)}
+                {@const isActivePreset = timetable.selectedDate === preset.isoDate}
+                <button
+                  type="button"
+                  onclick={() => {
+                    popovers.close('week-jump');
+                    void timetable.selectDate(preset.isoDate);
+                  }}
+                  class="rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {isActivePreset
+                    ? 'border-emerald-200 bg-emerald-50 font-semibold text-emerald-800'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'}"
+                >
+                  {preset.label}
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <div class="mt-2.5 grid grid-cols-2 gap-1.5 border-t border-slate-100 pt-2.5">
+              {#each weekJumpPresets as preset (preset.label)}
+                {@const isActivePreset = timetable.displayedWeekStart === preset.weekStart}
+                <button
+                  type="button"
+                  onclick={() => {
+                    popovers.close('week-jump');
+                    void timetable.goToWeek(preset.weekStart);
+                  }}
+                  class="rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {isActivePreset
+                    ? 'border-emerald-200 bg-emerald-50 font-semibold text-emerald-800'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'}"
+                >
+                  {preset.label}
+                </button>
+              {/each}
+            </div>
+          {/if}
         </div>
       {/if}
     </div>
@@ -284,7 +386,79 @@
   </div>
 
   <div class="flex shrink-0 items-center gap-1.5 @[1080px]/timetable:gap-2">
-    <div class="relative">
+    {#if isDayMode && week && !showFirstRunSetup && selectedDay}
+      <div class="relative">
+        <button
+          type="button"
+          data-testid="timetable-header-day-off-btn"
+          aria-haspopup="dialog"
+          aria-expanded={openDayOffWeekday === selectedDay.weekday}
+          data-popover-trigger="day-off:{selectedDay.weekday}"
+          title={selectedDay.isDayOff ? 'Edit Day Off' : 'Mark Day Off'}
+          onclick={() => {
+            popovers.active =
+              openDayOffWeekday === selectedDay.weekday
+                ? null
+                : { kind: 'day-off', weekday: selectedDay.weekday };
+          }}
+          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-2xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 {selectedDay.isDayOff
+            ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'}"
+        >
+          <CalendarOff
+            class="h-3.5 w-3.5 shrink-0 {selectedDay.isDayOff ? 'text-amber-700' : 'text-slate-500'}"
+            aria-hidden="true"
+          />
+          <span>{selectedDay.isDayOff ? 'Day Off' : 'Mark Day Off'}</span>
+        </button>
+
+        {#if openDayOffWeekday === selectedDay.weekday}
+          <TimetableDayOffPopover
+            day={selectedDay}
+            alignRight={true}
+            onSave={(isDayOff, reason) => handleSetDayOff(selectedDay.weekday, isDayOff, reason)}
+            onRemoveExtraDay={selectedDay.isExtraDay
+              ? () => timetable.toggleExtraDay(selectedDay.weekday, false)
+              : undefined}
+            onClose={() => {
+              if (openDayOffWeekday === selectedDay.weekday) {
+                popovers.close('day-off');
+              }
+            }}
+          />
+        {/if}
+      </div>
+
+      <button
+        type="button"
+        data-testid="timetable-header-print-day-btn"
+        disabled={selectedDay.isDayOff}
+        title={selectedDay.isDayOff
+          ? 'Day is marked as Day Off'
+          : `Print ${getWeekdayMeta(selectedDay.weekday).longLabel} (⌘P)`}
+        onclick={() =>
+          shellModals?.openPrintBatch({
+            kind: 'timetableDay',
+            weekStartDate: week.weekStartDate,
+            weekday: selectedDay.weekday,
+          })}
+        class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 disabled:cursor-not-allowed disabled:opacity-45"
+      >
+        <Printer class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+        <span>Print Day</span>
+        {#if selectedDayPrep && selectedDayPrep.remainingPrintCount > 0}
+          <span
+            data-testid="timetable-header-print-day-badge"
+            class="rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold leading-none tabular-nums text-slate-700"
+          >
+            {selectedDayPrep.remainingPrintCount}
+          </span>
+        {/if}
+      </button>
+    {/if}
+
+    {#if !isDayMode}
+      <div class="relative">
       <button
         type="button"
         aria-label={timetable.isCopyingPreviousWeek
@@ -371,7 +545,8 @@
           </div>
         </div>
       {/if}
-    </div>
+      </div>
+    {/if}
 
     {#if week && !showFirstRunSetup}
       {@const weekPrep = timetable.prepChecklist}
@@ -452,9 +627,11 @@
   </div>
 </header>
 
-<TimetableWeekNote {popovers} {showFirstRunSetup} />
+{#if !isDayMode}
+  <TimetableWeekNote {popovers} {showFirstRunSetup} />
+{/if}
 
-{#if week && inactiveWeekendCalendarEvents.length > 0}
+{#if !isDayMode && week && inactiveWeekendCalendarEvents.length > 0}
   <div
     data-testid="timetable-weekend-events-note"
     class="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-slate-200/80 bg-slate-50/70 px-4 py-1.5 text-xs text-slate-600 lg:px-6"

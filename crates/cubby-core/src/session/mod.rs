@@ -220,6 +220,9 @@ impl VaultSession {
             VaultQuery::ListLessons { input } => self
                 .with_vault(|vault| vault.list_lessons(input))
                 .map(|data| VaultQueryReply::ListLessons { data }),
+            VaultQuery::GetLessonDetails { lesson_ids } => self
+                .with_vault(|vault| vault.get_lesson_details(&lesson_ids))
+                .map(|data| VaultQueryReply::GetLessonDetails { data }),
             VaultQuery::ListAssetLessons { asset_id } => self
                 .with_vault(|vault| vault.list_asset_lessons(&asset_id))
                 .map(|data| VaultQueryReply::ListAssetLessons { data }),
@@ -5956,5 +5959,168 @@ mod tests {
         assert_eq!(result.target_class_name, "K2 Bears");
         assert_eq!(result.counts.students.new_count, 1);
         assert_eq!(result.counts.observations.new_count, 1);
+    }
+
+    #[test]
+    fn session_query_get_lesson_details_batches_dedupes_orders_and_hydrates_assets_and_groups() {
+        let dir = TempDir::new().expect("temp dir");
+        let source_dir = dir.path().join("imports");
+        fs::create_dir_all(&source_dir).expect("source dir");
+
+        let pdf_src = source_dir.join("sheet.pdf");
+        fs::write(&pdf_src, b"%PDF-1.4 sheet").expect("write pdf");
+        let audio_src = source_dir.join("song.mp3");
+        fs::write(&audio_src, b"ID3 audio").expect("write mp3");
+        let img_src = source_dir.join("card.png");
+        fs::write(&img_src, b"\x89PNG\r\n\x1a\ncard").expect("write png");
+
+        let (session, _) = test_session(&dir);
+        let vault_path = dir.path().join("LessonDetailsSessionVault");
+        session
+            .execute(VaultRequest::Session(VaultSessionCmd::CreateVault {
+                path: vault_path.to_string_lossy().into_owned(),
+            }))
+            .expect("create vault");
+
+        let lesson_a = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
+                input: CreateLessonInput {
+                    title: "Lesson A".to_string(),
+                    theme_ids: vec![],
+                },
+            }))
+            .expect("create lesson a")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let lesson_b = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateLesson {
+                input: CreateLessonInput {
+                    title: "Lesson B".to_string(),
+                    theme_ids: vec![],
+                },
+            }))
+            .expect("create lesson b")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateLesson { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // Link PDF + audio + text directly to Lesson A, plus a Prop
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: ImportFileAssetsInput {
+                    source_paths: vec![
+                        pdf_src.to_string_lossy().into_owned(),
+                        audio_src.to_string_lossy().into_owned(),
+                    ],
+                    lesson_id: Some(lesson_a.summary.id.clone()),
+                    ..Default::default()
+                },
+            }))
+            .expect("import files to lesson a");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateTextAsset {
+                input: CreateTextAssetInput {
+                    title: "Warmup Chant".to_string(),
+                    notes_markdown: "Clap twice".to_string(),
+                    lesson_id: Some(lesson_a.summary.id.clone()),
+                    ..Default::default()
+                },
+            }))
+            .expect("create text asset on lesson a");
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::AddProp {
+                lesson_id: lesson_a.summary.id.clone(),
+                label: "Tambourine".to_string(),
+            }))
+            .expect("add prop");
+
+        // Create an AssetGroup with an image and link it to Lesson B
+        let group = match session
+            .execute(VaultRequest::Mutate(VaultMutation::CreateAssetGroup {
+                input: CreateAssetGroupInput {
+                    title: Some("Craft Pack".to_string()),
+                    ..Default::default()
+                },
+            }))
+            .expect("create group")
+        {
+            VaultReply::Mutate(VaultMutationReply::CreateAssetGroup { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        session
+            .execute(VaultRequest::Mutate(VaultMutation::ImportFileAssets {
+                input: ImportFileAssetsInput {
+                    source_paths: vec![img_src.to_string_lossy().into_owned()],
+                    group_id: Some(group.id.clone()),
+                    ..Default::default()
+                },
+            }))
+            .expect("import image into group");
+        session
+            .execute(VaultRequest::Mutate(
+                VaultMutation::LinkAssetGroupsToLesson {
+                    lesson_id: lesson_b.summary.id.clone(),
+                    group_ids: vec![group.id.clone()],
+                },
+            ))
+            .expect("link group to lesson b");
+
+        // Empty query returns empty vec
+        let empty = match session
+            .execute(VaultRequest::Query(VaultQuery::GetLessonDetails {
+                lesson_ids: vec![],
+            }))
+            .expect("empty get_lesson_details")
+        {
+            VaultReply::Query(VaultQueryReply::GetLessonDetails { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(empty.is_empty());
+
+        // Batch query with duplicates, missing IDs, and custom order (B before A)
+        let details = match session
+            .execute(VaultRequest::Query(VaultQuery::GetLessonDetails {
+                lesson_ids: vec![
+                    "missing-before".to_string(),
+                    lesson_b.summary.id.clone(),
+                    lesson_a.summary.id.clone(),
+                    lesson_b.summary.id.clone(),
+                    "missing-after".to_string(),
+                ],
+            }))
+            .expect("batch get_lesson_details")
+        {
+            VaultReply::Query(VaultQueryReply::GetLessonDetails { data }) => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        assert_eq!(details.len(), 2);
+        assert_eq!(details[0].summary.id, lesson_b.summary.id);
+        assert_eq!(details[0].assets.len(), 0);
+        assert_eq!(details[0].asset_groups.len(), 1);
+        assert_eq!(details[0].asset_groups[0].id, group.id);
+        assert_eq!(details[0].asset_groups[0].assets.len(), 1);
+        assert_eq!(
+            details[0].asset_groups[0].assets[0].kind,
+            crate::vault::AssetKind::Image
+        );
+
+        assert_eq!(details[1].summary.id, lesson_a.summary.id);
+        assert_eq!(details[1].props.len(), 1);
+        assert_eq!(details[1].props[0].label, "Tambourine");
+        assert_eq!(details[1].assets.len(), 3);
+        let kinds: Vec<crate::vault::AssetKind> =
+            details[1].assets.iter().map(|a| a.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                crate::vault::AssetKind::Pdf,
+                crate::vault::AssetKind::Audio,
+                crate::vault::AssetKind::Text
+            ]
+        );
     }
 }

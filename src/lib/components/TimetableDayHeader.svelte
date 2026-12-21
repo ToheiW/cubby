@@ -80,33 +80,44 @@
   <div class="flex flex-col gap-1.5">
     <div class="flex items-start justify-between gap-1.5">
       <div class="min-w-0">
-        <div class="flex items-center gap-1.5">
-          <span
-            class="truncate text-xs font-semibold {day.isDayOff
-              ? 'text-slate-500 line-through decoration-amber-500/70'
-              : isToday
-                ? 'text-emerald-800'
-                : 'text-slate-900'}"
-          >
-            {meta.longLabel}
-          </span>
-          {#if day.isExtraDay}
-            <span
-              class="rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800"
-            >
-              Extra
-            </span>
-          {/if}
-        </div>
-        <div
-          class="text-[11px] {day.isDayOff
-            ? 'text-slate-600'
-            : isToday
-              ? 'font-medium text-emerald-700'
-              : 'text-slate-600'}"
+        <button
+          type="button"
+          data-testid="timetable-day-header-zoom"
+          title="Open {meta.longLabel} in Day View"
+          onclick={() => {
+            popovers.close();
+            void timetable.openDay(day.date);
+          }}
+          class="group -mx-1 -my-0.5 block min-w-0 max-w-full rounded-md px-1 py-0.5 text-left transition hover:bg-slate-200/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50"
         >
-          {formatDayHeaderDate(day.date)}
-        </div>
+          <div class="flex items-center gap-1.5">
+            <span
+              class="truncate text-xs font-semibold group-hover:underline {day.isDayOff
+                ? 'text-slate-500 line-through decoration-amber-500/70'
+                : isToday
+                  ? 'text-emerald-800'
+                  : 'text-slate-900'}"
+            >
+              {meta.longLabel}
+            </span>
+            {#if day.isExtraDay}
+              <span
+                class="rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800"
+              >
+                Extra
+              </span>
+            {/if}
+          </div>
+          <div
+            class="text-[11px] {day.isDayOff
+              ? 'text-slate-600'
+              : isToday
+                ? 'font-medium text-emerald-700'
+                : 'text-slate-600'}"
+          >
+            {formatDayHeaderDate(day.date)}
+          </div>
+        </button>
       </div>
 
       <div class="flex shrink-0 items-center gap-1">

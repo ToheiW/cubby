@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { renderApp } from './test/testVaultHarness';
+import { openLibraryAll, renderApp } from './test/testVaultHarness';
 import App from './App.svelte';
 
 function writeInboxFile(vaultRoot: string, relativePath: string, content: string | Uint8Array): void {
@@ -53,6 +53,7 @@ describe('Vault Inbox — sidebar badge, Split-Triage shell, previews & external
     });
 
     // Switch to Assets tab under All, Unassigned, and Autumn Theme — untriaged files never appear
+    await openLibraryAll();
     await user.click(screen.getByRole('tab', { name: /^assets$/i }));
     expect(screen.queryByText(/leaf-guide/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/acorn/i)).not.toBeInTheDocument();

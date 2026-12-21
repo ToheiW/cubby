@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import { StdioVaultClient } from './test/stdioVaultClient';
-import { renderApp } from './test/testVaultHarness';
+import { openTimetableWeek, renderApp } from './test/testVaultHarness';
 import { readZipEntryNames, readZipTextEntry } from './test/zipUtils';
 
 afterEach(() => {
@@ -127,8 +127,7 @@ describe('Timetable — read-only Calendar Event day headers, weekend note & Bun
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const grid = await screen.findByTestId('timetable-grid');
 
     // Verify day-header Calendar Event pills on Mon–Fri (Dec 7–11)
@@ -255,8 +254,7 @@ describe('Timetable — read-only Calendar Event day headers, weekend note & Bun
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Weekend note appears with both weekend events (Sat–Sun deduplicated)
@@ -351,8 +349,7 @@ describe('Timetable — read-only Calendar Event day headers, weekend note & Bun
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     await user.click(screen.getByRole('button', { name: /export week as bundle/i }));
@@ -381,15 +378,13 @@ describe('Timetable — read-only Calendar Event day headers, weekend note & Bun
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-09T10:00:00'));
 
-    const user = userEvent.setup();
     const ctx = await renderApp(App, {
       vaultName: 'TimetableLiveCalendarSyncVault',
     });
     await seedMonFriTemplate(ctx);
     const vaultRoot = ctx.vaultInfo!.path;
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     expect(screen.queryByTestId('timetable-day-calendar-event')).not.toBeInTheDocument();

@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import { renderApp } from './test/testVaultHarness';
+import { renderLibraryApp as renderApp } from './test/testVaultHarness';
 
 describe('Asset Groups — Tracer Bullet (Create, Display & Inspect)', () => {
   it('groups 2+ selected standalone Assets, renders stacked Grid card, autosaves title/notes, drills into member with Back button, and reconciles counts', async () => {
@@ -307,7 +307,7 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
 
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     const grid = await screen.findByTestId('asset-grid');
-    const groupCard = within(grid).getByTestId(`asset-group-card-${group.id}`);
+    const groupCard = await within(grid).findByTestId(`asset-group-card-${group.id}`);
     await user.click(within(groupCard).getByRole('button', { name: /inspect snowman craft/i }));
 
     const drawer = await screen.findByTestId('asset-group-inspector-drawer');
@@ -466,8 +466,9 @@ describe('Asset Groups — Reorder, Cover, Remove, Ungroup & Delete', () => {
     const grid = await screen.findByTestId('asset-grid');
 
     // 1) Explicit Ungroup from Inspector footer (with inline confirmation)
+    const ungroupCard = await within(grid).findByTestId(`asset-group-card-${ungroupGroup.id}`);
     await user.click(
-      within(within(grid).getByTestId(`asset-group-card-${ungroupGroup.id}`)).getByRole('button', {
+      within(ungroupCard).getByRole('button', {
         name: /inspect dissolve me/i,
       })
     );

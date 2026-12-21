@@ -2,7 +2,7 @@ import { cleanup, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import { renderApp } from './test/testVaultHarness';
+import { renderLibraryApp as renderApp } from './test/testVaultHarness';
 
 class ControllableViewportObserver {
   static instances: ControllableViewportObserver[] = [];

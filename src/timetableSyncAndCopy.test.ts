@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderApp } from './test/testVaultHarness';
+import { openTimetableWeek, renderApp } from './test/testVaultHarness';
 import App from './App.svelte';
 
 afterEach(() => {
@@ -143,8 +143,7 @@ describe('Timetable — Apply current schedule sync & Copy from previous week', 
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // No drift banner initially
@@ -302,8 +301,7 @@ describe('Timetable — Apply current schedule sync & Copy from previous week', 
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     const copyBtnEmpty = screen.getByRole('button', { name: /copy from previous week/i });
@@ -464,8 +462,7 @@ describe('Timetable — Apply current schedule sync & Copy from previous week', 
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Clicking Copy from previous week opens confirmation popover instead of copying immediately
@@ -513,8 +510,7 @@ describe('Timetable — Apply current schedule sync & Copy from previous week', 
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // 1. Remove placed item from Slot -> Undo toast appears -> clicking Undo restores it
@@ -568,8 +564,7 @@ describe('Timetable — Apply current schedule sync & Copy from previous week', 
     });
     await seedThreeRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // 1. Day Off popover stays open with draft preserved when mutation fails
@@ -633,8 +628,7 @@ describe('Timetable — Apply current schedule sync & Copy from previous week', 
     });
     const template = await seedThreeRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Type an unsaved week note draft (leave input dirty) and open a Day Off popover

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
 import { StdioVaultClient } from './test/stdioVaultClient';
-import { renderApp } from './test/testVaultHarness';
+import { openLibraryAll, renderApp } from './test/testVaultHarness';
 
 describe('Classroom Daily Log, Triple-Entry Quick Capture, Coverage Radar & Student Peek', () => {
   it('retries a failed query, locks pending edits and reveals a filtered save', async () => {
@@ -117,6 +117,7 @@ describe('Classroom Daily Log, Triple-Entry Quick Capture, Coverage Radar & Stud
     });
 
     // Wait for Library to mount (we stay on Library during ⌘K @ and ⌘J!)
+    await openLibraryAll();
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
     expect(within(nav).getByRole('button', { name: /^all$/i })).toHaveAttribute(
       'aria-current',

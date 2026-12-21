@@ -3,11 +3,11 @@ import path from 'node:path';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import App from '../../App.svelte';
-import { createTestVault, renderApp } from '../../test/testVaultHarness';
+import { createTestVault, renderApp, renderLibraryApp } from '../../test/testVaultHarness';
 
 describe('Inbox in-app intake and macOS Dock drops (real Rust stdio bridge)', () => {
   it('supports Add Files… and window drag-and-drop on Inbox with collision suffixing and folder trash', async () => {
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       seed: {
         themes: [{ key: 'winter', name: 'Winter', icon: 'snowflake', color: 'sky' }],
       },
@@ -91,7 +91,7 @@ describe('Inbox in-app intake and macOS Dock drops (real Rust stdio bridge)', ()
   });
 
   it('handles warm Dock drops without interrupting active work and shows View Inbox + Trash toasts', async () => {
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       seed: {
         lessons: [{ key: 'l1', title: 'Rainstorm Song' }],
       },

@@ -284,6 +284,46 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     },
   },
   {
+    id: 'context.print-timetable-day',
+    title: 'Print Focused Timetable Day',
+    category: 'context',
+    aliases: ['printer', 'batch print', 'print day', 'timetable day'],
+    subtitle: (ctx) => ctx.vaultStore.timetable.selectedDateLabel,
+    shortcut: { key: 'p', mod: true, display: ['⌘', 'P'] },
+    isVisible: (ctx) =>
+      isTimetableView(ctx) &&
+      ctx.vaultStore.timetable.viewMode === 'day' &&
+      Boolean(ctx.vaultStore.timetable.week) &&
+      !ctx.vaultStore.inspector.asset &&
+      !ctx.vaultStore.inspector.group,
+    isEnabled: (ctx) => {
+      const day = ctx.vaultStore.timetable.selectedDay;
+      return Boolean(day && !day.isDayOff);
+    },
+    disabledReason: (ctx) => {
+      const day = ctx.vaultStore.timetable.selectedDay;
+      if (!day) {
+        return 'No teaching Slots on this day';
+      }
+      if (day.isDayOff) {
+        return 'Focused day is marked as Day Off';
+      }
+      return null;
+    },
+    isContextBoosted: () => true,
+    execute: (ctx) => {
+      const tt = ctx.vaultStore.timetable;
+      if (!tt.selectedDay || tt.selectedDay.isDayOff) {
+        return;
+      }
+      ctx.shellModals.openPrintBatch({
+        kind: 'timetableDay',
+        weekStartDate: tt.displayedWeekStart,
+        weekday: tt.selectedDay.weekday,
+      });
+    },
+  },
+  {
     id: 'context.toggle-timetable-library',
     title: 'Toggle Timetable Library Drawer',
     category: 'context',
@@ -334,6 +374,36 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     execute: async (ctx) => {
       ctx.vaultStore.inspector.close();
       await ctx.vaultStore.selectNav({ kind: 'timetable' });
+    },
+  },
+  {
+    id: 'nav.timetable-day-view',
+    title: 'Timetable: Day View',
+    category: 'navigate',
+    aliases: ['day view', 'today view', 'daily timetable', 'single day'],
+    hintShortcutDisplay: ['D'],
+    isContextBoosted: (ctx) => isTimetableView(ctx),
+    execute: async (ctx) => {
+      ctx.vaultStore.inspector.close();
+      ctx.vaultStore.timetable.setViewMode('day');
+      if (!isTimetableView(ctx)) {
+        await ctx.vaultStore.selectNav({ kind: 'timetable' });
+      }
+    },
+  },
+  {
+    id: 'nav.timetable-week-view',
+    title: 'Timetable: Week View',
+    category: 'navigate',
+    aliases: ['week view', 'weekly grid', 'timetable grid', 'full week'],
+    hintShortcutDisplay: ['W'],
+    isContextBoosted: (ctx) => isTimetableView(ctx),
+    execute: async (ctx) => {
+      ctx.vaultStore.inspector.close();
+      ctx.vaultStore.timetable.setViewMode('week');
+      if (!isTimetableView(ctx)) {
+        await ctx.vaultStore.selectNav({ kind: 'timetable' });
+      }
     },
   },
   {
@@ -689,6 +759,25 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     category: 'prep',
     aliases: ['print', 'printer', 'batch print', 'copies', 'today'],
     shortcut: { key: 'p', mod: true, display: ['⌘', 'P'] },
+    isEnabled: (ctx) =>
+      !(
+        isTimetableView(ctx) &&
+        ctx.vaultStore.timetable.viewMode === 'day' &&
+        Boolean(ctx.vaultStore.timetable.week) &&
+        (!ctx.vaultStore.timetable.selectedDay || ctx.vaultStore.timetable.selectedDay.isDayOff)
+      ),
+    disabledReason: (ctx) => {
+      if (
+        isTimetableView(ctx) &&
+        ctx.vaultStore.timetable.viewMode === 'day' &&
+        Boolean(ctx.vaultStore.timetable.week)
+      ) {
+        const day = ctx.vaultStore.timetable.selectedDay;
+        if (!day) return 'No teaching Slots on this day';
+        if (day.isDayOff) return 'Focused day is marked as Day Off';
+      }
+      return null;
+    },
     execute: (ctx) => {
       ctx.shellModals.openPrintBatch({
         kind: 'timetableDay',

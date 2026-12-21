@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { createTestVault, renderApp } from './test/testVaultHarness';
+import { createTestVault, openLibraryAll, renderApp, renderLibraryApp } from './test/testVaultHarness';
 import { readZipEntryNames } from './test/zipUtils';
 import App from './App.svelte';
 
@@ -20,8 +20,11 @@ describe('App walking skeleton & Vault picker flows', () => {
 
     const switcher = await screen.findByRole('button', { name: /switch vault/i });
     expect(switcher).toHaveTextContent('MyTeachingVault');
+    expect(await screen.findByTestId('timetable-empty-setup')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^All$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /no theme/i })).toBeInTheDocument();
+
+    await openLibraryAll();
     expect(screen.getByRole('tab', { name: /^Assets$/i })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByText(/no assets in all yet/i)).toBeInTheDocument();
   });
@@ -147,7 +150,7 @@ describe('App walking skeleton & Vault picker flows', () => {
 
 describe('Theme management & sidebar navigation', () => {
   function renderWithThemes() {
-    return renderApp(App, {
+    return renderLibraryApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [
@@ -274,7 +277,7 @@ describe('Theme management & sidebar navigation', () => {
 
 describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
   async function renderWithThemesAndLessons() {
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [
@@ -486,7 +489,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
 
   it('keeps Lessons intact and visible under All Lessons and Unassigned after deleting their only Theme', async () => {
     const user = userEvent.setup();
-    await renderApp(App, {
+    await renderLibraryApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [{ key: 'only', name: 'Autumn Leaves', icon: 'leaf', color: 'orange' }],
@@ -512,7 +515,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
 
   it('prompts for confirmation before deleting a Lesson, keeps linked Assets intact, and records zero Trash paths (ADR-0003)', async () => {
     const user = userEvent.setup();
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [
@@ -572,7 +575,7 @@ describe('Lesson CRUD, visual grid/list views & M:N Theme assignment', () => {
 
 describe('Freeform Tags, inline autocomplete & pill filtering', () => {
   async function renderWithTaggedLessons() {
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [
@@ -784,7 +787,7 @@ describe('Freeform Tags, inline autocomplete & pill filtering', () => {
 
 describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
   async function renderWithMarkdownLessons() {
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [{ key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' }],
@@ -897,7 +900,7 @@ describe('TipTap WYSIWYG Markdown editor for Lesson aims & notes', () => {
 
 describe('Stateless Props list on Lessons', () => {
   async function renderWithPropsLesson() {
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'SpringVault',
       seed: {
         lessons: [
@@ -1021,6 +1024,7 @@ describe('Stateless Props list on Lessons', () => {
     ctx.view.unmount();
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^Lessons$/i }));
     await user.click(await screen.findByText('Rhythm Circle'));
     await screen.findByLabelText(/lesson title/i);
@@ -1036,7 +1040,7 @@ describe('Stateless Props list on Lessons', () => {
 
 describe('Copy-on-import Assets, asset-scoped storage & post-import Trash toast', () => {
   async function renderForAssets() {
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'SpringVault',
       seed: {
         lessons: [{ key: 'soundSafari', title: 'Sound Safari' }],
@@ -1209,7 +1213,7 @@ describe('Copy-on-import Assets, asset-scoped storage & post-import Trash toast'
 
 describe('Multi-field instant search across the Vault', () => {
   async function renderForSearch() {
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'SearchVault',
       seed: {
         themes: [
@@ -1357,7 +1361,7 @@ describe('Multi-field instant search across the Vault', () => {
 
 describe('Thumbnails, Cover selection & Quick Preview modal', () => {
   async function renderForVisualPreview() {
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'SpringVault',
       seed: {
         themes: [{ key: 'senses', name: 'The Senses', icon: 'ear', color: 'amber' }],
@@ -1541,7 +1545,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
   it('queues Lessons across Themes from Grid, List, and Detail views into the collapsible Bundle drawer, reorders, shows green/amber/red WeChat tiers, and exports a real ZIP with missing-file warnings', async () => {
     const user = userEvent.setup();
     const MB = 1024 * 1024;
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'BundleVault',
       exportDate: '2026-11-30',
       seed: {
@@ -1676,7 +1680,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
 
   it('surfaces a dismissible Bundle export error alert via withVaultFaults without faking backend state', async () => {
     const user = userEvent.setup();
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'BundleVault',
       exportDate: '2026-11-30',
       seed: {
@@ -1706,7 +1710,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
 
   it('keeps Bundle export succeeded when Finder reveal fails and lets the user retry Reveal in Finder', async () => {
     const user = userEvent.setup();
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'BundleRevealUiVault',
       exportDate: '2026-11-30',
       seed: {
@@ -1752,7 +1756,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
   it('keeps queued Bundle drawer metadata and cover thumbnail live-synced when updating Lesson title, Theme, Tag, or deleting its cover Asset', async () => {
     const user = userEvent.setup();
     const MB = 1024 * 1024;
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'BundleSyncVault',
       seed: {
         themes: [
@@ -1830,7 +1834,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
   it('displays live WeChat size tier, Asset Group missing-file context, and exports group subfolders when queuing a Lesson linked to an Asset Group', async () => {
     const user = userEvent.setup();
     const MB = 1024 * 1024;
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'GroupBundleAppVault',
       exportDate: '2026-11-30',
       seed: {
@@ -1907,7 +1911,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
 describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', () => {
   it('switches between Lessons and Assets across All, Unassigned, and Themes in Grid/List views, unlinks Assets inside Lesson detail, and confirms safe Theme deletion', async () => {
     const user = userEvent.setup();
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'HolidayVault',
       seed: {
         themes: [{ key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' }],
@@ -2007,7 +2011,7 @@ describe('Reusable Assets, Lessons | Assets Theme switcher & Unlink workflow', (
 
 describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
   function renderImportTestApp() {
-    return renderApp(App, {
+    return renderLibraryApp(App, {
       vaultName: 'ImportUXVault',
       seed: {
         themes: [{ key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' }],
@@ -2215,7 +2219,7 @@ describe('Standalone file Asset import and ⌘ Copy vs. Move UX', () => {
 
 describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', () => {
   function renderFilterTestApp() {
-    return renderApp(App, {
+    return renderLibraryApp(App, {
       vaultName: 'InspirationVault',
       seed: {
         themes: [
@@ -2451,7 +2455,7 @@ describe('Assets filter bar (Multi-Tag AND, Kind, Unused) and expanded Search', 
 describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)', () => {
   async function renderLinkModalApp() {
     const MB = 1024 * 1024;
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'LinkModalVault',
       seed: {
         themes: [
@@ -2659,7 +2663,7 @@ describe('Lesson-first linking (Link Existing Asset modal inside Lesson Detail)'
 
 describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion', () => {
   function renderInspectorApp() {
-    return renderApp(App, {
+    return renderLibraryApp(App, {
       vaultName: 'HolidayVault',
       seed: {
         themes: [
@@ -2911,7 +2915,7 @@ describe('Text Assets, Asset Inspector Drawer, live sync & Vault deletion', () =
 
 describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson & atomic bulk Tag/Theme', () => {
   function renderBulkTestApp() {
-    return renderApp(App, {
+    return renderLibraryApp(App, {
       vaultName: 'InspirationVault',
       seed: {
         themes: [
@@ -3122,7 +3126,7 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
 
   it('does not leak Lessons-tab activeTag into New Text Asset opened from the Assets tab', async () => {
     const user = userEvent.setup();
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'TagLeakVault',
       seed: {
         themes: [{ key: 'christmas', name: 'Christmas', icon: 'sparkles', color: 'rose' }],
@@ -3167,7 +3171,7 @@ describe('Persistent multi-select in Assets tab — Create Lesson, Add to Lesson
 
 describe('Shared TagPicker & ThemePicker accessibility and dismissal ergonomics', () => {
   async function renderPickerApp() {
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'PickerErgonomicsVault',
       seed: {
         themes: [
@@ -3352,7 +3356,7 @@ describe('Shared TagPicker & ThemePicker accessibility and dismissal ergonomics'
 
   it('surfaces the missing-file warning immediately in the Asset Inspector when a file Asset is unlinked on disk after initial render', async () => {
     const user = userEvent.setup();
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'MissingOnOpenVault',
       seed: {
         fileAssets: [
@@ -3387,7 +3391,7 @@ describe('Shared TagPicker & ThemePicker accessibility and dismissal ergonomics'
 
   it('keeps NotesEditor focus and does not reload the PDF preview pane during debounced autosave in the Asset Inspector', async () => {
     const user = userEvent.setup();
-    const ctx = await renderApp(App, {
+    const ctx = await renderLibraryApp(App, {
       vaultName: 'InspectorNotesFocusVault',
       pdfOptions: { pageCount: 3 },
       seed: {

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import { StdioVaultClient } from './test/stdioVaultClient';
-import { renderApp } from './test/testVaultHarness';
+import { openLibraryAll, renderApp } from './test/testVaultHarness';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -66,6 +66,7 @@ describe('Calendar — Vault foundation, sidebar badge, per-Vault isolation & li
     });
 
     // Open manual Bundle drawer on library view first to prove Calendar hides it cleanly
+    await openLibraryAll();
     await user.click(await screen.findByRole('button', { name: /toggle bundle drawer/i }));
     expect(screen.getByRole('heading', { name: /^weekly bundle$/i })).toBeInTheDocument();
 

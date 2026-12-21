@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import { createTestVault } from './test/testVaultHarness';
+import { createTestVault, openLibraryAll } from './test/testVaultHarness';
 
 describe('Print Profiles & live per-Asset Print Settings', () => {
   it('manages Print Profiles in Settings, links them in Asset Inspector with live propagation, overrides, and clean detachment on delete', async () => {
@@ -18,6 +18,7 @@ describe('Print Profiles & live per-Asset Print Settings', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+    await openLibraryAll();
 
     // 1. Open Settings from the sidebar and create a Print Profile
     await user.click(await screen.findByTestId('sidebar-settings-button'));
@@ -216,6 +217,7 @@ describe('Print Profiles & live per-Asset Print Settings', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+    await openLibraryAll();
 
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     await user.click(await screen.findByText('Weather Poster'));
@@ -280,6 +282,7 @@ describe('Print Profiles & live per-Asset Print Settings', () => {
     const ctx = await createTestVault({ vaultName: 'PrintProfilesUxVault' });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+    await openLibraryAll();
 
     await user.click(await screen.findByTestId('sidebar-settings-button'));
     const settingsModal = await screen.findByTestId('settings-modal');
@@ -379,6 +382,7 @@ describe('Print Profiles & live per-Asset Print Settings', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
 
     // Text Asset omits Print Settings
@@ -431,6 +435,7 @@ describe('Print Profiles & live per-Asset Print Settings', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     await user.click(await screen.findByText('Unit Packet'));
 
@@ -593,6 +598,7 @@ describe('Print Profiles & live per-Asset Print Settings', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     await user.click(await screen.findByText('Science Poster'));
 

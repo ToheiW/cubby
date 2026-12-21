@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PrinterConfig, PrinterStatus } from '$lib/types';
 import { formatWeekDateRange } from '$lib/utils/timetableDate';
 import App from './App.svelte';
-import { createTestVault } from './test/testVaultHarness';
+import { createTestVault, openLibraryAll, openTimetableWeek } from './test/testVaultHarness';
 
 const SCHOOL_PRINTER: PrinterConfig = {
   id: 'school-c458',
@@ -354,8 +354,8 @@ describe('Cubby Batch Printing & Printer Settings', () => {
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
-    // Navigate to Timetable
-    await user.click(await screen.findByRole('button', { name: /timetable/i }));
+    // Navigate to Timetable Week View
+    await openTimetableWeek();
     const dayHeaders = await screen.findAllByTestId('timetable-day-header');
     const mondayHeader = dayHeaders.find((h) => h.getAttribute('data-weekday') === '1')!;
     const tuesdayHeader = dayHeaders.find((h) => h.getAttribute('data-weekday') === '2')!;
@@ -502,6 +502,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     // 1. Open Lesson detail and click Print
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     await user.click(await screen.findByText('Winter Craft'));
     await user.click(await screen.findByTestId('print-lesson-btn'));
@@ -569,6 +570,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
 
     // 2. Test Asset Group Inspector & Asset Inspector Print entry points
     await user.click(await screen.findByRole('button', { name: /back to/i }));
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
 
     // Open Asset Group Inspector -> Print
@@ -711,6 +713,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     await user.click(await screen.findByText('Winter Craft'));
     await user.click(await screen.findByTestId('print-lesson-btn'));
@@ -831,6 +834,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     await user.click(await screen.findByText('Art Activity'));
     await user.click(await screen.findByTestId('print-lesson-btn'));
@@ -1049,6 +1053,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     // Open Asset Group Inspector -> Print -> Escape closes PrintBatchModal without closing drawer (R11)
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     await user.click(await screen.findByText('Reading Group'));
     expect(await screen.findByTestId('asset-group-inspector-drawer')).toBeInTheDocument();
@@ -1254,6 +1259,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     // 1. Open Print Batch Modal from Lesson Detail -> broken preset hard-blocks printing with fix hints
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^lessons$/i }));
     const lessonCard = await screen.findByText('Phonics Day');
     await user.click(lessonCard);
@@ -1425,7 +1431,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const monHeader = await waitFor(() => {
       const el = screen
         .getAllByTestId('timetable-day-header')
@@ -1608,7 +1614,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     // Open Lesson directly from Timetable -> weekStartDate context must be forwarded to PrintBatchModal
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const mathChip = await waitFor(() => {
       const el = screen
         .getAllByTestId('timetable-item-chip')
@@ -1722,7 +1728,7 @@ describe('Cubby Batch Printing & Printer Settings', () => {
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const monHeader = await waitFor(() => {
       const el = screen
         .getAllByTestId('timetable-day-header')

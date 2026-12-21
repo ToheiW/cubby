@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderApp } from './test/testVaultHarness';
+import { openTimetableWeek, renderApp } from './test/testVaultHarness';
 import App from './App.svelte';
 
 afterEach(() => {
@@ -55,8 +55,7 @@ describe('Timetable — Keyboard workflows, focus management, ARIA structure & b
     });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Open Vault drawer and verify ARIA attributes (no conflicting aria-pressed, has aria-controls)
@@ -183,8 +182,7 @@ describe('Timetable — Keyboard workflows, focus management, ARIA structure & b
     });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Open Schedule Template modal, make an edit, press Escape -> discard confirm bar appears
@@ -252,8 +250,7 @@ describe('Timetable — Keyboard workflows, focus management, ARIA structure & b
     });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Materialize current week by setting a week note
@@ -295,8 +292,7 @@ describe('Timetable — Keyboard workflows, focus management, ARIA structure & b
     });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Slot uses role="group" (not landmark region) and has contextual aria-labels on all 3 header buttons

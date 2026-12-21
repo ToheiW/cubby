@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import { renderApp } from './test/testVaultHarness';
+import { renderLibraryApp as renderApp } from './test/testVaultHarness';
 
 describe('Asset Inspector Native Quick Look Panel', () => {
   it('shows Quick Look action across all non-missing file kinds, opens via Office preview image click, keeps Quick Look enabled on failed Office thumbnails, disables for missing files, hides for text-only Assets, and preserves inline previews', async () => {

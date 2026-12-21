@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import { renderApp } from './test/testVaultHarness';
+import { renderLibraryApp as renderApp } from './test/testVaultHarness';
 
 describe('Asset Groups — Lessons Integration, Covers & Lesson Search (Ticket 06)', () => {
   it('creates a Lesson and adds to an existing Lesson from mixed Asset + Asset Group selections, supports Used in Lessons jump, and searches Lessons by group & member fields', async () => {

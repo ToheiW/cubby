@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderApp } from './test/testVaultHarness';
+import { openTimetableWeek, renderApp } from './test/testVaultHarness';
 import App from './App.svelte';
 
 afterEach(() => {
@@ -53,8 +53,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
   it('replaces the active popover even when keyboard activation skips outside mousedown', async () => {
     const ctx = await renderApp(App, { vaultName: 'TimetablePopoverVault' });
     await seedTwoRowTemplate(ctx);
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await fireEvent.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     const week = screen.getByTestId('timetable-week-range');
@@ -114,8 +113,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // Open Tuesday's Day Off popover, toggle Day Off with reason "Public Holiday"
@@ -203,8 +201,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     expect(screen.getAllByTestId('timetable-day-header')).toHaveLength(5);
@@ -285,8 +282,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     const getWedSlot1 = () =>
@@ -399,8 +395,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
       },
     });
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     expect(screen.getAllByTestId('timetable-row')).toHaveLength(2);
@@ -509,7 +504,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     await seedTwoRowTemplate(ctx);
 
     const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     const triggerBackgroundRefresh = async (markerName: string) => {
@@ -565,8 +560,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     const ctx = await renderApp(App, { vaultName: 'PopoverToggleCloseVault' });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // 1. Extra Day popover toggles closed on second trigger click
@@ -646,8 +640,7 @@ describe('Timetable — Flexible week overrides (Days Off, extra days, Slot & ro
     const ctx = await renderApp(App, { vaultName: 'TimeRangeValidationVault' });
     await seedTwoRowTemplate(ctx);
 
-    const nav = await screen.findByRole('navigation', { name: /vault navigation/i });
-    await user.click(within(nav).getByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await screen.findByTestId('timetable-grid');
 
     // 1. TimetableWeekRowPopover rejects endTime <= startTime

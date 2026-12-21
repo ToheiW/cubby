@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PrinterConfig } from '$lib/types';
 import { formatWeekDateRange } from '$lib/utils/timetableDate';
 import App from './App.svelte';
-import { createTestVault } from './test/testVaultHarness';
+import { createTestVault, openLibraryAll, openTimetableWeek } from './test/testVaultHarness';
 
 const TEST_PRINTER: PrinterConfig = {
   id: 'home-laser',
@@ -34,6 +34,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     // Switch to Assets tab and open Weather Flashcards in AssetInspectorDrawer
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     await user.click(await screen.findByText('Weather Flashcards'));
 
@@ -246,7 +247,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     // Navigate to Timetable
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     // Verify day-header readiness pills
     const monHeader = await waitFor(() => {
@@ -571,7 +572,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     // 1. F19: Multi-Asset Lesson chip accessible tooltip lists both grouped Assets & remaining steps
     const lessonChip = await waitFor(() => {
@@ -753,6 +754,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
 
     // 1. F10 legacy both-true state + F9 inline save error + Retry in AssetPrepSettingsSection
+    await openLibraryAll();
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     await user.click(await screen.findByText('Phonics Sheet'));
     const inspectorDrawer = await screen.findByTestId('asset-inspector-drawer');
@@ -803,7 +805,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
 
     // Close Inspector and open Timetable Prep Drawer
     await user.click(within(inspectorDrawer).getByRole('button', { name: /close asset inspector/i }));
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     const monHeader = await waitFor(() => {
       const el = screen
         .getAllByTestId('timetable-day-header')
@@ -955,7 +957,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     // 1. Keyboard shortcut `P` ignores typing inside week note input, and toggles Prep Checklist outside inputs
     const weekNoteInput = await screen.findByLabelText(/week title or note/i);
@@ -1213,7 +1215,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     // Open Prep Checklist drawer
     await user.click(await screen.findByTestId('timetable-prep-drawer-toggle'));
@@ -1370,7 +1372,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     const headerForDay = (weekday: number) =>
       screen
@@ -1487,7 +1489,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     const workspace = await screen.findByTestId('timetable-workspace');
     expect(workspace.className).toContain('@container/timetable');
@@ -1614,7 +1616,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     // F4: TimetableItemChip places hover/focus action buttons in an absolute gradient overlay
     const monSheetChip = await waitFor(() => {
@@ -1821,7 +1823,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     // 1. Opening via day prep pill moves focus into the drawer, and Escape from OUTSIDE <aside> closes it and restores focus to the pill
     const monHeader = await waitFor(() => {
@@ -1980,7 +1982,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     }
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     const announcer = await screen.findByTestId('timetable-live-announcer');
     expect(announcer).toHaveAttribute('role', 'status');
@@ -2177,7 +2179,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     // Open Prep Checklist drawer to prove Escape on tooltip does NOT close the parent drawer
     await user.click(await screen.findByTestId('timetable-prep-drawer-toggle'));
@@ -2288,7 +2290,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     // Top-bar Prep Checklist remaining badge uses py-0.5 and 11px+ (no py-0.2 or text-[10px])
     const topBadge = await screen.findByTestId('timetable-prep-remaining-badge');
@@ -2416,7 +2418,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     });
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
 
     // Open Prep Checklist drawer under default "Still to do" filter and select Monday (Ready)
     await user.click(await screen.findByTestId('timetable-prep-drawer-toggle'));
@@ -2562,7 +2564,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
 
     try {
       render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-      await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+      await openTimetableWeek();
 
       // F6: Clicking a chip prep indicator scrolls the matching row into view smoothly
       const slidesChip = await waitFor(() => {
@@ -2779,7 +2781,7 @@ describe('Weekly Prep Checklist & Asset Prep Configuration', () => {
     }) as typeof ctx.vault.query;
 
     render(App, { props: { vault: ctx.vault, shell: ctx.shell, pdf: ctx.pdf } });
-    await user.click(await screen.findByRole('button', { name: /^timetable$/i }));
+    await openTimetableWeek();
     await user.click(await screen.findByTestId('timetable-prep-drawer-toggle'));
 
     const drawer = await screen.findByTestId('timetable-prep-drawer');

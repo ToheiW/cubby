@@ -144,6 +144,10 @@ pub enum VaultQuery {
         input: ListLessonsInput,
     },
     #[serde(rename_all = "camelCase")]
+    GetLessonDetails {
+        lesson_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
     ListAssetLessons {
         asset_id: String,
     },
@@ -318,6 +322,10 @@ pub enum VaultQueryReply {
     #[serde(rename_all = "camelCase")]
     ListLessons {
         data: Vec<LessonSummary>,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetLessonDetails {
+        data: Vec<LessonDetail>,
     },
     #[serde(rename_all = "camelCase")]
     ListAssetLessons {

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { tick } from 'svelte';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import { renderApp } from './test/testVaultHarness';
+import { renderLibraryApp as renderApp } from './test/testVaultHarness';
 
 function createPointerLikeEvent(
   type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
@@ -86,8 +86,8 @@ describe('Asset Groups — In-App Drag-and-Drop Grouping', () => {
 
     await user.click(await screen.findByRole('tab', { name: /^assets$/i }));
     const grid = await screen.findByTestId('asset-grid');
+    const groupCard = await within(grid).findByTestId(`asset-group-card-${group.id}`);
     const hatCard = within(grid).getByTestId(`asset-card-${ctx.assets.hat.id}`);
-    const groupCard = within(grid).getByTestId(`asset-group-card-${group.id}`);
 
     // Pointer-based drag avoids HTML5 draggable="true" (which conflicts with Tauri native file drop on macOS)
     expect(hatCard).not.toHaveAttribute('draggable', 'true');

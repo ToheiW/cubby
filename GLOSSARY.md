@@ -49,7 +49,7 @@ An exported prep package assembled either from an ad-hoc selection of **Lessons*
 _Avoid_: Pack, weekly plan, export set
 
 **Timetable**:
-The weekly planning workspace in the **Vault** that displays **Timetable Weeks** as a visual grid of daily **Slots**, distinct from the school **Calendar**.
+The planning workspace in the **Vault** that displays **Timetable Weeks** either as a weekly grid of **Slots** or focused on a single day, distinct from the school **Calendar**.
 _Avoid_: Planner, weekly calendar
 
 **Schedule Template**:

@@ -54,7 +54,7 @@ export class VaultStore {
   missingVaultPath = $state<string | null>(null);
   errorMessage = $state<string | null>(null);
   isBusy = $state(false);
-  navSelection = $state<NavSelection>({ kind: 'all' });
+  navSelection = $state<NavSelection>({ kind: 'timetable' });
   activeTab = $state<VaultTab>('assets');
   viewMode = $state<ViewMode>('grid');
   themes = $state<Theme[]>([]);
@@ -201,7 +201,7 @@ export class VaultStore {
       openTimetableForDate: async (isoDate) => {
         this.navSelection = { kind: 'timetable' };
         this.lessonEditor.close();
-        await this.timetable.goToWeek(isoDate);
+        await this.timetable.openDay(isoDate);
       },
     });
     this.classroom = new ClassroomStore({
@@ -396,7 +396,7 @@ export class VaultStore {
     this.syncSeq += 1;
     this.activeVault = null;
     this.missingVaultPath = null;
-    this.navSelection = { kind: 'all' };
+    this.navSelection = { kind: 'timetable' };
     this.activeTab = 'assets';
     this.themes = [];
     this.printProfiles = [];

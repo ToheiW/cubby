@@ -465,6 +465,13 @@ impl Vault {
             .ok_or_else(|| VaultError::NotFound(format!("Lesson not found: {id}")))
     }
 
+    /// Batch-loads hydrated [`LessonDetail`] records (including all linked Assets,
+    /// Asset Groups, Props, Themes, and Tags) in first-seen input order, deduplicating
+    /// repeated IDs and silently skipping any missing IDs.
+    pub fn get_lesson_details(&self, lesson_ids: &[String]) -> Result<Vec<LessonDetail>, VaultError> {
+        self.get_lessons_batch(lesson_ids, true)
+    }
+
     fn fetch_lesson_base_rows_by_ids(
         &self,
         unique_ids: &[String],

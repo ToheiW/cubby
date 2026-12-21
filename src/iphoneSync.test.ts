@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
-import { renderApp } from './test/testVaultHarness';
+import { openLibraryAll, renderApp } from './test/testVaultHarness';
 
 describe('iPhone Sync desktop settings modal & live refresh (real Rust SyncServerManager)', () => {
   it('toggles Local Sync on and off, renders a scannable QR payload, and updates the sidebar indicator', async () => {
@@ -184,6 +184,7 @@ describe('iPhone Sync desktop settings modal & live refresh (real Rust SyncServe
     });
 
     // Switch to Lessons tab so open Lessons view is visible
+    await openLibraryAll();
     const lessonsTab = await screen.findByRole('tab', { name: /Lessons/i });
     await user.click(lessonsTab);
     expect(await screen.findByText('Morning Warmup')).toBeInTheDocument();

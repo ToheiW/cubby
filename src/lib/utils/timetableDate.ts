@@ -131,6 +131,49 @@ export function formatWeekDateRange(weekStartIso: string, weekEndIso?: string): 
   return `${startMonth} ${startDay} – ${endMonth} ${endDay}, ${endYear}`;
 }
 
+export function isValidIsoDate(isoDate: string): boolean {
+  const trimmed = isoDate.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return false;
+  }
+  const [y, m, d] = trimmed.split('-').map((part) => Number.parseInt(part, 10));
+  const utc = new Date(Date.UTC(y, m - 1, d));
+  return (
+    !Number.isNaN(utc.getTime()) &&
+    utc.getUTCFullYear() === y &&
+    utc.getUTCMonth() === m - 1 &&
+    utc.getUTCDate() === d
+  );
+}
+
+/**
+ * Returns ISO weekday (1 = Mon .. 7 = Sun) for a valid YYYY-MM-DD date.
+ */
+export function getIsoWeekday(isoDate: string): number {
+  const day = parseIsoDateUtc(isoDate).getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
+export function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const utc = parseIsoDateUtc(isoDate);
+  utc.setUTCDate(utc.getUTCDate() + deltaDays);
+  return formatUtcDateParts(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+}
+
+/**
+ * Returns the Monday ISO date (YYYY-MM-DD) of the week immediately following `isoDate`.
+ */
+export function getNextMondayIsoDate(isoDate: string): string {
+  const weekStart = normalizeToWeekStartDate(isoDate) ?? getCurrentWeekStartDate();
+  return shiftWeekStartDate(weekStart, 1);
+}
+
+export function formatDayFullHeaderDate(isoDate: string): string {
+  const date = parseIsoDateUtc(isoDate);
+  const meta = getWeekdayMeta(getIsoWeekday(isoDate));
+  return `${meta.longLabel}, ${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()}`;
+}
+
 export function formatDayHeaderDate(isoDate: string): string {
   const date = parseIsoDateUtc(isoDate);
   return `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`;
