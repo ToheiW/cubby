@@ -13,9 +13,11 @@ fn compile_macos_native_bridge() {
 
     println!("cargo:rerun-if-changed=src/tauri_cmd/quicklook_macos.m");
     println!("cargo:rerun-if-changed=src/tauri_cmd/share_macos.m");
+    println!("cargo:rerun-if-changed=native/webkit_pdf_macos.m");
     cc::Build::new()
         .file("src/tauri_cmd/quicklook_macos.m")
         .file("src/tauri_cmd/share_macos.m")
+        .file("native/webkit_pdf_macos.m")
         .flag("-fobjc-arc")
         .compile("lesson_vault_macos");
 
@@ -23,9 +25,11 @@ fn compile_macos_native_bridge() {
         "Foundation",
         "AppKit",
         "CoreGraphics",
+        "CoreText",
         "ImageIO",
         "QuickLookThumbnailing",
         "Quartz",
+        "WebKit",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

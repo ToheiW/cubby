@@ -417,44 +417,32 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
     const zipPath = revealed[0];
     expect(path.basename(zipPath)).toBe('Week_Prep_2026-03-09.zip');
 
-    // Inspect real ZIP archive structure and text contents
+    // Inspect real ZIP archive structure and unified printable PDF contents
     const entryNames = readZipEntryNames(zipPath);
-    expect(entryNames).toContain('00_Weekly_Timetable.txt');
-    expect(entryNames).toContain('00_Weekly_Prop_Checklist.txt');
-    expect(entryNames).toContain('01_Hello_Circle/00_Lesson_Notes.txt');
+    expect(entryNames).toContain('Weekly Prep Guide (2026-03-09).pdf');
+    expect(entryNames.some((n) => n.endsWith('.txt'))).toBe(false);
     expect(entryNames).toContain('01_Hello_Circle/circle_cards.pdf');
-    expect(entryNames).toContain('Timetable_Assets/00_Asset_Notes.txt');
     expect(entryNames).toContain('Timetable_Assets/hello_song.mp3');
     expect(entryNames).toContain('Timetable_Assets/Leaf_Craft_Pack/leaf_cutout.pdf');
-    expect(entryNames).toContain('Unscheduled_Assets/01_Indoor_Backup/00_Lesson_Notes.txt');
-    expect(entryNames).toContain('Unscheduled_Assets/00_Asset_Notes.txt');
     expect(entryNames).toContain('Unscheduled_Assets/coloring_sheet.pdf');
     // Deduplicated & Day-off excluded
     expect(entryNames).not.toContain('Unscheduled_Assets/hello_song.mp3');
     expect(entryNames.some((n) => n.includes('Skipped_Holiday_Lesson'))).toBe(false);
 
-    const timetableTxt = readZipTextEntry(zipPath, '00_Weekly_Timetable.txt');
-    expect(timetableTxt).toContain('\r\n');
-    expect(timetableTxt.replace(/\r\n/g, '')).not.toContain('\n');
-    expect(timetableTxt).toContain('Spring Theme Week');
-    expect(timetableTxt).toContain("Leo's Birthday");
-    expect(timetableTxt).toContain('National Day');
-    expect(timetableTxt).not.toContain('Skipped Holiday Lesson');
-    expect(timetableTxt.match(/Hello Circle/g)?.length).toBe(2); // Mon + Wed
-    expect(timetableTxt.match(/Hello Song/g)?.length).toBe(3); // Mon + Wed + Unscheduled
-
-    const checklistTxt = readZipTextEntry(zipPath, '00_Weekly_Prop_Checklist.txt');
-    expect(checklistTxt).toContain('[ ] Tambourine');
-    expect(checklistTxt).toContain('Unscheduled');
-    expect(checklistTxt).toContain('[ ] Paper cups');
-    expect(checklistTxt).not.toContain('Skipped Prop');
-
-    const timetableNotes = readZipTextEntry(zipPath, 'Timetable_Assets/00_Asset_Notes.txt');
-    expect(timetableNotes).toContain('Hello Song (hello_song.mp3)');
-    expect(timetableNotes).toContain('Freeze Dance');
-
-    const unscheduledNotes = readZipTextEntry(zipPath, 'Unscheduled_Assets/00_Asset_Notes.txt');
-    expect(unscheduledNotes).toContain('Transition Rhyme');
+    const pdfText = readZipTextEntry(zipPath, 'Weekly Prep Guide (2026-03-09).pdf');
+    expect(pdfText).toContain('Spring Theme Week');
+    expect(pdfText).toMatch(/Leo(?:'|&#39;|&#x27;)s Birthday/);
+    expect(pdfText).toContain('National Day');
+    expect(pdfText).not.toContain('Skipped Holiday Lesson');
+    expect(pdfText).toContain('Hello Circle');
+    expect(pdfText).toContain('Hello Song');
+    expect(pdfText).toContain('Tambourine');
+    expect(pdfText).toContain('Unscheduled');
+    expect(pdfText).toContain('Paper cups');
+    expect(pdfText).not.toContain('Skipped Prop');
+    expect(pdfText).toContain('hello_song.mp3');
+    expect(pdfText).toContain('Freeze Dance');
+    expect(pdfText).toContain('Transition Rhyme');
 
     // Second export auto-suffixes -2
     await user.click(screen.getByRole('button', { name: /export week as bundle/i }));
@@ -870,7 +858,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
     expect(propsPopover).not.toHaveTextContent('Glitter glue');
     expect(propsPopover).not.toHaveTextContent('Hidden Row Story');
     expect(propsPopover).not.toHaveTextContent('Story wand');
-    expect(propsPopover).toHaveTextContent(/printable prop checklist/i);
+    expect(propsPopover).toHaveTextContent(/printable weekly prep guide pdf/i);
 
     // Close Props preview popover and export Bundle -> verify rich export summary alongside Reveal in Finder
     await user.click(within(propsPopover).getByRole('button', { name: /close weekly props preview/i }));
@@ -885,7 +873,7 @@ describe('Timetable — Weekly Bundle export & live WeChat size estimate', () =>
       expect(summary).toHaveTextContent(/2 Lessons/i);
       expect(summary).toHaveTextContent(/1 Asset/i);
       expect(summary).toHaveTextContent(/3 Props/i);
-      expect(summary).toHaveTextContent(/Prop checklist & weekly overview included/i);
+      expect(summary).toHaveTextContent(/Printable Weekly Prep Guide PDF included/i);
       expect(successBanner).toHaveTextContent(/Saved to Downloads & revealed in Finder/i);
       expect(within(successBanner).getByRole('button', { name: /reveal in finder/i })).toBeInTheDocument();
     });

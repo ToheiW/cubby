@@ -14,7 +14,7 @@ use crate::vault::config::VaultConfigStore;
 use crate::vault::trash::TrashAdapter;
 use crate::vault::{
     detect_default_legacy_sources, detect_default_legacy_sources_in_home, BundleExportResult,
-    FaceCachePurgeResult, Vault, VaultError,
+    BundlePdfRenderer, FaceCachePurgeResult, StubBundlePdfRenderer, Vault, VaultError,
 };
 
 pub use protocol::{
@@ -31,6 +31,7 @@ pub struct VaultSession {
     pub(super) trash: Arc<dyn TrashAdapter>,
     pub(super) face_inference: Arc<dyn FaceInferencePort>,
     pub(super) face_coordinator: FaceAnalysisCoordinator,
+    pub(super) bundle_pdf_renderer: Arc<dyn BundlePdfRenderer>,
     pub(super) export_date_override: Option<String>,
     pub(super) legacy_home_override: Option<PathBuf>,
 }
@@ -53,6 +54,7 @@ impl VaultSession {
             trash,
             face_inference: default_face_inference_port(),
             face_coordinator: FaceAnalysisCoordinator::new(),
+            bundle_pdf_renderer: Arc::new(StubBundlePdfRenderer),
             export_date_override: None,
             legacy_home_override: None,
         }
@@ -65,6 +67,11 @@ impl VaultSession {
 
     pub fn with_face_inference(mut self, face_inference: Arc<dyn FaceInferencePort>) -> Self {
         self.face_inference = face_inference;
+        self
+    }
+
+    pub fn with_bundle_pdf_renderer(mut self, renderer: Arc<dyn BundlePdfRenderer>) -> Self {
+        self.bundle_pdf_renderer = renderer;
         self
     }
 
@@ -1035,7 +1042,14 @@ impl VaultSession {
             .export_date_override
             .clone()
             .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
-        self.with_vault(|vault| vault.export_bundle_to_dir(lesson_ids, &self.export_dir, &date_str))
+        self.with_vault(|vault| {
+            vault.export_bundle_to_dir_with_renderer(
+                lesson_ids,
+                &self.export_dir,
+                &date_str,
+                self.bundle_pdf_renderer.as_ref(),
+            )
+        })
     }
 
     fn export_timetable_week_bundle(
@@ -1043,7 +1057,11 @@ impl VaultSession {
         week_start_date: &str,
     ) -> Result<BundleExportResult, VaultError> {
         self.with_vault(|vault| {
-            vault.export_timetable_week_bundle_to_dir(week_start_date, &self.export_dir)
+            vault.export_timetable_week_bundle_to_dir_with_renderer(
+                week_start_date,
+                &self.export_dir,
+                self.bundle_pdf_renderer.as_ref(),
+            )
         })
     }
 

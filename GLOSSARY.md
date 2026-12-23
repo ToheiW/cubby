@@ -45,7 +45,7 @@ A staging area inside the **Vault** for newly captured files awaiting triage bef
 _Avoid_: Drop folder, intake queue, staging area, unassigned
 
 **Bundle**:
-An exported prep package assembled either from an ad-hoc selection of **Lessons** or from a **Timetable Week** (including its directly scheduled **Assets**, **Asset Groups**, and **Unscheduled Tray** items), bundled with notes, a weekly **Prop** checklist, and—when exported from the **Timetable**—a weekly schedule overview.
+An exported prep package assembled either from an ad-hoc selection of **Lessons** or from a **Timetable Week** (including its directly scheduled **Assets**, **Asset Groups**, and **Unscheduled Tray** items), pairing the packaged **Asset** files with a single unified printable PDF prep guide (covering **Lesson** and **Asset** reference sheets, a checkable weekly **Prop** checklist, and—when exported from the **Timetable**—a weekly schedule overview with read-only **Calendar Events**) while excluding personal planning and reflection state (**Prep Steps**, **Already Made**, **Todos**, and **Lesson Reflections**).
 _Avoid_: Pack, weekly plan, export set
 
 **Timetable**:

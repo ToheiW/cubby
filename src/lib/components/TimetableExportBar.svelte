@@ -142,7 +142,7 @@
         `${propsSummary.totalPropCount} ${propsSummary.totalPropCount === 1 ? 'Prop' : 'Props'}`
       );
     }
-    parts.push('Prop checklist & weekly overview included');
+    parts.push('Printable Weekly Prep Guide PDF included');
     return parts.join(' · ');
   });
 </script>
@@ -268,7 +268,7 @@
             </div>
 
             <div class="border-t border-slate-100 bg-slate-50/90 px-3.5 py-2 text-xs leading-snug text-slate-600">
-              Checkable boxes appear on the printable Prop checklist inside your exported Bundle.
+              Checkable boxes appear in the printable Weekly Prep Guide PDF inside your exported Bundle.
             </div>
           </div>
         {/if}

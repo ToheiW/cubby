@@ -508,11 +508,11 @@ describe('Timetable Day View — default launch, navigation, Lesson details, Pre
       op: 'exportTimetableWeekBundle',
       weekStartDate: '2026-12-07',
     });
-    for (const entry of readZipEntryNames(exportResult.zipPath)) {
-      if (entry.endsWith('.txt')) {
-        expect(readZipTextEntry(exportResult.zipPath, entry)).not.toContain('Order extra mittens');
-      }
-    }
+    const entryNames = readZipEntryNames(exportResult.zipPath);
+    expect(entryNames).toContain('Weekly Prep Guide (2026-12-07).pdf');
+    expect(entryNames.some((n) => n.endsWith('.txt'))).toBe(false);
+    const pdfText = readZipTextEntry(exportResult.zipPath, 'Weekly Prep Guide (2026-12-07).pdf');
+    expect(pdfText).not.toContain('Order extra mittens');
   });
 
   it('supports Quick Look trigger, mutually exclusive inline audio playback (stopping on day change), and Asset title inspect', async () => {

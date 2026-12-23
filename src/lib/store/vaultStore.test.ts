@@ -5,7 +5,7 @@ import type { VaultClient } from '$lib/adapter/vaultClient';
 import type { VaultInfo } from '$lib/types';
 import { createTestVault, type TestVaultContext } from '../../test/testVaultHarness';
 import { withVaultFaults } from '../../test/vaultFaults';
-import { readZipEntryNames } from '../../test/zipUtils';
+import { readZipEntryNames, readZipTextEntry } from '../../test/zipUtils';
 import { createVaultStore } from './vaultStore.svelte';
 
 const MB = 1024 * 1024;
@@ -1135,15 +1135,18 @@ describe('VaultStore', () => {
     expect(store.bundle.lastExportRevealed).toBe(true);
     expect(ctx.shell.getRevealedPaths()).toEqual([exported!.zipPath]);
     expect(fs.existsSync(exported!.zipPath)).toBe(true);
-    expect(readZipEntryNames(exported!.zipPath)).toEqual([
-      '00_Weekly_Prop_Checklist.txt',
-      '01_Full_Term_Pack/00_Lesson_Notes.txt',
+    const entryNames = readZipEntryNames(exported!.zipPath);
+    expect(entryNames).toEqual([
+      'Lesson Prep Guide (2026-11-30).pdf',
       '01_Full_Term_Pack/huge.zip',
-      '02_Listening_Walk/00_Lesson_Notes.txt',
       '02_Listening_Walk/small.pdf',
-      '03_Rainstorm_Video_Pack/00_Lesson_Notes.txt',
       '03_Rainstorm_Video_Pack/rain.mp3',
     ]);
+    expect(entryNames.some((n) => n.endsWith('.txt'))).toBe(false);
+    const pdfText = readZipTextEntry(exported!.zipPath, 'Lesson Prep Guide (2026-11-30).pdf');
+    expect(pdfText).toContain('Full Term Pack');
+    expect(pdfText).toContain('Listening Walk');
+    expect(pdfText).toContain('Rainstorm Video Pack');
 
     // Switching Vault clears ephemeral Bundle state and updates stateless resolveAssetUrl
     ctx.shell.queueFolderResponse(fallVaultInfo.path);
@@ -1310,13 +1313,16 @@ describe('VaultStore', () => {
         filename: 'hat_template.pdf',
       },
     ]);
-    expect(readZipEntryNames(exported!.zipPath)).toEqual([
-      '00_Weekly_Prop_Checklist.txt',
-      '01_Winter_Craft/00_Lesson_Notes.txt',
-      '01_Winter_Craft/Snowman_Craft/00_Group_Notes.txt',
+    const entryNames = readZipEntryNames(exported!.zipPath);
+    expect(entryNames).toEqual([
+      'Lesson Prep Guide (2026-11-30).pdf',
       '01_Winter_Craft/Snowman_Craft/body.pdf',
       '01_Winter_Craft/Snowman_Craft/craft_demo.mp4',
     ]);
+    expect(entryNames.some((n) => n.endsWith('.txt'))).toBe(false);
+    const pdfText = readZipTextEntry(exported!.zipPath, 'Lesson Prep Guide (2026-11-30).pdf');
+    expect(pdfText).toContain('Winter Craft');
+    expect(pdfText).toContain('Snowman Craft');
   });
 
   it('snapshots Lesson Themes on import, unlinks Assets with cover fallback, preserves Assets on Lesson/Theme deletion, and browses Assets across scopes', async () => {

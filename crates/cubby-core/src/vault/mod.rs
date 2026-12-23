@@ -66,7 +66,16 @@ pub use blob_store::{
     BlobInstallOptions, InstalledBlob, PreparedBlobDestination, StagedBlobInstall, TempFileGuard,
     ValidatedVaultPath, VaultPathScope,
 };
-pub use bundle::{BundleExportResult, BundleSizeEstimate, MissingAssetWarning};
+pub use bundle::{
+    escape_html, lesson_prep_guide_filename, render_lesson_prep_guide_html,
+    render_markdown_to_safe_html, render_weekly_prep_guide_html, weekly_prep_guide_filename,
+    wrap_a4_document_html, BundleExportResult, BundlePdfRenderer, BundleSizeEstimate,
+    LessonPrepGuideDoc, MissingAssetWarning, PrepGuideAssetGroupNote, PrepGuideAssetNote,
+    PrepGuideCalendarEvent, PrepGuideDay, PrepGuideLessonCard, PrepGuidePropGroup,
+    PrepGuideScheduledItem, PrepGuideSlot, PrepGuideStandaloneNote, StubBundlePdfRenderer,
+    WeeklyPrepGuideDoc, A4_PRINT_CSS, LESSON_PREP_GUIDE_FILENAME_PREFIX,
+    WEEKLY_PREP_GUIDE_FILENAME_PREFIX,
+};
 pub use classroom_media::{
     ClassroomMediaDeleteSummary, ClassroomMediaTarget, ManagedClassroomMedia,
 };

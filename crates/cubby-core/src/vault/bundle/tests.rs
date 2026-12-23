@@ -38,20 +38,38 @@ fn read_zip_entry_names_in_order(zip_path: &Path) -> Vec<String> {
     names
 }
 
-fn assert_strict_crlf(text: &str) {
-    let without_crlf = text.replace("\r\n", "");
+fn assert_pdf_text(bytes: &[u8]) -> String {
     assert!(
-        !without_crlf.contains('\n'),
-        "found bare LF in text:\n{text:?}"
+        bytes.starts_with(b"%PDF-"),
+        "expected PDF magic bytes (%PDF-), got {:?}",
+        &bytes[..bytes.len().min(16)]
     );
-    assert!(
-        !without_crlf.contains('\r'),
-        "found bare CR in text:\n{text:?}"
-    );
-    assert!(
-        text.contains("\r\n"),
-        "expected CRLF line endings in text:\n{text:?}"
-    );
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn assert_no_txt_entries(entries: &std::collections::BTreeMap<String, Vec<u8>>) {
+    for name in entries.keys() {
+        assert!(
+            !name.to_lowercase().ends_with(".txt"),
+            "unexpected .txt file in bundle ZIP: {name}"
+        );
+    }
+}
+
+struct FailingBundlePdfRenderer;
+
+impl BundlePdfRenderer for FailingBundlePdfRenderer {
+    fn render_html_to_a4_pdf(&self, _html: &str) -> Result<Vec<u8>, VaultError> {
+        Err(VaultError::Validation("simulated PDF failure".to_string()))
+    }
+}
+
+struct InvalidBytesBundlePdfRenderer;
+
+impl BundlePdfRenderer for InvalidBytesBundlePdfRenderer {
+    fn render_html_to_a4_pdf(&self, _html: &str) -> Result<Vec<u8>, VaultError> {
+        Ok(b"NOT-A-PDF".to_vec())
+    }
 }
 
 #[test]
@@ -198,7 +216,8 @@ fn export_bundle_generates_clean_crlf_zip_preserving_queue_order_with_no_clutter
     let entries = read_zip_entries(&zip_path);
     let names: Vec<&String> = entries.keys().collect();
 
-    // Zero HTML files, zero macOS metadata
+    // Zero HTML files, zero .txt files, zero macOS metadata
+    assert_no_txt_entries(&entries);
     for name in &names {
         let lower = name.to_lowercase();
         assert!(!lower.ends_with(".html") && !lower.ends_with(".htm"));
@@ -206,10 +225,9 @@ fn export_bundle_generates_clean_crlf_zip_preserving_queue_order_with_no_clutter
         assert!(!lower.contains(".ds_store"));
     }
 
-    // Exact expected structure in queue order
-    assert!(entries.contains_key("00_Weekly_Prop_Checklist.txt"));
-    assert!(entries.contains_key("01_Story_Circle/00_Lesson_Notes.txt"));
-    assert!(entries.contains_key("02_Sound_Matching/00_Lesson_Notes.txt"));
+    // Exact expected structure: single root PDF + file-backed Assets in queue order
+    assert_eq!(entries.len(), 3, "unexpected entries: {names:?}");
+    let pdf_text = assert_pdf_text(&entries["Lesson Prep Guide (2026-11-30).pdf"]);
     assert_eq!(
         entries.get("02_Sound_Matching/worksheet.pdf").map(Vec::as_slice),
         Some(b"%PDF-1.4 sample worksheet".as_slice())
@@ -219,30 +237,24 @@ fn export_bundle_generates_clean_crlf_zip_preserving_queue_order_with_no_clutter
         Some(b"ID3 audio bytes".as_slice())
     );
 
-    // Checklist is UTF-8 CRLF and lists queue order with checkboxes & no-prop note
-    let checklist =
-        String::from_utf8(entries["00_Weekly_Prop_Checklist.txt"].clone()).expect("utf8");
-    assert_strict_crlf(&checklist);
-    let idx_story = checklist.find("01. Story Circle").expect("01 Story Circle");
-    let idx_sound = checklist
-        .find("02. Sound Matching")
-        .expect("02 Sound Matching");
-    assert!(idx_story < idx_sound);
-    assert!(checklist.contains("No physical Props"));
-    assert!(checklist.contains("[ ] Tambourine"));
-    assert!(checklist.contains("[ ] Blindfolds"));
+    // PDF Prop Checklist preserves queue order & Props
+    assert!(pdf_text.contains("Prop Checklist"));
+    let idx_sound_prop = pdf_text.find("Tambourine").expect("Tambourine prop");
+    assert!(pdf_text[idx_sound_prop..].contains("Blindfolds"));
 
-    // Lesson notes are UTF-8 CRLF with title, Themes, Tags, Markdown aims/notes, Props
-    let notes = String::from_utf8(entries["02_Sound_Matching/00_Lesson_Notes.txt"].clone())
-        .expect("utf8 notes");
-    assert_strict_crlf(&notes);
-    assert!(notes.contains("Sound Matching"));
-    assert!(notes.contains("The Senses"));
-    assert!(notes.contains("Music"));
-    assert!(notes.contains("Songs/Tambourins"));
-    assert!(notes.contains("# Aims\r\n\r\n- Listen closely\r\n- Match **sounds**"));
-    assert!(notes.contains("Tambourine"));
-    assert!(notes.contains("Blindfolds"));
+    // PDF Lesson cards preserve queue order, Themes, Tags, rendered Markdown, and Props
+    let ref_idx = pdf_text
+        .find("Lesson &amp; Asset Reference Sheets")
+        .expect("Lesson & Asset Reference Sheets section");
+    let ref_section = &pdf_text[ref_idx..];
+    let idx_story = ref_section.find("Story Circle").expect("Story Circle");
+    let idx_sound = ref_section.find("Sound Matching").expect("Sound Matching");
+    assert!(idx_story < idx_sound);
+    assert!(pdf_text.contains("The Senses"));
+    assert!(pdf_text.contains("Music"));
+    assert!(pdf_text.contains("Songs/Tambourins"));
+    assert!(pdf_text.contains("Listen closely"));
+    assert!(pdf_text.contains("<strong>sounds</strong>"));
 }
 
 #[test]
@@ -337,29 +349,15 @@ fn export_bundle_sanitizes_hostile_windows_names_and_deduplicates_collisions() {
         }
     }
 
-    // Verify all 4 assets + 00_Lesson_Notes.txt exist under l1's folder without overwriting each other
+    // Verify all 4 user-imported assets exist under l1's folder without overwriting each other
     let l1_entries: Vec<&String> = entries
         .keys()
         .filter(|k| k.starts_with("01_"))
         .collect();
-    assert_eq!(l1_entries.len(), 5, "expected notes + 4 assets, got {l1_entries:?}");
+    assert_eq!(l1_entries.len(), 4, "expected 4 user assets, got {l1_entries:?}");
 
-    // Verify l3 and l4 got deduplicated folder title suffixes
-    let l3_folder = entries
-        .keys()
-        .find(|k| k.starts_with("03_"))
-        .expect("03 folder")
-        .split('/')
-        .next()
-        .unwrap();
-    let l4_folder = entries
-        .keys()
-        .find(|k| k.starts_with("04_"))
-        .expect("04 folder")
-        .split('/')
-        .next()
-        .unwrap();
-    assert_ne!(&l3_folder[3..], &l4_folder[3..]);
+    // Empty lessons l2, l3, l4 have no file-backed assets so emit no folders
+    assert!(entries.contains_key("Lesson Prep Guide (2026-11-30).pdf"));
 }
 
 #[test]
@@ -597,8 +595,9 @@ fn export_bundle_renders_text_assets_and_file_asset_notes_in_crlf_notes_sheet() 
     assert!(result.missing_assets.is_empty());
 
     let entries = read_zip_entries(Path::new(&result.zip_path));
-    // Only root checklist, 00_Lesson_Notes.txt, and the 2 file Assets (no files for text Assets)
-    assert_eq!(entries.len(), 4, "unexpected entries: {:?}", entries.keys().collect::<Vec<_>>());
+    assert_no_txt_entries(&entries);
+    // Only root PDF and the 2 file Assets (no files for text Assets)
+    assert_eq!(entries.len(), 3, "unexpected entries: {:?}", entries.keys().collect::<Vec<_>>());
     assert_eq!(
         entries
             .get("01_Christmas_Workshop/scan_04_final_v2.pdf")
@@ -612,20 +611,18 @@ fn export_bundle_renders_text_assets_and_file_asset_notes_in_crlf_notes_sheet() 
         Some(b"ID3 jingle bells".as_slice())
     );
 
-    let notes = String::from_utf8(
-        entries["01_Christmas_Workshop/00_Lesson_Notes.txt"].clone(),
-    )
-    .expect("utf8 notes");
-    assert_strict_crlf(&notes);
-    assert!(notes.contains("Assets & Activity Notes\r\n-----------------------\r\n"));
-    assert!(notes.contains("Christmas Freeze Dance"));
-    assert!(notes.contains("1. Play holiday music.\r\n2. Freeze like snowmen when paused."));
-    assert!(notes.contains("Quick Circle Check-in\r\n(No notes)"));
-    assert!(notes.contains("Paper Tree Craft Template (scan_04_final_v2.pdf)"));
-    assert!(notes.contains("- Print on A4 green cardstock\r\n- Pre-cut trunks for ages 3-4"));
+    let pdf_text = assert_pdf_text(&entries["Lesson Prep Guide (2026-11-30).pdf"]);
+    assert!(pdf_text.contains("Christmas Freeze Dance"));
+    assert!(pdf_text.contains("Play holiday music."));
+    assert!(pdf_text.contains("Freeze like snowmen when paused."));
+    assert!(pdf_text.contains("Quick Circle Check-in"));
+    assert!(pdf_text.contains("Paper Tree Craft Template"));
+    assert!(pdf_text.contains("scan_04_final_v2.pdf"));
+    assert!(pdf_text.contains("Print on A4 green cardstock"));
+    assert!(pdf_text.contains("Pre-cut trunks for ages 3-4"));
     assert!(
-        !notes.contains("plain_song.mp3"),
-        "unannotated file asset should not appear in Assets & Activity Notes:\n{notes}"
+        !pdf_text.contains("plain_song.mp3"),
+        "unannotated file asset should not appear in Asset notes:\n{pdf_text}"
     );
 }
 
@@ -680,19 +677,12 @@ fn export_bundle_omits_assets_and_activity_notes_when_no_text_or_annotated_asset
     assert!(result.missing_assets.is_empty());
 
     let entries = read_zip_entries(Path::new(&result.zip_path));
-    let notes_1 = String::from_utf8(
-        entries["01_Simple_Circle_Time/00_Lesson_Notes.txt"].clone(),
-    )
-    .expect("utf8 notes 1");
-    let notes_2 = String::from_utf8(
-        entries["02_Worksheet_Practice/00_Lesson_Notes.txt"].clone(),
-    )
-    .expect("utf8 notes 2");
+    assert_no_txt_entries(&entries);
+    let pdf_text = assert_pdf_text(&entries["Lesson Prep Guide (2026-11-30).pdf"]);
 
-    assert_strict_crlf(&notes_1);
-    assert_strict_crlf(&notes_2);
-    assert!(!notes_1.contains("Assets & Activity Notes"));
-    assert!(!notes_2.contains("Assets & Activity Notes"));
+    assert!(!pdf_text.contains("Prop Checklist"), "Prop Checklist must be omitted when no Props exist");
+    assert!(!pdf_text.contains("Assets &amp; Activity Notes"));
+    assert!(!pdf_text.contains("Assets & Activity Notes"));
     assert_eq!(
         entries
             .get("02_Worksheet_Practice/sheet.pdf")
@@ -795,18 +785,16 @@ fn export_bundle_exports_shared_file_and_text_assets_into_each_lesson_folder_wit
         Some(b"%PDF-1.4 shared bingo board".as_slice())
     );
 
-    for folder in ["01_Morning_Group", "02_Afternoon_Group"] {
-        let notes = String::from_utf8(
-            entries[&format!("{folder}/00_Lesson_Notes.txt")].clone(),
-        )
-        .expect("utf8 notes");
-        assert_strict_crlf(&notes);
-        assert!(notes.contains("Assets & Activity Notes\r\n-----------------------\r\n"));
-        assert!(notes.contains("Holiday Bingo (bingo.pdf)"));
-        assert!(notes.contains("Call out vocabulary slowly for younger learners."));
-        assert!(notes.contains("Snowman Freeze Dance"));
-        assert!(notes.contains("Pause the song every 15 seconds."));
-    }
+    assert_no_txt_entries(&entries);
+    let pdf_text = assert_pdf_text(&entries["Lesson Prep Guide (2026-11-30).pdf"]);
+    assert_eq!(
+        pdf_text.matches("Holiday Bingo").count(),
+        2,
+        "expected Holiday Bingo under both lesson cards:\n{pdf_text}"
+    );
+    assert!(pdf_text.contains("Call out vocabulary slowly for younger learners."));
+    assert!(pdf_text.contains("Snowman Freeze Dance"));
+    assert!(pdf_text.contains("Pause the song every 15 seconds."));
 }
 
 #[test]
@@ -917,9 +905,12 @@ fn estimate_bundle_size_includes_linked_asset_groups_deduplicates_sparse_files_a
         est_before_notes.total_bytes
     );
     // Should not have double-counted hat.pdf (3_500 bytes)
-    assert!(
-        est_before_notes.total_bytes < 2_000 + 3_500 + sparse_size + 5_000,
-        "hat.pdf appears to have been double-counted: {}",
+    let expected_overhead =
+        NOMINAL_PDF_BASE_OVERHEAD_BYTES + NOMINAL_PDF_PER_LESSON_OVERHEAD_BYTES + NOMINAL_TEXT_ASSET_OVERHEAD_BYTES;
+    assert_eq!(
+        est_before_notes.total_bytes,
+        expected_overhead + 2_000 + 3_500 + sparse_size,
+        "hat.pdf appears to have been double-counted or overhead drifted: {}",
         est_before_notes.total_bytes
     );
     assert_eq!(est_before_notes.missing_assets.len(), 1);
@@ -1168,38 +1159,28 @@ fn export_bundle_writes_asset_group_subfolders_in_member_order_with_group_and_le
         "group with whitespace-only notes should not write 00_Group_Notes.txt"
     );
 
-    // Verify 00_Group_Notes.txt (CRLF)
-    let group_notes = String::from_utf8(
-        entries["01_Winter_Craft/Snowman_Craft/00_Group_Notes.txt"].clone(),
-    )
-    .expect("utf8 group notes");
-    assert_strict_crlf(&group_notes);
-    assert!(group_notes.contains("Asset Group: Snowman Craft"));
-    assert!(group_notes.contains("Pre-cut templates.\r\nSet out glue sticks."));
-
-    // Verify 00_Lesson_Notes.txt (CRLF) includes group headings, group notes, text & annotated members
-    let lesson_notes = String::from_utf8(
-        entries["01_Winter_Craft/00_Lesson_Notes.txt"].clone(),
-    )
-    .expect("utf8 lesson notes");
-    assert_strict_crlf(&lesson_notes);
-    assert!(lesson_notes.contains("Assets & Activity Notes\r\n-----------------------\r\n"));
-    assert!(lesson_notes.contains("## Asset Group: Snowman Craft"));
-    assert!(lesson_notes.contains("Pre-cut templates.\r\nSet out glue sticks."));
-    assert!(lesson_notes.contains("### Body Template (body_template.pdf)"));
-    assert!(lesson_notes.contains("Print 2 copies on white cardstock."));
-    assert!(lesson_notes.contains("### Assembly Tips"));
-    assert!(lesson_notes.contains("1. Glue large circle first.\r\n2. Add scarf last."));
-    assert!(lesson_notes.contains("## Asset Group: Quick Song Pack"));
-    assert!(lesson_notes.contains("### Lyrics"));
-    assert!(lesson_notes.contains("Frosty the Snowman..."));
+    assert_no_txt_entries(&entries);
+    // Verify root PDF includes group headings, group notes, text & annotated members
+    let pdf_text = assert_pdf_text(&entries["Lesson Prep Guide (2026-11-30).pdf"]);
+    assert!(pdf_text.contains("Snowman Craft"));
+    assert!(pdf_text.contains("Pre-cut templates."));
+    assert!(pdf_text.contains("Set out glue sticks."));
+    assert!(pdf_text.contains("Body Template"));
+    assert!(pdf_text.contains("body_template.pdf"));
+    assert!(pdf_text.contains("Print 2 copies on white cardstock."));
+    assert!(pdf_text.contains("Assembly Tips"));
+    assert!(pdf_text.contains("Glue large circle first."));
+    assert!(pdf_text.contains("Add scarf last."));
+    assert!(pdf_text.contains("Quick Song Pack"));
+    assert!(pdf_text.contains("Lyrics"));
+    assert!(pdf_text.contains("Frosty the Snowman..."));
     assert!(
-        !lesson_notes.contains("example.png"),
-        "unannotated member should not clutter lesson notes:\n{lesson_notes}"
+        !pdf_text.contains("example.png"),
+        "unannotated member should not clutter PDF notes:\n{pdf_text}"
     );
     assert!(
-        !lesson_notes.contains("song.mp3"),
-        "unannotated member should not clutter lesson notes:\n{lesson_notes}"
+        !pdf_text.contains("song.mp3"),
+        "unannotated member should not clutter PDF notes:\n{pdf_text}"
     );
 }
 
@@ -1375,15 +1356,15 @@ fn export_bundle_resolves_asset_group_subfolder_name_collisions_and_hostile_name
         Some(b"g3 pdf".as_slice())
     );
 
-    // _CON subfolder contains 00_Group_Notes.txt plus all 3 member files without overwriting
+    // _CON subfolder contains all 3 member files without overwriting (no generated 00_Group_Notes.txt)
     let con_entries: Vec<&String> = entries
         .keys()
         .filter(|k| k.starts_with("01_Collision_Test/_CON/"))
         .collect();
     assert_eq!(
         con_entries.len(),
-        4,
-        "expected 00_Group_Notes.txt + 3 member files in _CON, got {con_entries:?}"
+        3,
+        "expected 3 member files in _CON, got {con_entries:?}"
     );
 }
 
@@ -1481,12 +1462,58 @@ fn exports_office_assets_verbatim_without_conversion_for_direct_and_grouped_file
             .map(Vec::as_slice),
         Some(doc_bytes.as_slice())
     );
-    // No converted PDFs or thumbnail PNGs added
+    assert_no_txt_entries(&entries);
+    assert!(entries.contains_key("Lesson Prep Guide (2026-12-03).pdf"));
+    // No converted PDFs or thumbnail PNGs added inside lesson/group folders
     assert!(
         !entries
             .keys()
-            .any(|k| k.ends_with(".pdf") || k.ends_with(".png")),
+            .any(|k| k != "Lesson Prep Guide (2026-12-03).pdf"
+                && (k.ends_with(".pdf") || k.ends_with(".png"))),
         "unexpected converted or thumbnail files in bundle: {:?}",
         entries.keys().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn export_bundle_fails_loudly_and_cleans_up_partial_zip_on_pdf_error_or_invalid_bytes() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_root = dir.path().join("PdfFailVault");
+    let out_dir = dir.path().join("Downloads");
+    let mut vault = Vault::create(&vault_root).expect("create vault");
+
+    let lesson = vault
+        .create_lesson(CreateLessonInput {
+            title: "Music Circle".to_string(),
+            theme_ids: vec![],
+        })
+        .expect("create lesson");
+
+    let err = vault
+        .export_bundle_to_dir_with_renderer(
+            &[lesson.summary.id.clone()],
+            &out_dir,
+            "2026-11-30",
+            &FailingBundlePdfRenderer,
+        )
+        .expect_err("PDF renderer error must abort export");
+    assert!(err.to_string().contains("simulated PDF failure"));
+    assert!(
+        !out_dir.join("Week_Prep_2026-11-30.zip").exists(),
+        "partial zip must be deleted on PDF error"
+    );
+
+    let invalid_err = vault
+        .export_bundle_to_dir_with_renderer(
+            &[lesson.summary.id],
+            &out_dir,
+            "2026-11-30",
+            &InvalidBytesBundlePdfRenderer,
+        )
+        .expect_err("non-PDF bytes must abort export");
+    assert!(invalid_err.to_string().contains("invalid PDF"));
+    assert!(
+        !out_dir.join("Week_Prep_2026-11-30.zip").exists(),
+        "partial zip must be deleted on invalid PDF bytes"
     );
 }

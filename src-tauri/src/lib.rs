@@ -6,6 +6,7 @@ pub use cubby_core::session;
 pub mod sync_server;
 pub mod tauri_cmd;
 pub use cubby_core::vault;
+pub mod webkit_pdf;
 
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use crate::tauri_cmd::{
     VaultDbWatcher, FACE_ANALYSIS_UPDATED_EVENT, VAULT_CHANGED_EVENT,
 };
 use crate::vault::trash::SystemTrashAdapter;
+use crate::webkit_pdf::MacOsWebKitPdfRenderer;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -52,7 +54,8 @@ pub fn run() {
                 export_dir,
                 Arc::new(SystemTrashAdapter),
             )
-            .with_face_cache_path(face_cache_path.clone());
+            .with_face_cache_path(face_cache_path.clone())
+            .with_bundle_pdf_renderer(Arc::new(MacOsWebKitPdfRenderer::new()));
             let app_handle_for_face = app.handle().clone();
             session.set_face_progress_callback(Some(Arc::new(move |activity_id| {
                 let _ = app_handle_for_face.emit(FACE_ANALYSIS_UPDATED_EVENT, activity_id);

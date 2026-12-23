@@ -23,7 +23,7 @@ Success means weekly lesson prep takes minutes instead of hunting across nested 
 Unlike general note apps, cloud drives, or plain Finder folders, Cubby combines five tightly coupled mechanisms in one local-first tool:
 
 1. **Visual, reusable curriculum library** organized around domain-specific **Themes**, **Tags**, **Lessons**, stateless **Props**, standalone **Assets**, and flat exclusive **Asset Groups** that carry forward cleanly across school years.
-2. **One-click WeChat-sized, Windows-safe print-ready `.zip` Bundles** with live WeChat file-size tiers (under 100 MB green, 100–200 MB amber, over 200 MB red), sanitized Windows-safe filenames, zero macOS archive clutter (`__MACOSX`, `.DS_Store`), an auto-generated printable HTML weekly **Prop** checklist, and (from the **Timetable**) a weekly schedule overview.
+2. **One-click WeChat-sized, Windows-safe print-ready `.zip` Bundles** with live WeChat file-size tiers (under 100 MB green, 100–200 MB amber, over 200 MB red), sanitized Windows-safe filenames, zero macOS archive clutter (`__MACOSX`, `.DS_Store`), and a unified printable PDF prep guide containing the weekly schedule overview (from the **Timetable**), **Prop** checklist, and **Lesson**/**Asset** reference sheets.
 3. **Weekly Timetable planning** built from an editable **Schedule Template** that projects onto **Timetable Weeks** with week-only overrides (Days Off, extra days, hidden/reordered rows, slot notes/overrides) and a per-week **Unscheduled Tray** included in weekly **Bundles**.
 4. **Frictionless macOS capture and Inbox triage** supporting Dock drops (including cold launch), Finder integration, native macOS Quick Look previews (including Office files and PDFs), batch triage, and recoverable macOS Trash.
 5. **Local AI co-planning via MCP** (`lesson-vault-mcp`) backed directly by the same Rust **Vault** engine, triggering live GUI refreshes when Cubby is open and enforcing strict non-destructive safety boundaries.
@@ -74,6 +74,6 @@ Unlike general note apps, cloud drives, or plain Finder folders, Cubby combines 
 
 ## Accessibility & Inclusion
 
-- **Bilingual / CJK readiness:** Filenames, titles, **Theme**/**Tag** names, notes, search queries, Windows-safe `.zip` paths, and exported HTML checklists must handle mixed English and Chinese (CJK) text cleanly without truncation bugs or encoding/sanitization breakage.
+- **Bilingual / CJK readiness:** Filenames, titles, **Theme**/**Tag** names, notes, search queries, Windows-safe `.zip` paths, and exported printable PDF prep guides must handle mixed English and Chinese (CJK) text cleanly without truncation bugs or encoding/sanitization breakage.
 - **Print legibility:** Exported weekly **Prop** checklists and **Timetable** schedule overviews must prioritize high-contrast, clean print legibility on standard school printers.
 - **Keyboard & core desktop accessibility:** Support keyboard-friendly triage and navigation, visible focus states, reliable color contrast, and respect for reduced-motion preferences.

@@ -295,7 +295,7 @@ describe('Timetable — read-only Calendar Event day headers, weekend note & Bun
     expect(within(calendarWorkspace).getAllByText('Holiday Bake Sale').length).toBeGreaterThan(0);
   });
 
-  it('includes weekday and weekend Calendar Events in exported 00_Weekly_Timetable.txt while excluding Todos', async () => {
+  it('includes weekday and weekend Calendar Events in exported Weekly Prep Guide PDF while excluding Todos', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-09T10:00:00'));
 
@@ -360,18 +360,17 @@ describe('Timetable — read-only Calendar Event day headers, weekend note & Bun
     });
 
     const zipPath = ctx.shell.getRevealedPaths()[0];
-    const overview = readZipTextEntry(zipPath, '00_Weekly_Timetable.txt');
-    expect(overview).toContain('Christmas Performance');
-    expect(overview).toContain('17:30–19:00');
-    expect(overview).toContain('Weekend Calendar Events');
-    expect(overview).toContain('Christmas Fair');
-    expect(overview).toContain('10:00–14:00');
+    const entryNames = readZipEntryNames(zipPath);
+    expect(entryNames).toContain('Weekly Prep Guide (2026-12-07).pdf');
+    expect(entryNames.some((n) => n.endsWith('.txt'))).toBe(false);
 
-    for (const entryName of readZipEntryNames(zipPath)) {
-      if (entryName.endsWith('.txt')) {
-        expect(readZipTextEntry(zipPath, entryName)).not.toContain('Order extra chairs');
-      }
-    }
+    const pdfText = readZipTextEntry(zipPath, 'Weekly Prep Guide (2026-12-07).pdf');
+    expect(pdfText).toContain('Christmas Performance');
+    expect(pdfText).toContain('17:30–19:00');
+    expect(pdfText).toContain('Weekend Calendar Events');
+    expect(pdfText).toContain('Christmas Fair');
+    expect(pdfText).toContain('10:00–14:00');
+    expect(pdfText).not.toContain('Order extra chairs');
   });
 
   it('refreshes Timetable Calendar Event day headers and weekend note live on external vault.db writes', async () => {

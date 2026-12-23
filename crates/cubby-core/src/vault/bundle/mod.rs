@@ -8,15 +8,25 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::vault::assets::split_filename;
-use crate::vault::{Asset, AssetGroup, AssetKind, LessonDetail, Vault, VaultError};
+use crate::vault::{Asset, AssetKind, LessonDetail, Vault, VaultError};
 
-pub(super) const NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES: u64 = 1024;
-pub(super) const NOMINAL_TEXT_ASSET_OVERHEAD_BYTES: u64 = 256;
-pub(super) const NOMINAL_GROUP_NOTES_OVERHEAD_BYTES: u64 = 256;
-pub(super) const NOMINAL_CHECKLIST_OVERHEAD_BYTES: u64 = 512;
-pub(super) const WEEKLY_CHECKLIST_FILENAME: &str = "00_Weekly_Prop_Checklist.txt";
-pub(super) const LESSON_NOTES_FILENAME: &str = "00_Lesson_Notes.txt";
-pub(super) const GROUP_NOTES_FILENAME: &str = "00_Group_Notes.txt";
+pub mod pdf_doc;
+pub mod pdf_renderer;
+
+pub use pdf_doc::{
+    escape_html, lesson_prep_guide_filename, render_lesson_prep_guide_html,
+    render_markdown_to_safe_html, render_weekly_prep_guide_html, weekly_prep_guide_filename,
+    wrap_a4_document_html, LessonPrepGuideDoc, PrepGuideAssetGroupNote, PrepGuideAssetNote,
+    PrepGuideCalendarEvent, PrepGuideDay, PrepGuideLessonCard, PrepGuidePropGroup,
+    PrepGuideScheduledItem, PrepGuideSlot, PrepGuideStandaloneNote, WeeklyPrepGuideDoc,
+    A4_PRINT_CSS, LESSON_PREP_GUIDE_FILENAME_PREFIX, WEEKLY_PREP_GUIDE_FILENAME_PREFIX,
+};
+pub use pdf_renderer::{BundlePdfRenderer, StubBundlePdfRenderer};
+
+pub(super) const NOMINAL_PDF_BASE_OVERHEAD_BYTES: u64 = 64 * 1024;
+pub(super) const NOMINAL_PDF_PER_LESSON_OVERHEAD_BYTES: u64 = 8 * 1024;
+pub(super) const NOMINAL_TEXT_ASSET_OVERHEAD_BYTES: u64 = 512;
+pub(super) const NOMINAL_GROUP_NOTES_OVERHEAD_BYTES: u64 = 512;
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -172,134 +182,60 @@ pub(super) fn resolve_unique_zip_path(output_dir: &Path, date_str: &str) -> (Pat
     }
 }
 
-pub(super) fn to_crlf(input: &str) -> String {
-    input
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\n', "\r\n")
-}
-
-fn build_weekly_prop_checklist(lessons: &[LessonDetail], date_str: &str) -> String {
-    let mut lines = Vec::new();
-    lines.push(format!("Weekly Prop Checklist ({date_str})"));
-    lines.push("========================================".to_string());
-    lines.push(String::new());
-
-    for (idx, lesson) in lessons.iter().enumerate() {
-        lines.push(format!("{:02}. {}", idx + 1, lesson.summary.title));
-        if lesson.props.is_empty() {
-            lines.push("    (No physical Props required)".to_string());
-        } else {
-            for prop in &lesson.props {
-                lines.push(format!("    [ ] {}", prop.label));
-            }
-        }
-        lines.push(String::new());
-    }
-
-    to_crlf(&lines.join("\n"))
-}
-
 pub(super) fn is_notable_asset(asset: &Asset) -> bool {
     asset.kind == AssetKind::Text || !asset.notes_markdown.trim().is_empty()
 }
 
-pub(super) fn append_notable_asset_lines(lines: &mut Vec<String>, asset: &Asset) {
-    let heading = match asset.filename.as_deref() {
-        Some(filename) if asset.kind != AssetKind::Text && asset.title != filename => {
-            format!("### {} ({filename})", asset.title)
-        }
-        _ => format!("### {}", asset.title),
-    };
-    lines.push(heading);
-    let trimmed = asset.notes_markdown.trim();
-    if trimmed.is_empty() {
-        lines.push("(No notes)".to_string());
-    } else {
-        lines.push(
-            asset
-                .notes_markdown
-                .trim_end_matches(&['\r', '\n'][..])
-                .to_string(),
-        );
+pub(super) fn render_validated_pdf(
+    renderer: &dyn BundlePdfRenderer,
+    html: &str,
+) -> Result<Vec<u8>, VaultError> {
+    let bytes = renderer.render_html_to_a4_pdf(html)?;
+    if bytes.is_empty() || !bytes.starts_with(b"%PDF-") {
+        return Err(VaultError::Validation(
+            "Bundle PDF renderer returned empty or invalid PDF data.".to_string(),
+        ));
     }
-    lines.push(String::new());
+    Ok(bytes)
 }
 
-pub(super) fn build_group_notes(group: &AssetGroup) -> String {
-    let mut lines = Vec::new();
-    lines.push(format!("Asset Group: {}", group.title));
-    lines.push("----------------------------------------".to_string());
-    lines.push(String::new());
-    lines.push(
-        group
-            .notes_markdown
-            .trim_end_matches(&['\r', '\n'][..])
-            .to_string(),
-    );
-    lines.push(String::new());
-    to_crlf(&lines.join("\n"))
+pub(super) fn build_asset_note(asset: &Asset) -> PrepGuideAssetNote {
+    let filename = match asset.kind {
+        AssetKind::Text => None,
+        _ => asset.filename.clone(),
+    };
+    PrepGuideAssetNote {
+        title: asset.title.clone(),
+        filename,
+        notes_markdown: asset.notes_markdown.clone(),
+        is_missing: asset.kind != AssetKind::Text && asset.is_missing,
+    }
 }
 
-pub(super) fn build_lesson_notes(
+pub(super) fn build_lesson_card(
     lesson: &LessonDetail,
+    index_label: Option<String>,
     theme_names: &HashMap<String, String>,
-) -> String {
-    let themes_str = if lesson.summary.theme_ids.is_empty() {
-        "Unassigned".to_string()
-    } else {
-        let names: Vec<String> = lesson
-            .summary
-            .theme_ids
-            .iter()
-            .filter_map(|id| theme_names.get(id).cloned())
-            .collect();
-        if names.is_empty() {
-            "Unassigned".to_string()
-        } else {
-            names.join(", ")
-        }
-    };
-
-    let tags_str = if lesson.summary.tags.is_empty() {
-        "None".to_string()
-    } else {
-        lesson
-            .summary
-            .tags
-            .iter()
-            .map(|t| t.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
-    let mut lines = Vec::new();
-    lines.push(format!("Lesson: {}", lesson.summary.title));
-    lines.push(format!("Themes: {themes_str}"));
-    lines.push(format!("Tags: {tags_str}"));
-    lines.push("----------------------------------------".to_string());
-    lines.push(String::new());
-    lines.push("Learning Aims & Notes".to_string());
-    lines.push("---------------------".to_string());
-
-    let trimmed_notes = lesson.summary.aims_markdown.trim();
-    if trimmed_notes.is_empty() {
-        lines.push("(No notes)".to_string());
-    } else {
-        lines.push(lesson.summary.aims_markdown.clone());
-    }
-
-    lines.push(String::new());
-    lines.push("Physical Props".to_string());
-    lines.push("--------------".to_string());
-    if lesson.props.is_empty() {
-        lines.push("(No physical Props required)".to_string());
-    } else {
-        for prop in &lesson.props {
-            lines.push(format!("[ ] {}", prop.label));
-        }
-    }
-    lines.push(String::new());
+) -> PrepGuideLessonCard {
+    let themes: Vec<String> = lesson
+        .summary
+        .theme_ids
+        .iter()
+        .filter_map(|id| theme_names.get(id).cloned())
+        .collect();
+    let tags: Vec<String> = lesson
+        .summary
+        .tags
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    let props: Vec<String> = lesson
+        .props
+        .iter()
+        .map(|p| p.label.trim())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
 
     let grouped_asset_ids: HashSet<&str> = lesson
         .asset_groups
@@ -307,54 +243,69 @@ pub(super) fn build_lesson_notes(
         .flat_map(|group| group.assets.iter().map(|asset| asset.id.as_str()))
         .collect();
 
-    let notable_assets: Vec<&Asset> = lesson
+    let asset_notes: Vec<PrepGuideAssetNote> = lesson
         .assets
         .iter()
         .filter(|asset| !grouped_asset_ids.contains(asset.id.as_str()) && is_notable_asset(asset))
+        .map(build_asset_note)
         .collect();
 
-    let notable_groups: Vec<(&AssetGroup, Vec<&Asset>)> = lesson
+    let group_notes: Vec<PrepGuideAssetGroupNote> = lesson
         .asset_groups
         .iter()
         .filter_map(|group| {
             let has_group_notes = !group.notes_markdown.trim().is_empty();
-            let notable_members: Vec<&Asset> = group
+            let members: Vec<PrepGuideAssetNote> = group
                 .assets
                 .iter()
                 .filter(|asset| is_notable_asset(asset))
+                .map(build_asset_note)
                 .collect();
-            if has_group_notes || !notable_members.is_empty() {
-                Some((group, notable_members))
+            if has_group_notes || !members.is_empty() {
+                Some(PrepGuideAssetGroupNote {
+                    title: group.title.clone(),
+                    notes_markdown: group.notes_markdown.clone(),
+                    members,
+                })
             } else {
                 None
             }
         })
         .collect();
 
-    if !notable_assets.is_empty() || !notable_groups.is_empty() {
-        lines.push("Assets & Activity Notes".to_string());
-        lines.push("-----------------------".to_string());
-        for asset in notable_assets {
-            append_notable_asset_lines(&mut lines, asset);
-        }
-        for (group, notable_members) in notable_groups {
-            lines.push(format!("## Asset Group: {}", group.title));
-            if !group.notes_markdown.trim().is_empty() {
-                lines.push(
-                    group
-                        .notes_markdown
-                        .trim_end_matches(&['\r', '\n'][..])
-                        .to_string(),
-                );
-                lines.push(String::new());
-            }
-            for member in notable_members {
-                append_notable_asset_lines(&mut lines, member);
-            }
-        }
+    PrepGuideLessonCard {
+        title: lesson.summary.title.clone(),
+        index_label,
+        themes,
+        tags,
+        aims_markdown: lesson.summary.aims_markdown.clone(),
+        props,
+        asset_notes,
+        group_notes,
     }
+}
 
-    to_crlf(&lines.join("\n"))
+pub(super) fn build_prop_groups(lessons: &[LessonDetail]) -> Vec<PrepGuidePropGroup> {
+    lessons
+        .iter()
+        .filter_map(|lesson| {
+            let props: Vec<String> = lesson
+                .props
+                .iter()
+                .map(|p| p.label.trim())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            if props.is_empty() {
+                None
+            } else {
+                Some(PrepGuidePropGroup {
+                    lesson_title: lesson.summary.title.clone(),
+                    props,
+                })
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -433,7 +384,7 @@ pub(super) fn account_lesson_for_estimate(
     asset_count: &mut usize,
     missing_assets: &mut Vec<MissingAssetWarning>,
 ) {
-    *total_bytes += NOMINAL_TEXT_OVERHEAD_PER_LESSON_BYTES;
+    *total_bytes += NOMINAL_PDF_PER_LESSON_OVERHEAD_BYTES;
     let mut seen_lesson_asset_ids: HashSet<&str> = HashSet::new();
 
     for group in &detail.asset_groups {
@@ -488,7 +439,7 @@ pub(super) fn estimate_bundle_size_for_lessons(lessons: &[LessonDetail]) -> Bund
     }
 
     if !lessons.is_empty() {
-        total_bytes += NOMINAL_CHECKLIST_OVERHEAD_BYTES;
+        total_bytes += NOMINAL_PDF_BASE_OVERHEAD_BYTES;
     }
 
     BundleSizeEstimate {
@@ -504,18 +455,10 @@ pub(super) fn write_lesson_folder_to_zip(
     options: SimpleFileOptions,
     folder_path: &str,
     lesson: &LessonDetail,
-    theme_names: &HashMap<String, String>,
     exported_asset_count: &mut usize,
     missing_assets: &mut Vec<MissingAssetWarning>,
 ) -> Result<(), VaultError> {
-    // 00_Lesson_Notes.txt
-    let notes_text = build_lesson_notes(lesson, theme_names);
-    zip.start_file(format!("{folder_path}/{LESSON_NOTES_FILENAME}"), options)?;
-    zip.write_all(notes_text.as_bytes())?;
-
-    // Reserve 00_Lesson_Notes.txt so no Asset or Group subfolder overwrites it
     let mut used_entry_names = HashSet::new();
-    used_entry_names.insert(LESSON_NOTES_FILENAME.to_lowercase());
 
     let grouped_asset_ids: HashSet<&str> = lesson
         .asset_groups
@@ -561,18 +504,6 @@ pub(super) fn write_lesson_folder_to_zip(
     for group in &lesson.asset_groups {
         let group_folder = resolve_unique_subfolder_name(&group.title, &mut used_entry_names);
         let mut used_group_entry_names = HashSet::new();
-        let mut wrote_group_entry = false;
-
-        if !group.notes_markdown.trim().is_empty() {
-            used_group_entry_names.insert(GROUP_NOTES_FILENAME.to_lowercase());
-            let group_notes_text = build_group_notes(group);
-            zip.start_file(
-                format!("{folder_path}/{group_folder}/{GROUP_NOTES_FILENAME}"),
-                options,
-            )?;
-            zip.write_all(group_notes_text.as_bytes())?;
-            wrote_group_entry = true;
-        }
 
         for asset in &group.assets {
             if asset.kind == AssetKind::Text {
@@ -604,11 +535,6 @@ pub(super) fn write_lesson_folder_to_zip(
             let mut asset_file = File::open(&disk_path)?;
             io::copy(&mut asset_file, zip)?;
             *exported_asset_count += 1;
-            wrote_group_entry = true;
-        }
-
-        if !wrote_group_entry {
-            zip.add_directory(format!("{folder_path}/{group_folder}/"), options)?;
         }
     }
 
@@ -630,6 +556,21 @@ impl Vault {
         output_dir: &Path,
         date_str: &str,
     ) -> Result<BundleExportResult, VaultError> {
+        self.export_bundle_to_dir_with_renderer(
+            lesson_ids,
+            output_dir,
+            date_str,
+            &StubBundlePdfRenderer,
+        )
+    }
+
+    pub fn export_bundle_to_dir_with_renderer(
+        &self,
+        lesson_ids: &[String],
+        output_dir: &Path,
+        date_str: &str,
+        pdf_renderer: &dyn BundlePdfRenderer,
+    ) -> Result<BundleExportResult, VaultError> {
         let lessons = self.get_lessons_batch(lesson_ids, false)?;
 
         if lessons.is_empty() {
@@ -642,6 +583,22 @@ impl Vault {
             .map(|t| (t.id, t.name))
             .collect();
 
+        let lesson_cards: Vec<PrepGuideLessonCard> = lessons
+            .iter()
+            .enumerate()
+            .map(|(idx, lesson)| {
+                build_lesson_card(lesson, Some(format!("{:02}", idx + 1)), &theme_names)
+            })
+            .collect();
+        let doc = LessonPrepGuideDoc {
+            date_str: date_str.to_string(),
+            subtitle: None,
+            prop_groups: build_prop_groups(&lessons),
+            lessons: lesson_cards,
+        };
+        let pdf_html = render_lesson_prep_guide_html(&doc);
+        let pdf_filename = lesson_prep_guide_filename(date_str);
+
         fs::create_dir_all(output_dir)?;
         let (zip_path, zip_filename) = resolve_unique_zip_path(output_dir, date_str);
 
@@ -652,16 +609,16 @@ impl Vault {
                 .compression_method(CompressionMethod::Deflated)
                 .unix_permissions(0o644);
 
-            // 1. Root weekly Prop checklist
-            let checklist_text = build_weekly_prop_checklist(&lessons, date_str);
-            zip.start_file(WEEKLY_CHECKLIST_FILENAME, options)?;
-            zip.write_all(checklist_text.as_bytes())?;
+            // 1. Single root-level printable A4 PDF (fail loudly if renderer errors or returns invalid PDF)
+            let pdf_bytes = render_validated_pdf(pdf_renderer, &pdf_html)?;
+            zip.start_file(&pdf_filename, options)?;
+            zip.write_all(&pdf_bytes)?;
 
             let mut used_folder_titles = HashSet::new();
             let mut exported_asset_count: usize = 0;
             let mut missing_assets = Vec::new();
 
-            // 2. Numbered per-Lesson folders
+            // 2. Numbered per-Lesson folders (file-backed Assets only)
             for (idx, lesson) in lessons.iter().enumerate() {
                 let base_title = sanitize_folder_title(&lesson.summary.title);
                 let mut unique_title = base_title.clone();
@@ -677,7 +634,6 @@ impl Vault {
                     options,
                     &folder_name,
                     lesson,
-                    &theme_names,
                     &mut exported_asset_count,
                     &mut missing_assets,
                 )?;

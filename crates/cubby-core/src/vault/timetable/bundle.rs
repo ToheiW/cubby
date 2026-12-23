@@ -13,20 +13,20 @@ use super::{
     TimetableWeek, TimetableWeekPrepSummary,
 };
 use crate::vault::bundle::{
-    account_asset_for_estimate_with_context, account_lesson_for_estimate,
-    append_notable_asset_lines, is_notable_asset, resolve_unique_asset_name,
-    resolve_unique_subfolder_name, resolve_unique_zip_path, sanitize_folder_title, to_crlf,
-    write_lesson_folder_to_zip, GROUP_NOTES_FILENAME, NOMINAL_CHECKLIST_OVERHEAD_BYTES,
-    NOMINAL_GROUP_NOTES_OVERHEAD_BYTES, WEEKLY_CHECKLIST_FILENAME,
+    account_asset_for_estimate_with_context, account_lesson_for_estimate, build_asset_note,
+    build_lesson_card, build_prop_groups, is_notable_asset, render_validated_pdf,
+    render_weekly_prep_guide_html, resolve_unique_asset_name, resolve_unique_subfolder_name,
+    resolve_unique_zip_path, sanitize_folder_title, weekly_prep_guide_filename,
+    write_lesson_folder_to_zip, BundlePdfRenderer, PrepGuideAssetNote, PrepGuideCalendarEvent,
+    PrepGuideDay, PrepGuideLessonCard, PrepGuideScheduledItem, PrepGuideSlot,
+    PrepGuideStandaloneNote, StubBundlePdfRenderer, WeeklyPrepGuideDoc,
+    NOMINAL_GROUP_NOTES_OVERHEAD_BYTES, NOMINAL_PDF_BASE_OVERHEAD_BYTES,
 };
 use crate::vault::{
     Asset, AssetGroup, AssetKind, BundleExportResult, BundleSizeEstimate, CalendarEvent,
     LessonDetail, MissingAssetWarning, Vault, VaultError,
 };
 
-const NOMINAL_WEEKLY_TIMETABLE_OVERHEAD_BYTES: u64 = 512;
-const WEEKLY_TIMETABLE_FILENAME: &str = "00_Weekly_Timetable.txt";
-const ASSET_NOTES_FILENAME: &str = "00_Asset_Notes.txt";
 const TIMETABLE_ASSETS_DIR: &str = "Timetable_Assets";
 const UNSCHEDULED_ASSETS_DIR: &str = "Unscheduled_Assets";
 const TIMETABLE_ASSETS_OWNER_ID: &str = "timetable-assets";
@@ -208,8 +208,7 @@ fn compute_bundle_estimate_from_plan(plan: &TimetableBundlePlan) -> BundleSizeEs
         };
     }
 
-    let mut total_bytes: u64 =
-        NOMINAL_WEEKLY_TIMETABLE_OVERHEAD_BYTES + NOMINAL_CHECKLIST_OVERHEAD_BYTES;
+    let mut total_bytes: u64 = NOMINAL_PDF_BASE_OVERHEAD_BYTES;
     let mut asset_count: usize = 0;
     let mut missing_assets: Vec<MissingAssetWarning> = Vec::new();
 
@@ -357,6 +356,19 @@ impl Vault {
         week_start_date: &str,
         output_dir: &Path,
     ) -> Result<BundleExportResult, VaultError> {
+        self.export_timetable_week_bundle_to_dir_with_renderer(
+            week_start_date,
+            output_dir,
+            &StubBundlePdfRenderer,
+        )
+    }
+
+    pub fn export_timetable_week_bundle_to_dir_with_renderer(
+        &self,
+        week_start_date: &str,
+        output_dir: &Path,
+        pdf_renderer: &dyn BundlePdfRenderer,
+    ) -> Result<BundleExportResult, VaultError> {
         let monday = normalize_week_start_date(week_start_date)?;
         let week_start_iso = format_iso_date(monday);
         let week_end_iso = format_iso_date(monday + Duration::days(6));
@@ -375,18 +387,21 @@ impl Vault {
         let calendar_events =
             self.list_calendar_events_overlapping(&week_start_iso, &week_end_iso)?;
 
-        // Precompute deterministic archive paths so 00_Weekly_Timetable.txt can be written first
-        // while referencing every Lesson folder, direct Asset, and Asset Group accurately.
+        // Precompute deterministic archive paths so the root PDF can reference every
+        // Lesson folder, direct file Asset, and Asset Group accurately.
         let mut lesson_archive_paths: HashMap<String, String> = HashMap::new();
         let mut asset_archive_paths: HashMap<String, String> = HashMap::new();
         let mut group_archive_paths: HashMap<String, String> = HashMap::new();
 
         let scheduled_lesson_folders = allocate_lesson_folders(&plan.scheduled_lessons, None);
         for (lesson, folder_path) in plan.scheduled_lessons.iter().zip(&scheduled_lesson_folders) {
-            lesson_archive_paths.insert(lesson.summary.id.clone(), format!("{folder_path}/"));
+            if lesson_has_present_file_assets(&self.root, lesson) {
+                lesson_archive_paths.insert(lesson.summary.id.clone(), format!("{folder_path}/"));
+            }
         }
 
         let scheduled_bucket = plan_direct_bucket_layout(
+            &self.root,
             TIMETABLE_ASSETS_DIR,
             &plan.scheduled_direct_assets,
             &plan.scheduled_direct_groups,
@@ -407,13 +422,16 @@ impl Vault {
             .iter()
             .zip(&unscheduled_lesson_folders)
         {
-            lesson_archive_paths.insert(lesson.summary.id.clone(), format!("{folder_path}/"));
+            if lesson_has_present_file_assets(&self.root, lesson) {
+                lesson_archive_paths.insert(lesson.summary.id.clone(), format!("{folder_path}/"));
+            }
             if let Some(leaf) = folder_path.rsplit('/').next() {
                 reserved_unscheduled_entries.insert(leaf.to_lowercase());
             }
         }
 
         let unscheduled_bucket = plan_direct_bucket_layout(
+            &self.root,
             UNSCHEDULED_ASSETS_DIR,
             &plan.unscheduled_direct_assets,
             &plan.unscheduled_direct_groups,
@@ -426,6 +444,21 @@ impl Vault {
             group_archive_paths.insert(id.clone(), path.clone());
         }
 
+        let pdf_doc = build_weekly_prep_guide_doc(
+            &week,
+            &plan,
+            monday,
+            &week_start_iso,
+            &week_end_iso,
+            &calendar_events,
+            &theme_names,
+            &lesson_archive_paths,
+            &asset_archive_paths,
+            &group_archive_paths,
+        );
+        let pdf_html = render_weekly_prep_guide_html(&pdf_doc);
+        let pdf_filename = weekly_prep_guide_filename(&week_start_iso);
+
         fs::create_dir_all(output_dir)?;
         let (zip_path, zip_filename) = resolve_unique_zip_path(output_dir, &week_start_iso);
 
@@ -436,33 +469,15 @@ impl Vault {
                 .compression_method(CompressionMethod::Deflated)
                 .unix_permissions(0o644);
 
-            // 1. 00_Weekly_Timetable.txt
-            let timetable_text = build_weekly_timetable_overview(
-                &week,
-                monday,
-                &week_start_iso,
-                &week_end_iso,
-                &calendar_events,
-                &lesson_archive_paths,
-                &asset_archive_paths,
-                &group_archive_paths,
-            );
-            zip.start_file(WEEKLY_TIMETABLE_FILENAME, options)?;
-            zip.write_all(timetable_text.as_bytes())?;
-
-            // 2. 00_Weekly_Prop_Checklist.txt
-            let checklist_text = build_timetable_prop_checklist(
-                &plan.scheduled_lessons,
-                &plan.unscheduled_lessons,
-                &week_start_iso,
-            );
-            zip.start_file(WEEKLY_CHECKLIST_FILENAME, options)?;
-            zip.write_all(checklist_text.as_bytes())?;
+            // 1. Single root-level printable A4 PDF (fail loudly if renderer errors or returns invalid PDF)
+            let pdf_bytes = render_validated_pdf(pdf_renderer, &pdf_html)?;
+            zip.start_file(&pdf_filename, options)?;
+            zip.write_all(&pdf_bytes)?;
 
             let mut exported_asset_count: usize = 0;
             let mut missing_assets: Vec<MissingAssetWarning> = Vec::new();
 
-            // 3. Scheduled Lesson folders (01_<Lesson>/, 02_.../)
+            // 2. Scheduled Lesson folders (01_<Lesson>/, 02_.../)
             for (lesson, folder_path) in
                 plan.scheduled_lessons.iter().zip(&scheduled_lesson_folders)
             {
@@ -472,13 +487,12 @@ impl Vault {
                     options,
                     folder_path,
                     lesson,
-                    &theme_names,
                     &mut exported_asset_count,
                     &mut missing_assets,
                 )?;
             }
 
-            // 4. Timetable_Assets/ (directly scheduled standalone Assets & Asset Groups)
+            // 3. Timetable_Assets/ (directly scheduled standalone file Assets & Asset Groups)
             if !plan.scheduled_direct_assets.is_empty() || !plan.scheduled_direct_groups.is_empty()
             {
                 write_direct_bucket_to_zip(
@@ -496,7 +510,7 @@ impl Vault {
                 )?;
             }
 
-            // 5. Unscheduled_Assets/ (unscheduled-only Lessons, Assets & Asset Groups)
+            // 4. Unscheduled_Assets/ (unscheduled-only Lessons, file Assets & Asset Groups)
             for (lesson, folder_path) in plan
                 .unscheduled_lessons
                 .iter()
@@ -508,7 +522,6 @@ impl Vault {
                     options,
                     folder_path,
                     lesson,
-                    &theme_names,
                     &mut exported_asset_count,
                     &mut missing_assets,
                 )?;
@@ -557,7 +570,6 @@ impl Vault {
 }
 
 struct DirectBucketLayout {
-    has_asset_notes: bool,
     file_names: HashMap<String, String>,
     group_folders: HashMap<String, String>,
     asset_paths: HashMap<String, String>,
@@ -586,17 +598,41 @@ fn allocate_lesson_folders(lessons: &[LessonDetail], prefix: Option<&str>) -> Ve
         .collect()
 }
 
+fn is_present_file_asset(vault_root: &Path, asset: &Asset) -> bool {
+    if asset.kind == AssetKind::Text || asset.is_missing {
+        return false;
+    }
+    let Some(ref relative_path) = asset.relative_path else {
+        return false;
+    };
+    vault_root.join(relative_path).is_file()
+}
+
+fn group_has_present_file_assets(vault_root: &Path, group: &AssetGroup) -> bool {
+    group
+        .assets
+        .iter()
+        .any(|asset| is_present_file_asset(vault_root, asset))
+}
+
+fn lesson_has_present_file_assets(vault_root: &Path, lesson: &LessonDetail) -> bool {
+    lesson
+        .assets
+        .iter()
+        .any(|asset| is_present_file_asset(vault_root, asset))
+        || lesson
+            .asset_groups
+            .iter()
+            .any(|group| group_has_present_file_assets(vault_root, group))
+}
+
 fn plan_direct_bucket_layout(
+    vault_root: &Path,
     bucket_dir: &str,
     assets: &[Asset],
     groups: &[AssetGroup],
     mut used_entry_names: HashSet<String>,
 ) -> DirectBucketLayout {
-    let has_asset_notes = assets.iter().any(is_notable_asset);
-    if has_asset_notes {
-        used_entry_names.insert(ASSET_NOTES_FILENAME.to_lowercase());
-    }
-
     let mut file_names = HashMap::new();
     let mut group_folders = HashMap::new();
     let mut asset_paths = HashMap::new();
@@ -604,10 +640,6 @@ fn plan_direct_bucket_layout(
 
     for asset in assets {
         if asset.kind == AssetKind::Text {
-            asset_paths.insert(
-                asset.id.clone(),
-                format!("{bucket_dir}/{ASSET_NOTES_FILENAME}"),
-            );
             continue;
         }
         let filename = asset.filename.as_deref().unwrap_or(asset.title.as_str());
@@ -618,12 +650,13 @@ fn plan_direct_bucket_layout(
 
     for group in groups {
         let folder = resolve_unique_subfolder_name(&group.title, &mut used_entry_names);
-        group_paths.insert(group.id.clone(), format!("{bucket_dir}/{folder}/"));
+        if group_has_present_file_assets(vault_root, group) {
+            group_paths.insert(group.id.clone(), format!("{bucket_dir}/{folder}/"));
+        }
         group_folders.insert(group.id.clone(), folder);
     }
 
     DirectBucketLayout {
-        has_asset_notes,
         file_names,
         group_folders,
         asset_paths,
@@ -631,52 +664,46 @@ fn plan_direct_bucket_layout(
     }
 }
 
-fn build_direct_asset_notes(section_title: &str, assets: &[Asset]) -> String {
-    let mut lines = Vec::new();
-    lines.push(format!("{section_title} — Notes"));
-    lines.push("========================================".to_string());
-    lines.push(String::new());
-
+fn collect_standalone_notes(
+    scope_label: &str,
+    assets: &[Asset],
+    groups: &[AssetGroup],
+    out: &mut Vec<PrepGuideStandaloneNote>,
+) {
     for asset in assets.iter().filter(|a| is_notable_asset(a)) {
-        append_notable_asset_lines(&mut lines, asset);
+        out.push(PrepGuideStandaloneNote {
+            scope_label: scope_label.to_string(),
+            title: match asset.filename.as_deref() {
+                Some(filename) if asset.kind != AssetKind::Text && asset.title != filename => {
+                    format!("{} ({filename})", asset.title)
+                }
+                _ => asset.title.clone(),
+            },
+            is_group: false,
+            notes_markdown: asset.notes_markdown.clone(),
+            members: Vec::new(),
+        });
     }
 
-    to_crlf(&lines.join("\n"))
-}
-
-fn build_standalone_group_notes(group: &AssetGroup) -> Option<String> {
-    let has_group_notes = !group.notes_markdown.trim().is_empty();
-    let notable_members: Vec<&Asset> = group
-        .assets
-        .iter()
-        .filter(|asset| is_notable_asset(asset))
-        .collect();
-    if !has_group_notes && notable_members.is_empty() {
-        return None;
-    }
-
-    let mut lines = Vec::new();
-    lines.push(format!("Asset Group: {}", group.title));
-    lines.push("----------------------------------------".to_string());
-    lines.push(String::new());
-    if has_group_notes {
-        lines.push(
-            group
-                .notes_markdown
-                .trim_end_matches(&['\r', '\n'][..])
-                .to_string(),
-        );
-        lines.push(String::new());
-    }
-    if !notable_members.is_empty() {
-        lines.push("Member Asset Notes".to_string());
-        lines.push("------------------".to_string());
-        for member in notable_members {
-            append_notable_asset_lines(&mut lines, member);
+    for group in groups {
+        let has_group_notes = !group.notes_markdown.trim().is_empty();
+        let members: Vec<PrepGuideAssetNote> = group
+            .assets
+            .iter()
+            .filter(|asset| is_notable_asset(asset))
+            .map(build_asset_note)
+            .collect();
+        if !has_group_notes && members.is_empty() {
+            continue;
         }
+        out.push(PrepGuideStandaloneNote {
+            scope_label: scope_label.to_string(),
+            title: group.title.clone(),
+            is_group: true,
+            notes_markdown: group.notes_markdown.clone(),
+            members,
+        });
     }
-
-    Some(to_crlf(&lines.join("\n")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -693,12 +720,6 @@ fn write_direct_bucket_to_zip(
     exported_asset_count: &mut usize,
     missing_assets: &mut Vec<MissingAssetWarning>,
 ) -> Result<(), VaultError> {
-    if layout.has_asset_notes {
-        let notes_text = build_direct_asset_notes(owner_title, assets);
-        zip.start_file(format!("{bucket_dir}/{ASSET_NOTES_FILENAME}"), options)?;
-        zip.write_all(notes_text.as_bytes())?;
-    }
-
     for asset in assets {
         if asset.kind == AssetKind::Text {
             continue;
@@ -734,17 +755,6 @@ fn write_direct_bucket_to_zip(
             continue;
         };
         let mut used_group_entry_names = HashSet::new();
-        let mut wrote_group_entry = false;
-
-        if let Some(group_notes_text) = build_standalone_group_notes(group) {
-            used_group_entry_names.insert(GROUP_NOTES_FILENAME.to_lowercase());
-            zip.start_file(
-                format!("{bucket_dir}/{group_folder}/{GROUP_NOTES_FILENAME}"),
-                options,
-            )?;
-            zip.write_all(group_notes_text.as_bytes())?;
-            wrote_group_entry = true;
-        }
 
         for asset in &group.assets {
             if asset.kind == AssetKind::Text {
@@ -772,62 +782,10 @@ fn write_direct_bucket_to_zip(
             let mut asset_file = File::open(&disk_path)?;
             io::copy(&mut asset_file, zip)?;
             *exported_asset_count += 1;
-            wrote_group_entry = true;
-        }
-
-        if !wrote_group_entry {
-            zip.add_directory(format!("{bucket_dir}/{group_folder}/"), options)?;
         }
     }
 
     Ok(())
-}
-
-fn build_timetable_prop_checklist(
-    scheduled_lessons: &[LessonDetail],
-    unscheduled_lessons: &[LessonDetail],
-    week_start_iso: &str,
-) -> String {
-    let mut lines = Vec::new();
-    lines.push(format!("Weekly Prop Checklist ({week_start_iso})"));
-    lines.push("========================================".to_string());
-    lines.push(String::new());
-
-    if scheduled_lessons.is_empty() {
-        lines.push("(No scheduled Lessons)".to_string());
-        lines.push(String::new());
-    } else {
-        for (idx, lesson) in scheduled_lessons.iter().enumerate() {
-            lines.push(format!("{:02}. {}", idx + 1, lesson.summary.title));
-            if lesson.props.is_empty() {
-                lines.push("    (No physical Props required)".to_string());
-            } else {
-                for prop in &lesson.props {
-                    lines.push(format!("    [ ] {}", prop.label));
-                }
-            }
-            lines.push(String::new());
-        }
-    }
-
-    if !unscheduled_lessons.is_empty() {
-        lines.push("Unscheduled".to_string());
-        lines.push("-----------".to_string());
-        lines.push(String::new());
-        for (idx, lesson) in unscheduled_lessons.iter().enumerate() {
-            lines.push(format!("{:02}. {}", idx + 1, lesson.summary.title));
-            if lesson.props.is_empty() {
-                lines.push("    (No physical Props required)".to_string());
-            } else {
-                for prop in &lesson.props {
-                    lines.push(format!("    [ ] {}", prop.label));
-                }
-            }
-            lines.push(String::new());
-        }
-    }
-
-    to_crlf(&lines.join("\n"))
 }
 
 fn weekday_long_name(weekday: u8) -> &'static str {
@@ -850,49 +808,6 @@ fn format_row_time_range(start_time: &str, end_time: Option<&str>) -> String {
     }
 }
 
-fn format_placed_item_line(
-    item: &TimetablePlacedItem,
-    lesson_paths: &HashMap<String, String>,
-    asset_paths: &HashMap<String, String>,
-    group_paths: &HashMap<String, String>,
-) -> String {
-    match &item.target {
-        TimetableItemTarget::Lesson { lesson, .. } => match lesson_paths.get(&lesson.id) {
-            Some(path) => format!("[Lesson] {} ({path})", lesson.title),
-            None => format!("[Lesson] {}", lesson.title),
-        },
-        TimetableItemTarget::Asset { asset } => {
-            if asset.kind != AssetKind::Text && asset.is_missing {
-                return format!("[Asset] {} (missing file)", asset.title);
-            }
-            let kind_tag = if asset.kind == AssetKind::Text {
-                "Asset (Text)"
-            } else {
-                "Asset"
-            };
-            match asset_paths.get(&asset.id) {
-                Some(path) => format!("[{kind_tag}] {} ({path})", asset.title),
-                None => format!("[{kind_tag}] {}", asset.title),
-            }
-        }
-        TimetableItemTarget::AssetGroup { group } => match group_paths.get(&group.id) {
-            Some(path) => format!("[Asset Group] {} ({path})", group.title),
-            None => format!("[Asset Group] {}", group.title),
-        },
-    }
-}
-
-fn format_calendar_event_line(event: &CalendarEvent) -> String {
-    match event.start_time.as_deref() {
-        Some(start) => format!(
-            "{} | {}",
-            format_row_time_range(start, event.end_time.as_deref()),
-            event.title
-        ),
-        None => format!("All day | {}", event.title),
-    }
-}
-
 fn events_overlapping_date<'a>(
     calendar_events: &'a [CalendarEvent],
     date_iso: &str,
@@ -903,144 +818,208 @@ fn events_overlapping_date<'a>(
         .collect()
 }
 
-fn build_weekly_timetable_overview(
+fn to_prep_guide_calendar_event(event: &CalendarEvent, title_override: Option<String>) -> PrepGuideCalendarEvent {
+    let time_label = event
+        .start_time
+        .as_deref()
+        .map(|start| format_row_time_range(start, event.end_time.as_deref()));
+    PrepGuideCalendarEvent {
+        title: title_override.unwrap_or_else(|| event.title.clone()),
+        time_label,
+        location: None,
+    }
+}
+
+fn to_prep_guide_scheduled_item(
+    item: &TimetablePlacedItem,
+    lesson_paths: &HashMap<String, String>,
+    asset_paths: &HashMap<String, String>,
+    group_paths: &HashMap<String, String>,
+) -> PrepGuideScheduledItem {
+    match &item.target {
+        TimetableItemTarget::Lesson { lesson, .. } => PrepGuideScheduledItem {
+            title: lesson.title.clone(),
+            kind_label: "Lesson".to_string(),
+            archive_path: lesson_paths.get(&lesson.id).cloned(),
+            is_missing: false,
+        },
+        TimetableItemTarget::Asset { asset } => {
+            let is_missing = asset.kind != AssetKind::Text && asset.is_missing;
+            let kind_label = if asset.kind == AssetKind::Text {
+                "Text"
+            } else {
+                "Asset"
+            };
+            PrepGuideScheduledItem {
+                title: asset.title.clone(),
+                kind_label: kind_label.to_string(),
+                archive_path: if is_missing || asset.kind == AssetKind::Text {
+                    None
+                } else {
+                    asset_paths.get(&asset.id).cloned()
+                },
+                is_missing,
+            }
+        }
+        TimetableItemTarget::AssetGroup { group } => PrepGuideScheduledItem {
+            title: group.title.clone(),
+            kind_label: "Asset Group".to_string(),
+            archive_path: group_paths.get(&group.id).cloned(),
+            is_missing: false,
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_weekly_prep_guide_doc(
     week: &TimetableWeek,
+    plan: &TimetableBundlePlan,
     monday: NaiveDate,
     week_start_iso: &str,
     week_end_iso: &str,
     calendar_events: &[CalendarEvent],
+    theme_names: &HashMap<String, String>,
     lesson_paths: &HashMap<String, String>,
     asset_paths: &HashMap<String, String>,
     group_paths: &HashMap<String, String>,
-) -> String {
-    let mut lines = Vec::new();
-    lines.push(format!("Weekly Timetable ({week_start_iso} to {week_end_iso})"));
-    lines.push("================================================".to_string());
-    if let Some(note) = week.note.as_deref() {
-        lines.push(format!("Week Note: {note}"));
-    }
-    lines.push(String::new());
-
+) -> WeeklyPrepGuideDoc {
     let visible_rows: Vec<_> = week.rows.iter().filter(|row| !row.is_hidden).collect();
     let active_weekdays: HashSet<u8> = week.days.iter().map(|day| day.weekday).collect();
 
+    let mut days = Vec::with_capacity(week.days.len());
     for day in &week.days {
-        let mut header = format!("{}, {}", weekday_long_name(day.weekday), day.date);
+        let mut label = format!("{}, {}", weekday_long_name(day.weekday), day.date);
         if day.is_extra_day {
-            header.push_str(" (Extra Day)");
-        }
-        if day.is_day_off {
-            match day.day_off_reason.as_deref() {
-                Some(reason) => header.push_str(&format!(" [Day Off: {reason}]")),
-                None => header.push_str(" [Day Off]"),
-            }
-        }
-        lines.push(header.clone());
-        lines.push("-".repeat(header.chars().count().min(60)));
-
-        let day_events = events_overlapping_date(calendar_events, &day.date);
-        if !day_events.is_empty() {
-            lines.push("  Calendar Events:".to_string());
-            for event in day_events {
-                lines.push(format!("    - {}", format_calendar_event_line(event)));
-            }
+            label.push_str(" (Extra Day)");
         }
 
-        if day.is_day_off {
-            match day.day_off_reason.as_deref() {
-                Some(reason) => lines.push(format!(
-                    "  Day Off ({reason}) — items on this day are excluded from Bundle export."
-                )),
-                None => lines.push(
-                    "  Day Off — items on this day are excluded from Bundle export.".to_string(),
-                ),
-            }
-            lines.push(String::new());
-            continue;
-        }
+        let day_calendar_events = events_overlapping_date(calendar_events, &day.date)
+            .into_iter()
+            .map(|ev| to_prep_guide_calendar_event(ev, None))
+            .collect();
 
-        if visible_rows.is_empty() {
-            lines.push("  (No visible Slots)".to_string());
-            lines.push(String::new());
-            continue;
-        }
+        let day_off_reason = if day.is_day_off {
+            Some(day.day_off_reason.clone().unwrap_or_default())
+        } else {
+            None
+        };
 
-        for row in &visible_rows {
-            let slot = row.slots.iter().find(|s| s.weekday == day.weekday);
-            let effective_time = slot
-                .and_then(|s| s.time_override.as_deref())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format_row_time_range(&row.start_time, row.end_time.as_deref()));
-            let effective_label = slot
-                .and_then(|s| s.effective_label.as_deref())
-                .or(row.default_label.as_deref())
-                .unwrap_or("Slot");
+        let slots = if day.is_day_off {
+            Vec::new()
+        } else {
+            visible_rows
+                .iter()
+                .map(|row| {
+                    let slot = row.slots.iter().find(|s| s.weekday == day.weekday);
+                    let time_label = slot
+                        .and_then(|s| s.time_override.as_deref())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| {
+                            format_row_time_range(&row.start_time, row.end_time.as_deref())
+                        });
+                    let slot_label = slot
+                        .and_then(|s| s.effective_label.as_deref())
+                        .or(row.default_label.as_deref())
+                        .unwrap_or("Slot")
+                        .to_string();
+                    let items = slot
+                        .map(|s| {
+                            s.items
+                                .iter()
+                                .map(|item| {
+                                    to_prep_guide_scheduled_item(
+                                        item,
+                                        lesson_paths,
+                                        asset_paths,
+                                        group_paths,
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    PrepGuideSlot {
+                        time_label,
+                        label: slot_label,
+                        no_plan_needed: slot
+                            .map(|s| s.effective_no_plan_needed)
+                            .unwrap_or(false),
+                        note: slot.and_then(|s| s.freeform_note.clone()),
+                        items,
+                    }
+                })
+                .collect()
+        };
 
-            let items = slot.map(|s| s.items.as_slice()).unwrap_or(&[]);
-            let freeform_note = slot.and_then(|s| s.freeform_note.as_deref());
-            let no_plan_needed = slot.map(|s| s.effective_no_plan_needed).unwrap_or(false);
-
-            if no_plan_needed && items.is_empty() && freeform_note.is_none() {
-                lines.push(format!("  {effective_time} | {effective_label} (No plan needed)"));
-                continue;
-            }
-
-            lines.push(format!("  {effective_time} | {effective_label}"));
-            if let Some(note) = freeform_note {
-                lines.push(format!("    Note: {note}"));
-            }
-            if items.is_empty() {
-                if freeform_note.is_none() {
-                    lines.push("    (No items scheduled)".to_string());
-                }
-            } else {
-                for item in items {
-                    let formatted =
-                        format_placed_item_line(item, lesson_paths, asset_paths, group_paths);
-                    lines.push(format!("    - {formatted}"));
-                }
-            }
-        }
-        lines.push(String::new());
+        days.push(PrepGuideDay {
+            label,
+            day_off_reason,
+            calendar_events: day_calendar_events,
+            slots,
+        });
     }
 
-    let mut inactive_weekend_days: Vec<(u8, String, Vec<&CalendarEvent>)> = Vec::new();
+    let mut weekend_events = Vec::new();
     for (weekday, day_offset) in [(6u8, 5i64), (7u8, 6i64)] {
         if active_weekdays.contains(&weekday) {
             continue;
         }
         let date_iso = format_iso_date(monday + Duration::days(day_offset));
-        let day_events = events_overlapping_date(calendar_events, &date_iso);
-        if !day_events.is_empty() {
-            inactive_weekend_days.push((weekday, date_iso, day_events));
+        for ev in events_overlapping_date(calendar_events, &date_iso) {
+            let label = format!("{}, {} — {}", weekday_long_name(weekday), date_iso, ev.title);
+            weekend_events.push(to_prep_guide_calendar_event(ev, Some(label)));
         }
     }
 
-    if !inactive_weekend_days.is_empty() {
-        lines.push("Weekend Calendar Events".to_string());
-        lines.push("-----------------------".to_string());
-        for (weekday, date_iso, events) in inactive_weekend_days {
-            lines.push(format!("  {}, {}:", weekday_long_name(weekday), date_iso));
-            for event in events {
-                lines.push(format!("    - {}", format_calendar_event_line(event)));
-            }
-        }
-        lines.push(String::new());
+    let unscheduled_items = week
+        .unscheduled_items
+        .iter()
+        .map(|item| to_prep_guide_scheduled_item(item, lesson_paths, asset_paths, group_paths))
+        .collect();
+
+    let mut lessons: Vec<PrepGuideLessonCard> = Vec::with_capacity(
+        plan.scheduled_lessons.len() + plan.unscheduled_lessons.len(),
+    );
+    for (idx, lesson) in plan.scheduled_lessons.iter().enumerate() {
+        lessons.push(build_lesson_card(
+            lesson,
+            Some(format!("{:02}", idx + 1)),
+            theme_names,
+        ));
+    }
+    for (idx, lesson) in plan.unscheduled_lessons.iter().enumerate() {
+        lessons.push(build_lesson_card(
+            lesson,
+            Some(format!("Unscheduled {:02}", idx + 1)),
+            theme_names,
+        ));
     }
 
-    lines.push("Unscheduled".to_string());
-    lines.push("-----------".to_string());
-    if week.unscheduled_items.is_empty() {
-        lines.push("  (None)".to_string());
-    } else {
-        for item in &week.unscheduled_items {
-            let formatted = format_placed_item_line(item, lesson_paths, asset_paths, group_paths);
-            lines.push(format!("  - {formatted}"));
-        }
-    }
-    lines.push(String::new());
+    let mut standalone_notes = Vec::new();
+    collect_standalone_notes(
+        TIMETABLE_ASSETS_OWNER_TITLE,
+        &plan.scheduled_direct_assets,
+        &plan.scheduled_direct_groups,
+        &mut standalone_notes,
+    );
+    collect_standalone_notes(
+        UNSCHEDULED_ASSETS_OWNER_TITLE,
+        &plan.unscheduled_direct_assets,
+        &plan.unscheduled_direct_groups,
+        &mut standalone_notes,
+    );
 
-    to_crlf(&lines.join("\n"))
+    WeeklyPrepGuideDoc {
+        week_start_date: week_start_iso.to_string(),
+        date_range_label: format!("{week_start_iso} to {week_end_iso}"),
+        week_note_markdown: week.note.clone(),
+        days,
+        weekend_events,
+        unscheduled_items,
+        prop_groups: build_prop_groups(&plan.scheduled_lessons),
+        unscheduled_prop_groups: build_prop_groups(&plan.unscheduled_lessons),
+        lessons,
+        standalone_notes,
+    }
 }
 
 #[cfg(test)]
@@ -1286,16 +1265,15 @@ mod tests {
 
         // 3 inactive items: Tue row0, Mon row1, Tue row1
         assert_eq!(snap.excluded_inactive_item_count, 3);
-        // Active deduplicated present file assets: lesson_sheet.pdf (2000) + hello_song.mp3 (3000) + craft_example.png (4000) = 3 assets, 9000 bytes + overhead
+        // Active deduplicated present file assets: lesson_sheet.pdf (2000) + hello_song.mp3 (3000) + craft_example.png (4000) = 3 assets, 9000 bytes + PDF nominal overhead
         // day_off_only.pdf (9000 bytes) MUST NOT be counted!
         assert_eq!(snap.bundle_estimate.asset_count, 3);
-        assert!(
-            snap.bundle_estimate.total_bytes >= 9_000,
-            "expected >= 9000 bytes, got {}",
-            snap.bundle_estimate.total_bytes
-        );
-        assert!(
-            snap.bundle_estimate.total_bytes < 15_000,
+        let expected_base = crate::vault::bundle::NOMINAL_PDF_BASE_OVERHEAD_BYTES
+            + crate::vault::bundle::NOMINAL_PDF_PER_LESSON_OVERHEAD_BYTES
+            + crate::vault::bundle::NOMINAL_TEXT_ASSET_OVERHEAD_BYTES;
+        assert_eq!(
+            snap.bundle_estimate.total_bytes,
+            expected_base + 9_000,
             "expected deduplicated size without 9KB day-off file or duplicate files, got {}",
             snap.bundle_estimate.total_bytes
         );
@@ -1327,15 +1305,36 @@ mod tests {
         entries
     }
 
-    fn assert_strict_crlf(text: &str) {
-        let without_crlf = text.replace("\r\n", "");
-        assert!(!without_crlf.contains('\n'), "found bare LF in:\n{text:?}");
-        assert!(!without_crlf.contains('\r'), "found bare CR in:\n{text:?}");
-        assert!(text.contains("\r\n"), "expected CRLF in:\n{text:?}");
+    fn assert_pdf_text(bytes: &[u8]) -> String {
+        assert!(
+            bytes.starts_with(b"%PDF-"),
+            "expected PDF magic bytes (%PDF-), got {:?}",
+            &bytes[..bytes.len().min(16)]
+        );
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    fn assert_no_txt_entries(entries: &std::collections::BTreeMap<String, Vec<u8>>) {
+        for name in entries.keys() {
+            assert!(
+                !name.to_lowercase().ends_with(".txt"),
+                "unexpected .txt file in bundle ZIP: {name}"
+            );
+        }
+    }
+
+    struct FailingBundlePdfRenderer;
+
+    impl crate::vault::BundlePdfRenderer for FailingBundlePdfRenderer {
+        fn render_html_to_a4_pdf(&self, _html: &str) -> Result<Vec<u8>, crate::vault::VaultError> {
+            Err(crate::vault::VaultError::Validation(
+                "simulated PDF failure".to_string(),
+            ))
+        }
     }
 
     #[test]
-    fn export_timetable_week_bundle_builds_deduplicated_crlf_archive_excluding_days_off_and_hidden_rows()
+    fn export_timetable_week_bundle_builds_deduplicated_pdf_archive_excluding_days_off_and_hidden_rows()
     {
         use crate::vault::{
             SetTimetableWeekNoteInput, ToggleTimetableExtraDayInput, UpdateAssetGroupInput,
@@ -1698,19 +1697,18 @@ mod tests {
         assert!(result.missing_assets.is_empty());
 
         let entries = read_zip_entries(std::path::Path::new(&result.zip_path));
+        assert_no_txt_entries(&entries);
 
-        // 1. Scheduled Lessons in chronological first-appearance order (deduplicated)
-        assert!(entries.contains_key("01_Morning_Circle/00_Lesson_Notes.txt"));
+        // 1. Scheduled Lessons in chronological first-appearance order (deduplicated, file-backed only)
         assert_eq!(
             entries.get("01_Morning_Circle/circle_cards.pdf").map(Vec::as_slice),
             Some(b"%PDF circle cards".as_slice())
         );
-        assert!(entries.contains_key("02_Leaf_Rubbing/00_Lesson_Notes.txt"));
         assert!(!entries.keys().any(|k| k.contains("Cancelled_Lesson")));
         assert!(!entries.keys().any(|k| k.contains("never_export.pdf")));
         assert!(!entries.keys().any(|k| k.starts_with("03_")));
 
-        // 2. Timetable_Assets/ (deduplicated)
+        // 2. Timetable_Assets/ (deduplicated, file-backed only)
         assert_eq!(
             entries.get("Timetable_Assets/hello_song.mp3").map(Vec::as_slice),
             Some(b"ID3 hello song".as_slice())
@@ -1721,24 +1719,8 @@ mod tests {
                 .map(Vec::as_slice),
             Some(b"%PDF leaf template".as_slice())
         );
-        let group_notes = String::from_utf8(
-            entries["Timetable_Assets/Autumn_Craft_Kit/00_Group_Notes.txt"].clone(),
-        )
-        .expect("utf8 group notes");
-        assert_strict_crlf(&group_notes);
-        assert!(group_notes.contains("Pre-cut leaves before class."));
 
-        let timetable_asset_notes =
-            String::from_utf8(entries["Timetable_Assets/00_Asset_Notes.txt"].clone())
-                .expect("utf8 timetable asset notes");
-        assert_strict_crlf(&timetable_asset_notes);
-        assert!(timetable_asset_notes.contains("Hello Song (hello_song.mp3)"));
-        assert!(timetable_asset_notes.contains("Sing twice with hand waves."));
-        assert!(timetable_asset_notes.contains("Freeze Game"));
-        assert!(timetable_asset_notes.contains("Pause when music stops."));
-
-        // 3. Unscheduled_Assets/ (deduplicated against scheduled Slots)
-        assert!(entries.contains_key("Unscheduled_Assets/01_Rainy_Day_Backup/00_Lesson_Notes.txt"));
+        // 3. Unscheduled_Assets/ (deduplicated against scheduled Slots, file-backed only)
         assert_eq!(
             entries
                 .get("Unscheduled_Assets/01_Rainy_Day_Backup/cup_game.pdf")
@@ -1763,57 +1745,40 @@ mod tests {
             .keys()
             .any(|k| k.starts_with("Unscheduled_Assets/") && k.contains("Morning_Circle")));
 
-        let unscheduled_asset_notes =
-            String::from_utf8(entries["Unscheduled_Assets/00_Asset_Notes.txt"].clone())
-                .expect("utf8 unscheduled asset notes");
-        assert_strict_crlf(&unscheduled_asset_notes);
-        assert!(unscheduled_asset_notes.contains("Quiet Transition Rhyme"));
-        assert!(unscheduled_asset_notes.contains("Whisper line-up rhyme."));
+        // 4. Unified root-level Weekly Prep Guide (2026-03-09).pdf
+        let pdf_text = assert_pdf_text(&entries["Weekly Prep Guide (2026-03-09).pdf"]);
 
-        // 4. 00_Weekly_Prop_Checklist.txt (CRLF, scheduled + Unscheduled section, no Cancelled Prop)
-        let checklist =
-            String::from_utf8(entries["00_Weekly_Prop_Checklist.txt"].clone()).expect("utf8");
-        assert_strict_crlf(&checklist);
-        assert!(checklist.contains("01. Morning Circle"));
-        assert!(checklist.contains("[ ] Tambourine"));
-        assert!(checklist.contains("02. Leaf Rubbing"));
-        assert!(checklist.contains("[ ] Wax crayons"));
-        let idx_unsched = checklist.find("Unscheduled").expect("Unscheduled section");
-        let idx_backup = checklist.find("Rainy Day Backup").expect("Rainy Day Backup");
-        assert!(idx_unsched < idx_backup);
-        assert!(checklist.contains("[ ] Paper cups"));
-        assert!(!checklist.contains("Cancelled Prop"));
+        // Timetable overview: range, note, Days Off + reason, overrides, repeated items, Unscheduled
+        assert!(pdf_text.contains("2026-03-09"));
+        assert!(pdf_text.contains("2026-03-15"));
+        assert!(pdf_text.contains("Spring Celebration Week"));
+        assert!(pdf_text.contains("08:45–09:15"));
+        assert!(pdf_text.contains("Birthday Circle"));
+        assert!(pdf_text.contains("Leo&#x27;s Birthday"));
+        assert!(pdf_text.contains("Tuesday, 2026-03-10"));
+        assert!(pdf_text.contains("Day Off"));
+        assert!(pdf_text.contains("National Day"));
+        assert!(!pdf_text.contains("Cancelled Lesson"));
+        assert!(pdf_text.contains("Saturday, 2026-03-14"));
 
-        // 5. 00_Weekly_Timetable.txt (CRLF, range, note, Days Off + reason, overrides, repeated items, Unscheduled)
-        let timetable_txt =
-            String::from_utf8(entries["00_Weekly_Timetable.txt"].clone()).expect("utf8");
-        assert_strict_crlf(&timetable_txt);
-        assert!(timetable_txt.contains("2026-03-09"));
-        assert!(timetable_txt.contains("2026-03-15"));
-        assert!(timetable_txt.contains("Spring Celebration Week"));
-        assert!(timetable_txt.contains("08:45–09:15"));
-        assert!(timetable_txt.contains("Birthday Circle"));
-        assert!(timetable_txt.contains("Leo's Birthday"));
-        assert!(timetable_txt.contains("Tuesday, 2026-03-10"));
-        assert!(timetable_txt.contains("Day Off"));
-        assert!(timetable_txt.contains("National Day"));
-        assert!(!timetable_txt.contains("Cancelled Lesson"));
-        assert!(timetable_txt.contains("Saturday, 2026-03-14"));
-        // Morning Circle and Hello Song appear in BOTH Monday and Wednesday Slots (and Unscheduled)
-        assert_eq!(
-            timetable_txt.matches("Morning Circle").count(),
-            3,
-            "expected Morning Circle listed in Mon, Wed, and Unscheduled:\n{timetable_txt}"
-        );
-        assert_eq!(
-            timetable_txt.matches("Hello Song").count(),
-            3,
-            "expected Hello Song listed in Mon, Wed, and Unscheduled:\n{timetable_txt}"
-        );
-        assert!(timetable_txt.contains("Autumn Craft Kit"));
-        assert!(timetable_txt.contains("Rainy Day Backup"));
-        assert!(timetable_txt.contains("Quiet Transition Rhyme"));
-        assert!(timetable_txt.contains("Puzzle Backup"));
+        // Props checklist (scheduled + Unscheduled section, no Cancelled Prop)
+        assert!(pdf_text.contains("Prop Checklist"));
+        assert!(pdf_text.contains("Tambourine"));
+        assert!(pdf_text.contains("Wax crayons"));
+        assert!(pdf_text.contains("Paper cups"));
+        assert!(!pdf_text.contains("Cancelled Prop"));
+
+        // Standalone & Group notes moved into the unified PDF
+        assert!(pdf_text.contains("Hello Song (hello_song.mp3)"));
+        assert!(pdf_text.contains("Sing twice with hand waves."));
+        assert!(pdf_text.contains("Freeze Game"));
+        assert!(pdf_text.contains("Pause when music stops."));
+        assert!(pdf_text.contains("Pre-cut leaves before class."));
+        assert!(pdf_text.contains("Quiet Transition Rhyme"));
+        assert!(pdf_text.contains("Whisper line-up rhyme."));
+        assert!(pdf_text.contains("Autumn Craft Kit"));
+        assert!(pdf_text.contains("Rainy Day Backup"));
+        assert!(pdf_text.contains("Puzzle Backup"));
     }
 
     #[test]
@@ -1946,7 +1911,8 @@ mod tests {
         assert_eq!(r1.missing_assets[0].lesson_title, "Timetable Assets");
 
         let entries = read_zip_entries(std::path::Path::new(&r1.zip_path));
-        assert!(entries.contains_key("01__CON/00_Lesson_Notes.txt"));
+        assert_no_txt_entries(&entries);
+        assert!(entries.contains_key("Weekly Prep Guide (2026-03-09).pdf"));
         assert!(entries.contains_key("Timetable_Assets/a_b_.pdf"));
         assert!(!entries.contains_key("Timetable_Assets/lost_song.mp3"));
     }
@@ -2070,6 +2036,33 @@ mod tests {
                 theme_ids: vec![],
             })
             .expect("create lesson");
+        // Seed Prep Steps, Already Made, and a Lesson Reflection to prove the sharing boundary excludes them
+        let prep_asset = vault
+            .create_text_asset(CreateTextAssetInput {
+                title: "Winter Song Sheet".to_string(),
+                notes_markdown: "Public song lyrics".to_string(),
+                lesson_id: Some(lesson.summary.id.clone()),
+                ..Default::default()
+            })
+            .expect("create lesson text asset");
+        vault
+            .update_asset_prep_config(crate::vault::UpdateAssetPrepConfigInput {
+                asset_id: prep_asset.id,
+                prep_steps: Some(vec!["laminate".to_string()]),
+                reset_prep_steps_to_default: false,
+                prep_no_prep_needed: None,
+                already_made: Some(true),
+            })
+            .expect("seed prep step and already_made");
+        vault
+            .create_lesson_reflection(crate::vault::CreateLessonReflectionInput {
+                lesson_id: lesson.summary.id.clone(),
+                class_id: None,
+                taught_on: Some("2026-12-07".to_string()),
+                signals: vec![],
+                notes: Some("Private reflection note about pacing".to_string()),
+            })
+            .expect("seed lesson reflection");
         vault
             .add_timetable_slot_item(AddTimetableSlotItemInput {
                 week_start_date: "2026-12-07".to_string(),
@@ -2093,9 +2086,8 @@ mod tests {
             .export_timetable_week_bundle_to_dir("2026-12-07", &out_dir)
             .expect("export week with calendar events");
         let entries = read_zip_entries(std::path::Path::new(&exported.zip_path));
-        let overview =
-            String::from_utf8(entries["00_Weekly_Timetable.txt"].clone()).expect("utf8 overview");
-        assert_strict_crlf(&overview);
+        assert_no_txt_entries(&entries);
+        let overview = assert_pdf_text(&entries["Weekly Prep Guide (2026-12-07).pdf"]);
 
         // Verify per-day placement: Book Fair under Mon & Tue; Fire Drill & Conferences under Wed;
         // Conferences still under Day-Off Thu; no events under Fri.
@@ -2107,14 +2099,16 @@ mod tests {
         let weekend_idx = overview
             .find("Weekend Calendar Events")
             .expect("Weekend Calendar Events section");
-        let unsched_idx = overview.find("Unscheduled").expect("Unscheduled section");
+        let ref_idx = overview
+            .find("Lesson &amp; Asset Reference Sheets")
+            .expect("Reference Sheets section");
 
         let mon_section = &overview[mon_idx..tue_idx];
         let tue_section = &overview[tue_idx..wed_idx];
         let wed_section = &overview[wed_idx..thu_idx];
         let thu_section = &overview[thu_idx..fri_idx];
         let fri_section = &overview[fri_idx..weekend_idx];
-        let weekend_section = &overview[weekend_idx..unsched_idx];
+        let weekend_section = &overview[weekend_idx..ref_idx];
 
         assert!(mon_section.contains("Book Fair"), "Mon missing Book Fair:\n{mon_section}");
         assert!(tue_section.contains("Book Fair"), "Tue missing Book Fair:\n{tue_section}");
@@ -2131,7 +2125,7 @@ mod tests {
             "Day-off Thu missing Conferences:\n{thu_section}"
         );
         assert!(
-            !fri_section.contains("Calendar Events:"),
+            !fri_section.contains("Calendar Events"),
             "Fri with no events should not print Calendar Events header:\n{fri_section}"
         );
         assert!(
@@ -2146,8 +2140,9 @@ mod tests {
             "Weekend missing Sunday Community Caroling:\n{weekend_section}"
         );
 
-        // Out-of-week events and Todos must NOT appear in any file of the ZIP
+        // Out-of-week events, Todos, Prep Steps, Already Made, and Lesson Reflections must NOT appear
         assert!(!overview.contains("Next Week Assembly"));
+        assert!(!overview.contains("Prop Checklist"), "Prop Checklist must be omitted when no Props exist");
         for (name, bytes) in &entries {
             let text = String::from_utf8_lossy(bytes);
             assert!(
@@ -2161,6 +2156,14 @@ mod tests {
             assert!(
                 !text.contains("Secret todo note"),
                 "Todo note leaked into {name}:\n{text}"
+            );
+            assert!(!text.contains("Already Made"), "Already Made leaked into {name}");
+            assert!(!text.contains("already_made"), "already_made leaked into {name}");
+            assert!(!text.contains("laminate"), "Prep Step leaked into {name}");
+            assert!(!text.contains("Lesson Reflection"), "Lesson Reflection leaked into {name}");
+            assert!(
+                !text.contains("Private reflection note about pacing"),
+                "Lesson Reflection note leaked into {name}:\n{text}"
             );
         }
 
@@ -2177,8 +2180,8 @@ mod tests {
             .export_timetable_week_bundle_to_dir("2026-12-07", &out_dir)
             .expect("export with extra Saturday");
         let sat_entries = read_zip_entries(std::path::Path::new(&exported_with_sat.zip_path));
-        let sat_overview = String::from_utf8(sat_entries["00_Weekly_Timetable.txt"].clone())
-            .expect("utf8 sat overview");
+        assert_no_txt_entries(&sat_entries);
+        let sat_overview = assert_pdf_text(&sat_entries["Weekly Prep Guide (2026-12-07).pdf"]);
         let sat_day_idx = sat_overview
             .find("Saturday, 2026-12-12 (Extra Day)")
             .expect("Extra Saturday section");
@@ -2206,9 +2209,58 @@ mod tests {
             .export_timetable_week_bundle_to_dir("2026-12-21", &out_dir)
             .expect("export event-free week");
         let no_event_entries = read_zip_entries(std::path::Path::new(&no_event_export.zip_path));
-        let no_event_overview =
-            String::from_utf8(no_event_entries["00_Weekly_Timetable.txt"].clone())
-                .expect("utf8 no-event overview");
+        assert_no_txt_entries(&no_event_entries);
+        let no_event_overview = assert_pdf_text(&no_event_entries["Weekly Prep Guide (2026-12-21).pdf"]);
         assert!(!no_event_overview.contains("Calendar Events"));
+    }
+
+    #[test]
+    fn export_timetable_week_bundle_fails_loudly_and_cleans_up_partial_zip_on_pdf_error() {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_root = dir.path().join("TimetablePdfFailVault");
+        let out_dir = dir.path().join("Downloads");
+        let mut vault = Vault::create(&vault_root).expect("create vault");
+
+        let template = vault
+            .save_schedule_template(SaveScheduleTemplateInput {
+                active_weekdays: vec![1],
+                rows: vec![ScheduleTemplateRowInput {
+                    id: None,
+                    start_time: "09:00".to_string(),
+                    end_time: None,
+                    default_label: Some("Morning".to_string()),
+                    slots: vec![],
+                }],
+            })
+            .expect("save template");
+        let lesson = vault
+            .create_lesson(CreateLessonInput {
+                title: "Music Time".to_string(),
+                theme_ids: vec![],
+            })
+            .expect("create lesson");
+        vault
+            .add_timetable_slot_item(AddTimetableSlotItemInput {
+                week_start_date: "2026-03-09".to_string(),
+                week_row_id: template.rows[0].id.clone(),
+                weekday: 1,
+                item_kind: TimetableItemKind::Lesson,
+                item_id: lesson.summary.id,
+                target_index: None,
+            })
+            .expect("schedule lesson");
+
+        let err = vault
+            .export_timetable_week_bundle_to_dir_with_renderer(
+                "2026-03-09",
+                &out_dir,
+                &FailingBundlePdfRenderer,
+            )
+            .expect_err("PDF renderer failure must abort weekly export");
+        assert!(err.to_string().contains("simulated PDF failure"));
+        assert!(
+            !out_dir.join("Week_Prep_2026-03-09.zip").exists(),
+            "partial weekly zip must be deleted on PDF error"
+        );
     }
 }

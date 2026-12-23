@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestVault, openLibraryAll, renderApp, renderLibraryApp } from './test/testVaultHarness';
-import { readZipEntryNames } from './test/zipUtils';
+import { readZipEntryNames, readZipTextEntry } from './test/zipUtils';
 import App from './App.svelte';
 
 describe('App walking skeleton & Vault picker flows', () => {
@@ -1658,15 +1658,18 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
     const exportedZipPath = path.join(ctx.paths.exportsDir, 'Week_Prep_2026-11-30.zip');
     expect(fs.existsSync(exportedZipPath)).toBe(true);
     expect(ctx.shell.getRevealedPaths()).toEqual([exportedZipPath]);
-    expect(readZipEntryNames(exportedZipPath)).toEqual([
-      '00_Weekly_Prop_Checklist.txt',
-      '01_Seasons_Giant_Pack/00_Lesson_Notes.txt',
+    const entryNames = readZipEntryNames(exportedZipPath);
+    expect(entryNames).toEqual([
+      'Lesson Prep Guide (2026-11-30).pdf',
       '01_Seasons_Giant_Pack/giant.zip',
-      '02_Sound_Matching/00_Lesson_Notes.txt',
       '02_Sound_Matching/poster.png',
-      '03_Rainstorm_Pack/00_Lesson_Notes.txt',
       '03_Rainstorm_Pack/storm.mp3',
     ]);
+    expect(entryNames.some((n) => n.endsWith('.txt'))).toBe(false);
+    const pdfText = readZipTextEntry(exportedZipPath, 'Lesson Prep Guide (2026-11-30).pdf');
+    expect(pdfText).toContain('Seasons Giant Pack');
+    expect(pdfText).toContain('Sound Matching');
+    expect(pdfText).toContain('Rainstorm Pack');
 
     // Remove individual item & Clear All
     await user.click(
@@ -1890,7 +1893,7 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
       expect(within(warnings).getByText(/Winter Craft · Snowman Craft/)).toBeInTheDocument();
     });
 
-    // Export ZIP and verify group subfolder + 00_Group_Notes.txt on disk
+    // Export ZIP and verify group subfolder + Lesson Prep Guide PDF on disk
     await user.click(within(drawer).getByRole('button', { name: /export \.zip for wechat/i }));
     expect(
       await within(drawer).findByText(/Week_Prep_2026-11-30\.zip/, {}, { timeout: 10000 })
@@ -1898,13 +1901,16 @@ describe('Weekly Bundle drawer & WeChat ZIP export', () => {
 
     const exportedZipPath = path.join(ctx.paths.exportsDir, 'Week_Prep_2026-11-30.zip');
     expect(fs.existsSync(exportedZipPath)).toBe(true);
-    expect(readZipEntryNames(exportedZipPath)).toEqual([
-      '00_Weekly_Prop_Checklist.txt',
-      '01_Winter_Craft/00_Lesson_Notes.txt',
-      '01_Winter_Craft/Snowman_Craft/00_Group_Notes.txt',
+    const entryNames = readZipEntryNames(exportedZipPath);
+    expect(entryNames).toEqual([
+      'Lesson Prep Guide (2026-11-30).pdf',
       '01_Winter_Craft/Snowman_Craft/body.pdf',
       '01_Winter_Craft/Snowman_Craft/demo.mp4',
     ]);
+    expect(entryNames.some((n) => n.endsWith('.txt'))).toBe(false);
+    const pdfText = readZipTextEntry(exportedZipPath, 'Lesson Prep Guide (2026-11-30).pdf');
+    expect(pdfText).toContain('Winter Craft');
+    expect(pdfText).toContain('Snowman Craft');
   });
 });
 
