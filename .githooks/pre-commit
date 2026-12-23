@@ -61,9 +61,10 @@ else
   fi
 fi
 
-# 2. Gather .rs and iOS .swift paths once (handles spaces/Unicode via -z)
+# 2. Gather .rs, iOS .swift, and macOS Objective-C .m paths once (handles spaces/Unicode via -z)
 TARGET_RS=()
 TARGET_SWIFT=()
+TARGET_OBJC=()
 collect_target_path() {
   local status="$1"
   local path="$2"
@@ -71,6 +72,8 @@ collect_target_path() {
     TARGET_RS+=("$status:$path")
   elif [[ "$path" == ios/*.swift && "$path" != ios/Packages/* && "$path" != ios/Frameworks/* ]]; then
     TARGET_SWIFT+=("$path")
+  elif [[ "$path" == src-tauri/native/*.m ]]; then
+    TARGET_OBJC+=("$path")
   fi
 }
 
@@ -190,6 +193,40 @@ if [[ "${#TARGET_SWIFT[@]}" -gt 0 && ( -f "$REPO_ROOT/ios/.swiftlint.yml" || "$(
     rm -rf "$SL_TMP"
   else
     echo "  [WARN] swiftlint not found on PATH; skipping SwiftLint (install via: brew install swiftlint)"
+  fi
+fi
+
+# 2c. Objective-C syntax & ARC check on src-tauri/native/*.m files
+if [[ "${#TARGET_OBJC[@]}" -gt 0 ]]; then
+  if command -v xcrun >/dev/null 2>&1; then
+    OBJC_T0="$(python3 -c 'import time; print(int(time.time()*1000))')"
+    OBJC_TMP="$(mktemp -d "${TMPDIR:-/tmp}/cubby-objc.XXXXXX")"
+    OBJC_FAIL=0
+    OBJC_OUT=""
+    for path in "${TARGET_OBJC[@]}"; do
+      target_file="$OBJC_TMP/$(basename "$path")"
+      if [[ "$CHANGED_MODE" -eq 1 ]]; then
+        target_file="$REPO_ROOT/$path"
+      else
+        git show ":$path" > "$target_file"
+      fi
+      if ! THIS_OUT="$(DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" xcrun clang -fobjc-arc -fsyntax-only -Wall -Wextra -Wobjc-method-access -Warc-retain-cycles "$target_file" 2>&1)"; then
+        OBJC_FAIL=1
+        OBJC_OUT+="${THIS_OUT}"$'\n'
+      fi
+    done
+    rm -rf "$OBJC_TMP"
+    OBJC_T1="$(python3 -c 'import time; print(int(time.time()*1000))')"
+    OBJC_MS=$((OBJC_T1 - OBJC_T0))
+    if [[ "$OBJC_FAIL" -ne 0 ]]; then
+      echo "  [FAIL] ObjC clang (${#TARGET_OBJC[@]} .m, ${OBJC_MS}ms)"
+      printf '%s' "$OBJC_OUT" | sed "s|$OBJC_TMP/||g; s|^|         |" >&2
+      FAILED=1
+    else
+      echo "  [PASS] ObjC clang (${#TARGET_OBJC[@]} .m, ${OBJC_MS}ms)"
+    fi
+  else
+    echo "  [SKIP] xcrun not available; skipping ObjC syntax check"
   fi
 fi
 

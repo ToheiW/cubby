@@ -22,3 +22,9 @@ If PDF rendering fails, **Bundle** export fails loudly, removes any partial `.zi
 - Because the HTML/CSS builder lives as a reusable module in `crates/cubby-core` behind `BundlePdfRenderer`, future printable features—specifically Roadmap item #1 (*Printable 1-Page Daily / Weekly Plan & Sub Sheet*)—can reuse the same rendering pipeline and `cubby-print` integration (`ADR-0011`) without duplicating WebKit FFI code.
 - Automated `cargo test` and Vitest (`vault_test_bridge`) suites remain fast and headless via the deterministic stub `BundlePdfRenderer`, while a focused macOS integration test or manual smoke check verifies real `WKWebView` A4 pagination and CJK rendering.
 - **Bundle** exports enforce a strict colleague-sharing boundary: personal tracking and reflection state (**Prep Steps**, **Already Made**, **Todos** per `ADR-0013`, and **Lesson Reflections** per `ADR-0021`) are excluded from the generated PDF.
+
+## macOS WebKit Printing Invariants (for Roadmap #1 reuse)
+
+- **CSS `@page` margin boxes are unsupported**: macOS `WKWebView` does not implement `@page` margin boxes, so running `Page X of Y` footers require a CoreGraphics/CoreText post-pass over the generated PDF.
+- **Offscreen `WKWebView` pauses `requestAnimationFrame`**: Settle JS must force layout and race `requestAnimationFrame` against a short timer so capture never stalls offscreen.
+- **`NSPrintOperation` does not retain its delegate**: Timeout handling must defer teardown until `printOperationDidRun:` fires to avoid dangling-delegate crashes.
